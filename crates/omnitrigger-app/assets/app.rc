@@ -19,12 +19,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "OmniTrigger"
-            VALUE "FileDescription", "OmniTrigger"
+            VALUE "CompanyName", "Reflex"
+            VALUE "FileDescription", "Reflex"
             VALUE "FileVersion", OMNI_FILE_VERSION
             VALUE "InternalName", "omnitrigger"
             VALUE "OriginalFilename", "omnitrigger.exe"
-            VALUE "ProductName", "OmniTrigger"
+            VALUE "ProductName", "Reflex"
             VALUE "ProductVersion", OMNI_PRODUCT_VERSION
         END
     END

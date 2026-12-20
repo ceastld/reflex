@@ -28,6 +28,7 @@ use crate::wheels::{WheelActionRef, Wheels};
 use crate::window_action::WindowAction;
 
 mod edit_history;
+pub(crate) mod reflex;
 mod rules;
 pub(crate) use edit_history::{
     edit_backup_file, edit_history_folder_to_open, edit_revision_number, edit_versions,
@@ -887,7 +888,7 @@ pub fn defaults() -> Vec<Binding> {
                 held: vec![Button::Key(0x14)],
                 activation: Activation::Press(Button::Key(0x57)),
             },
-            message: "CapsLock + W 已触发，OmniTrigger 工作正常。".into(),
+            message: "CapsLock + W 已触发，Reflex 工作正常。".into(),
             enabled: true,
             action: ActionSpec::Notification,
             context: Default::default(),
@@ -1325,6 +1326,17 @@ fn save_projected_configuration(
     bindings: &[Binding],
     exclusions: Option<(&ExcludedApplications, &ExcludedApplications)>,
 ) -> Result<(), TriggerError> {
+    save_projected_configuration_checked(destination, previous, bindings, exclusions, None)
+        .map(|_| ())
+}
+
+fn save_projected_configuration_checked(
+    destination: &Path,
+    previous: &[Binding],
+    bindings: &[Binding],
+    exclusions: Option<(&ExcludedApplications, &ExcludedApplications)>,
+    base: Option<&str>,
+) -> Result<String, TriggerError> {
     validate(bindings)?;
     for binding in bindings {
         check_scope_names(binding)?;
@@ -1336,6 +1348,9 @@ fn save_projected_configuration(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(format!("读取原配置失败，原文件已保留：{error}").into()),
     };
+    if let Some(base) = base {
+        reflex::check_base(original.as_deref(), base)?;
+    }
     // 保存绑定时沿用磁盘中的集合和场景。
     let (definitions, stored, excluded_applications) = match &original {
         Some(original) => {
@@ -1400,7 +1415,12 @@ fn save_projected_configuration(
                 .into(),
         ));
     }
-    save_binding_document(destination, original.as_deref(), &text).map_err(Into::into)
+    save_binding_document(destination, original.as_deref(), &text)?;
+    Ok(if base.is_some() {
+        reflex::hash(&text)
+    } else {
+        String::new()
+    })
 }
 
 pub(super) fn save_excluded_applications(

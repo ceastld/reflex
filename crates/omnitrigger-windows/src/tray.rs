@@ -182,7 +182,7 @@ unsafe fn add_icon(hwnd: HWND) -> bool {
         data.szTip.len() as i32,
     ) == 0
     {
-        for (slot, ch) in data.szTip.iter_mut().zip("OmniTrigger".encode_utf16()) {
+        for (slot, ch) in data.szTip.iter_mut().zip("Reflex".encode_utf16()) {
             *slot = ch;
         }
     }
@@ -322,7 +322,7 @@ unsafe fn show_menu(hwnd: HWND, listener: ListenerMenu) {
     };
     let items = AppendMenuW(menu, MF_STRING, OPEN, w!("打开主窗口"))
         .and_then(|()| AppendMenuW(menu, flags, command, label))
-        .and_then(|()| AppendMenuW(menu, MF_STRING, EXIT, w!("退出 OmniTrigger")));
+        .and_then(|()| AppendMenuW(menu, MF_STRING, EXIT, w!("退出 Reflex")));
     let selection = if items.is_ok() {
         let _ = SetForegroundWindow(hwnd);
         TrackPopupMenu(

@@ -18,6 +18,7 @@ export const groups = [
     items: [
       ['docs/README.md', 'index', '文档首页'],
       ['docs/GETTING_STARTED.md', 'getting-started', '快速开始'],
+      ['docs/REFLEX.md', 'reflex', '用一句话定制操作'],
       ['docs/INSTALLATION.md', 'installation', '安装、托盘与更新'],
       ['docs/FEATURES.md', 'features', '功能指南'],
     ],

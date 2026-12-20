@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { withBase } from 'vitepress'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import ReflexDemo from './ReflexDemo.vue'
 import KeyboardDemo from './KeyboardDemo.vue'
 import Keycap from './Keycap.vue'
 import PointerDemo from './PointerDemo.vue'
@@ -182,12 +183,13 @@ const configSample = `{
 const limits = [
   ['补发会改变时序', '前缀暂存后回放、右键短按回放都会改变原始时序，不能承诺完全无损。'],
   ['受系统约束', 'Windows 安全桌面和系统保留组合仍受系统限制；向权限更高的应用补发可能失败，此时暂停监听并提示。'],
-  ['与其他 Hook 并存', '其他软件在上游拦截的输入，OmniTrigger 收不到；诊断页帮助判断，但不能仅凭漏触发认定来源。'],
+  ['与其他 Hook 并存', '其他软件在上游拦截的输入，Reflex 收不到；诊断页帮助判断，但不能仅凭漏触发认定来源。'],
   ['尚未实现', '双击 / 连击、按设备区分、插件市场。'],
   ['预览阶段', '仅 Windows x64，程序未签名；API 与配置格式可能调整。'],
 ]
 
 const privacy = [
+  '使用 Codex 生成时，需求及待修改的操作会交给本机 CLI，可能联网并产生用量。',
   '全局监听只用于本机匹配与录制，触发记录和输入诊断只保留在进程内。',
   '配置保存为本地 JSON，默认位于 %LOCALAPPDATA%\\OmniTrigger。',
   '开启账号同步后，部分设置和基础触发器会同步到 Alinko 或你选择的自建服务。',
@@ -206,9 +208,9 @@ const privacy = [
           <a class="pill" :href="withBase(`/docs/releases/v${version}`)">
             <span class="pill-dot" />v{{ version }} · Windows 预览版<span class="pill-link">发布说明 →</span>
           </a>
-          <h1>常用操作，<br /><span class="grad">按你的习惯触发</span></h1>
+          <h1>说一次，<br /><span class="grad">以后按一下。</span></h1>
           <p class="lead">
-            OmniTrigger 是一款 Windows 键鼠快捷操作工具。你可以让右键长按打开当前应用的动作面板，快拖右键选择轮盘上的命令，或把鼠标移到屏幕顶部，滚动调节音量。
+            告诉 Reflex 你想怎样操作 Windows。让 Codex 起草，试按后确认保存。下次用熟悉的按键或手势就能完成，关掉 AI 也能用。
           </p>
 
           <div class="ticker" aria-live="off">
@@ -234,7 +236,7 @@ const privacy = [
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 19h16" /></svg>
               下载 Windows 预览版
             </a>
-            <a class="btn" :href="withBase('/docs/getting-started')">快速开始</a>
+            <a class="btn" :href="withBase('/docs/reflex')">如何定制</a>
             <a class="btn ghost" :href="repo" target="_blank" rel="noopener">
               <svg viewBox="0 0 24 24" aria-hidden="true" class="gh"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.91-1.3 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z" /></svg>
               源码
@@ -244,15 +246,7 @@ const privacy = [
         </div>
 
         <div class="hero-visual">
-          <figure class="frame main-shot">
-            <img :src="withBase('/screenshots/triggers.webp')" width="1325" height="1013" alt="OmniTrigger 触发器管理界面：触发器列表、组合键帽与触发器详情" fetchpriority="high" />
-          </figure>
-          <figure class="float-shot panel-shot">
-            <img :src="withBase('/screenshots/panel.webp')" width="708" height="295" alt="浮动触发面板：筛选框与三列动作卡片" loading="lazy" />
-          </figure>
-          <figure class="float-shot wheel-shot">
-            <img :src="withBase('/screenshots/wheel.webp')" width="650" height="650" alt="轨道轮盘：复制、粘贴、全选、撤销四个槽位" loading="lazy" />
-          </figure>
+          <ReflexDemo />
         </div>
       </div>
     </section>
@@ -321,7 +315,7 @@ const privacy = [
         <header class="section-head">
           <p class="kicker">界面导览</p>
           <h2>一个窗口，管理全部触发器</h2>
-          <p>以下均为当前版本的真实界面截图，使用首次运行的示例配置。</p>
+          <p>这些截图展示手动编辑、面板与轮盘，部分界面仍为更名前的版本。</p>
         </header>
         <div class="tour">
           <div class="tour-tabs" role="tablist">
@@ -440,10 +434,10 @@ const privacy = [
           <div class="cta-copy">
             <img class="cta-logo" :src="withBase('/logo.svg')" alt="" width="64" height="64" />
             <h2>把常用操作，交给一个组合</h2>
-            <p>运行安装器，从开始菜单打开 OmniTrigger。首次使用示例配置时，先按住 <Keycap size="sm">CapsLock</Keycap> 再按 <Keycap size="sm">W</Keycap> 试试。</p>
+            <p>从开始菜单打开 Reflex，在「我的操作」试试移动光标、切换标签页或调节音量。三个示例都不需要 AI。</p>
             <div class="actions">
               <a class="btn primary" :href="releases" target="_blank" rel="noopener">下载 v{{ version }} 预览版</a>
-              <a class="btn" :href="withBase('/docs/getting-started')">快速开始</a>
+              <a class="btn" :href="withBase('/docs/reflex')">如何定制</a>
               <a class="btn ghost" :href="withBase('/docs/building')">从源码构建</a>
             </div>
           </div>
@@ -451,7 +445,7 @@ const privacy = [
             <li><b>系统</b>Windows x64，建议 Windows 11</li>
             <li><b>运行库</b>Microsoft Visual C++ v14 Redistributable x64</li>
             <li><b>发布包</b>当前用户安装器、便携 ZIP 与 SHA-256 清单</li>
-            <li><b>状态</b>早期预览，未签名，不提供自动更新</li>
+            <li><b>状态</b>预览版，未签名，安装更新需确认</li>
           </ul>
         </div>
       </div>
@@ -684,48 +678,16 @@ h1 {
   font-size: 13px;
   color: var(--ot-faint);
 }
-.hero-visual {
-  position: relative;
-  padding: 0 0 60px 0;
-}
+.hero-visual { min-width: 0; width: 100%; }
 .frame {
   margin: 0;
   border: 1px solid var(--ot-line-strong);
   border-radius: 14px;
   background: #0a0c10;
-  box-shadow: var(--ot-shadow), 0 0 0 1px rgba(0, 0, 0, .4);
+  box-shadow: var(--ot-shadow);
   overflow: hidden;
 }
-.frame img,
-.float-shot img {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-.main-shot {
-  transform: perspective(1800px) rotateY(-9deg) rotateX(3deg);
-  transform-origin: left center;
-}
-.float-shot {
-  position: absolute;
-  margin: 0;
-  filter: drop-shadow(0 24px 40px rgba(0, 0, 0, .55));
-}
-.panel-shot {
-  left: -7%;
-  bottom: 0;
-  width: 52%;
-  animation: bob 7s ease-in-out infinite;
-}
-.wheel-shot {
-  right: -3%;
-  top: -12%;
-  width: 32%;
-  animation: bob 8s ease-in-out -3s infinite;
-}
-@keyframes bob {
-  50% { transform: translateY(-8px); }
-}
+.frame img { display: block; width: 100%; height: auto; }
 
 /* 通用分区 */
 .section {
@@ -1297,7 +1259,7 @@ h3 {
   .hero-visual {
     max-width: 760px;
     margin: 0 auto;
-    padding-left: 4%;
+    padding-left: 0;
   }
   .flow {
     grid-template-columns: 1fr;
@@ -1364,9 +1326,6 @@ h3 {
   }
   .cta-card {
     padding: 28px 22px;
-  }
-  .main-shot {
-    transform: none;
   }
   .demo-card {
     padding: 12px;

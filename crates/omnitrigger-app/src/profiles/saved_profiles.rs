@@ -179,7 +179,7 @@ mod tests {
         assert!(list
             .iter()
             .any(|p| p.entry.name == item.entry.name && p.entry.id != id));
-        let title = HSTRING::from(format!("OmniTrigger — 测试：{}", item.entry.name));
+        let title = HSTRING::from(format!("Reflex — 测试：{}", item.entry.name));
         let mut child = item.spawn(&exe).unwrap();
         let result = (|| -> Result<(), String> {
             let until = Instant::now() + Duration::from_secs(45);

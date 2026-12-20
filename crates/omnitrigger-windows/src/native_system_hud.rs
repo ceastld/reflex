@@ -269,7 +269,7 @@ fn create_window() -> Result<NativeWindow, String> {
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
             w!("OmniTrigger.NativeBrightnessHud"),
-            w!("OmniTrigger · 亮度"),
+            w!("Reflex · 亮度"),
             WS_POPUP,
             0,
             0,

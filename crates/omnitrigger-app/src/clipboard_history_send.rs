@@ -39,7 +39,7 @@ impl SendFailure {
         }
         match self.code {
             "target_expired" => "原窗口信息已过期，请从原窗口重新打开文本历史。",
-            "target_is_own_window" => "不能向 OmniTrigger 自身窗口发送。",
+            "target_is_own_window" => "不能向 Reflex 自身窗口发送。",
             "target_identity_changed" => "原窗口身份已变化或无法核验，请从原窗口重新打开文本历史。",
             "target_changed" => "原窗口或前台核验未完成，未提交文本。请回到历史窗口后明确重试。",
             "history_selection_changed" => "选中项已变化，请刷新后重新选择。",

@@ -74,6 +74,7 @@ mod radial_wheel;
 mod raishot_result_host;
 #[cfg(windows)]
 mod read_once_helper;
+mod reflex_home;
 mod scene_ui;
 mod scenes;
 mod script_browser;
@@ -182,6 +183,7 @@ const TOAST_MARGIN: f32 = 24.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
+    Home,
     Actions,
     Wheels,
     Triggers,
@@ -196,6 +198,7 @@ enum Page {
 impl Page {
     fn title(self) -> &'static str {
         match self {
+            Self::Home => "我的操作",
             Self::Actions => "动作库",
             Self::Wheels => "轨道轮盘",
             Self::Triggers => "触发器",
@@ -210,6 +213,7 @@ impl Page {
 
     fn icon(self) -> Icon {
         match self {
+            Self::Home => Icon::Bolt,
             Self::Actions => Icon::Grid,
             Self::Wheels => Icon::Wheel,
             Self::Triggers => Icon::Keyboard,
@@ -732,6 +736,7 @@ struct BindingReload {
 }
 
 struct Workspace {
+    home: reflex_home::Home,
     workspace_instance: Option<omnitrigger_windows::WorkspaceInstance>,
     tray_window: Option<isize>,
     mode: WorkspaceMode,
@@ -1200,7 +1205,7 @@ impl Workspace {
         });
         let working_directory = cx.new(|cx| {
             let mut input = MessageInput::new(cx).with_character_limit(512 * 1024);
-            input.set_placeholder("留空使用 OmniTrigger 的工作目录");
+            input.set_placeholder("留空使用 Reflex 的工作目录");
             input.set_text(
                 command
                     .and_then(|c| c.working_directory.clone())
@@ -1259,6 +1264,7 @@ impl Workspace {
                 Err(error) => (None, Some(error.to_string())),
             };
         let mut workspace = Self {
+            home: reflex_home::Home::new(cx),
             workspace_instance: None,
             tray_window: None,
             mode,
@@ -1313,7 +1319,7 @@ impl Workspace {
             } else if wheel_editor {
                 Page::Wheels
             } else {
-                Page::Triggers
+                Page::Home
             },
             history_filter: HistoryFilter::All,
             history_search: String::new(),
@@ -1476,6 +1482,9 @@ impl Workspace {
                 workspace.legacy_status = Some(error);
             }
         }
+        if workspace.page == Page::Home {
+            workspace.reload_home(cx);
+        }
         if workspace.page == Page::Settings {
             workspace.request_login_startup(None, cx);
         }
@@ -1517,7 +1526,13 @@ impl Workspace {
         if self.page != page {
             self.diagnostic_section = None;
         }
+        if page != Page::Home {
+            self.finish_trial();
+        }
         self.page = page;
+        if page == Page::Home {
+            self.reload_home(cx);
+        }
         if page == Page::TextHistory {
             self.text_history.activate();
         }
@@ -1674,6 +1689,7 @@ impl Workspace {
     }
 
     fn sync_bindings(&mut self) {
+        self.home.trial = None;
         if !self.mode.owns_input_engine() || !self.listen {
             self.bindings_need_sync = false;
             return;
@@ -1693,6 +1709,7 @@ impl Workspace {
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) {
+        self.poll_home(cx);
         if let Some(page) = self
             .workspace_instance
             .as_ref()
@@ -1703,6 +1720,7 @@ impl Workspace {
                 WorkspacePage::Settings => self.open_page(Page::Settings, cx),
                 WorkspacePage::WheelEditor => self.open_page(Page::Wheels, cx),
                 WorkspacePage::BrowserConnector => self.open_page(Page::Extensions, cx),
+                WorkspacePage::Reflex => self.open_page(Page::Home, cx),
                 WorkspacePage::Current => {}
             }
             let _ = self.main_window.update(cx, |_, window, _| {
@@ -2202,6 +2220,7 @@ impl Workspace {
                         queue_ms: elapsed_ms(matched_at),
                     });
                 }
+                BackendEvent::Triggered { id, .. } if self.preview_hit(id, cx) => {}
                 BackendEvent::Triggered {
                     id,
                     pointer,
@@ -5078,7 +5097,7 @@ impl Workspace {
                 div()
                     .text_size(px(14.))
                     .font_weight(FontWeight::BOLD)
-                    .child("OmniTrigger"),
+                    .child("Reflex"),
             );
         let search = div()
             .id("open-quick-search")
@@ -5119,7 +5138,8 @@ impl Workspace {
             .flex_col()
             .gap(px(1.))
             .px(px(12.))
-            .child(group("工作区"))
+            .child(nav("nav-home", Page::Home, None))
+            .child(group("自定义"))
             .child(nav(
                 "nav-triggers",
                 Page::Triggers,
@@ -5134,7 +5154,7 @@ impl Workspace {
             .child(nav("nav-presets", Page::Presets, None))
             .child(nav("nav-extensions", Page::Extensions, None))
             .child(nav("nav-text-history", Page::TextHistory, None))
-            .child(group("监控"))
+            .child(group("活动"))
             .child(nav(
                 "nav-history",
                 Page::History,
@@ -5880,6 +5900,7 @@ impl Render for Workspace {
             self.page
         };
         let page = match visible_page {
+            Page::Home => self.render_home(window, cx).into_any_element(),
             Page::Actions => self.render_actions(window, cx).into_any_element(),
             Page::Wheels => self
                 .render_wheels(
@@ -5970,7 +5991,7 @@ impl Render for Toast {
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme::TEXT_MUTED))
-                    .child("OmniTrigger"),
+                    .child("Reflex"),
             )
             .when(self.source != HitSource::Input, |el| {
                 el.child(pill(
@@ -6247,7 +6268,7 @@ fn smoke_test(wheel_input_policy: WheelInputPolicy) -> Result<(), String> {
     backend.send(BackendCommand::SetEnabled(false))?;
     drop(backend);
     println!(
-        "OmniTrigger 开发检查：键盘/鼠标 Hook 已安装并正常卸载；应用/指针窗口范围、Shell 上下文、专用/保留层、重复、上下文终止键、捕获匹配、鼠标引导引用、无控制键鼠标及逐事件修饰快照注册有效；前台与指针进程/窗口角色已在 Hook 外解析。本检查不注入输入，未验证物理触发效果。"
+        "Reflex 开发检查：键盘/鼠标 Hook 已安装并正常卸载；应用/指针窗口范围、Shell 上下文、专用/保留层、重复、上下文终止键、捕获匹配、鼠标引导引用、无控制键鼠标及逐事件修饰快照注册有效；前台与指针进程/窗口角色已在 Hook 外解析。本检查不注入输入，未验证物理触发效果。"
     );
     Ok(())
 }
@@ -6264,7 +6285,7 @@ fn open_script_history_window(
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(920.), px(620.))),
             titlebar: Some(TitlebarOptions {
-                title: Some("OmniTrigger · 文本历史".into()),
+                title: Some("Reflex · 文本历史".into()),
                 ..Default::default()
             }),
             focus: true,
@@ -6394,7 +6415,7 @@ fn main() {
             reject_cli_arguments("版本和帮助查询需单独使用。");
         }
         match arguments[1].as_str() {
-            "--version" | "-V" => println!("OmniTrigger {}", env!("CARGO_PKG_VERSION")),
+            "--version" | "-V" => println!("Reflex {}", env!("CARGO_PKG_VERSION")),
             "--build-version" => println!("{BUILD_LABEL}"),
             _ => println!(
                 "{BUILD_LABEL}\n用法：omnitrigger.exe [参数]\n\
@@ -6403,6 +6424,7 @@ fn main() {
                  --settings          打开设置\n\
                  --test-workspace    打开独立测试档\n\
                  --config <路径>     使用指定配置文件\n\
+                 --reflex guide      获取 AI 定制协议与示例\n\
                  --check-config      检查配置并退出\n\
                  --profile-export-zip <文件.zip>  导出所选配置档和已登记子档\n\
                  --version           显示版本并退出\n\
@@ -6525,6 +6547,33 @@ fn main() {
             eprintln!("{error}");
             std::process::exit(1);
         }
+    }
+    if arguments.iter().any(|arg| arg == "--reflex") {
+        let mut args = &arguments[1..];
+        if let [flag, _, rest @ ..] = args {
+            if flag == "--config" {
+                args = rest;
+            }
+        }
+        let result = match args {
+            [flag, rest @ ..]
+                if flag == "--reflex" && !rest.iter().any(|v| v.starts_with("--")) =>
+            {
+                settings::reflex::cli(rest, &profile_startup)
+            }
+            _ => Err("请使用 [--config <文件>] --reflex <子命令>。".into()),
+        };
+        match result {
+            Ok(value) => println!("{value}"),
+            Err(error) => {
+                println!(
+                    "{}",
+                    serde_json::json!({"status":"rejected","reason":error})
+                );
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     let mouse_shortcuts_plan = mouse_shortcuts_path.map(|path| {
         let plan = mouse_shortcut_dispatch::read_plan(&path)
@@ -6676,7 +6725,7 @@ fn main() {
             Ok(Some(instance)) => Some(instance),
             Ok(None) => return,
             Err(message) => {
-                startup_error("OmniTrigger 无法打开配置窗口", &message);
+                startup_error("Reflex 无法打开配置窗口", &message);
                 return;
             }
         }
@@ -6686,7 +6735,7 @@ fn main() {
     if !profile_startup.test_data {
         if let Some(root) = config_path.parent() {
             if let Err(error) = profiles::recover_external_import(root) {
-                startup_error("OmniTrigger 导入恢复失败", &error);
+                startup_error("Reflex 导入恢复失败", &error);
                 return;
             }
         }
@@ -6696,7 +6745,7 @@ fn main() {
         match profile_startup.offer_external_copy() {
             Ok(notice) => notice,
             Err(error) => {
-                omnitrigger_windows::show_error_dialog("OmniTrigger 导入恢复失败", &error);
+                omnitrigger_windows::show_error_dialog("Reflex 导入恢复失败", &error);
                 return;
             }
         }
@@ -6865,7 +6914,7 @@ fn main() {
             match result {
                 Ok(handle) => script_ui::attach_workspace(handle),
                 Err(error) => {
-                    eprintln!("无法启动 OmniTrigger 界面：{error}");
+                    eprintln!("无法启动 Reflex 界面：{error}");
                     cx.quit();
                 }
             }

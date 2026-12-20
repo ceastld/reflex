@@ -69,7 +69,7 @@ try {
     $start.UseShellExecute = $false
     foreach ($arg in @('--text-history', '--config', $config)) { $start.ArgumentList.Add($arg) }
     $app = [Diagnostics.Process]::Start($start)
-    $title = 'OmniTrigger · 独立历史窗口'
+    $title = 'Reflex · 独立历史窗口'
     Wait-For {
         $app.Refresh()
         if ($app.HasExited) { throw "历史窗口提前退出：$($app.ExitCode)" }

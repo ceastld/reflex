@@ -107,7 +107,7 @@ jobs:
         run: |
           $setup = (Get-Item "dist/OmniTrigger-$env:RELEASE_VERSION-windows-x86_64-setup.exe").FullName
           $app = Join-Path $env:LOCALAPPDATA 'Programs/OmniTrigger'
-          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'OmniTrigger'
+          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Reflex'
           if (Test-Path $app) { throw '测试需要未安装的用户目录。' }
           # 在独立的 Hosted Runner 上使用安装版的真实默认位置，才能发现误删用户数据的问题。
           $data = Join-Path $env:LOCALAPPDATA 'OmniTrigger'
@@ -214,9 +214,9 @@ jobs:
             Assert-LoginShortcut $false
             Assert-ProfileFiles
             $exe = Join-Path $app 'omnitrigger.exe'
-            foreach ($name in @('OmniTrigger','OmniTrigger 测试')) {
+            foreach ($name in @('Reflex','Reflex 测试')) {
               $shortcut = $shell.Namespace($menu).ParseName("$name.lnk").GetLink
-              $arguments = if ($name -eq 'OmniTrigger') { '' } else { '--test-workspace' }
+              $arguments = if ($name -eq 'Reflex') { '' } else { '--test-workspace' }
               if ($shortcut.Path -ine $exe -or $shortcut.Arguments -cne $arguments) { throw "快捷方式错误：$name，目标 $($shortcut.Path)，参数 $($shortcut.Arguments)" }
             }
             & $exe --check-config | Out-Host
@@ -293,7 +293,7 @@ jobs:
               foreach ($argument in @('--data-root', $data, '--profile', $saved[0].id)) { $start.ArgumentList.Add($argument) }
               $window = [Diagnostics.Process]::Start($start)
               try {
-                $title = "OmniTrigger — 测试：$($saved[0].name)"
+                $title = "Reflex — 测试：$($saved[0].name)"
                 $timer = [Diagnostics.Stopwatch]::StartNew()
                 while (-not $window.HasExited -and $window.MainWindowTitle -cne $title -and $timer.Elapsed.TotalSeconds -lt 25) {
                   Start-Sleep -Milliseconds 100
@@ -469,7 +469,7 @@ jobs:
           $notes += "`n`n源码提交：$env:RELEASE_COMMIT`n构建记录：$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID`n"
           $notesPath = Join-Path $env:RUNNER_TEMP 'omnitrigger-release-notes.md'
           [IO.File]::WriteAllText($notesPath, $notes, [Text.UTF8Encoding]::new($false))
-          gh release create $tag $archive $setup $checksums --repo $env:GITHUB_REPOSITORY --verify-tag --draft --prerelease --latest=false --title "OmniTrigger $tag · Windows 预览版" --notes-file $notesPath
+          gh release create $tag $archive $setup $checksums --repo $env:GITHUB_REPOSITORY --verify-tag --draft --prerelease --latest=false --title "Reflex $tag · Windows 预览版" --notes-file $notesPath
           if ($LASTEXITCODE -ne 0) { throw '创建草稿或上传资产失败；保留已有草稿供检查。' }
 
           # gh 会通过 GraphQL 定位尚未发布的标签，再读取真实 Release；REST tags 端点不支持草稿。

@@ -1,11 +1,11 @@
 [Setup]
 AppId=OmniTrigger
-AppName=OmniTrigger
+AppName=Reflex
 AppVersion={#AppVersion}
 VersionInfoVersion={#NumericVersion}
 VersionInfoTextVersion={#AppVersion}
 VersionInfoProductTextVersion={#ProductVersionText}
-AppPublisher=OmniTrigger
+AppPublisher=Reflex
 AppPublisherURL=https://github.com/ceastld/omnitrigger
 DefaultDirName={localappdata}\Programs\OmniTrigger
 PrivilegesRequired=lowest
@@ -22,19 +22,22 @@ SolidCompression=yes
 WizardStyle=modern
 
 [Tasks]
-Name: "logintray"; Description: "登录 Windows 时在托盘启动 OmniTrigger"; Check: LoginShortcutExists
-Name: "logintray"; Description: "登录 Windows 时在托盘启动 OmniTrigger"; Flags: unchecked; Check: not LoginShortcutExists
+Name: "logintray"; Description: "登录 Windows 时在托盘启动 Reflex"; Check: LoginShortcutExists
+Name: "logintray"; Description: "登录 Windows 时在托盘启动 Reflex"; Flags: unchecked; Check: not LoginShortcutExists
 
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "compiler:license.txt"; DestDir: "{app}\licenses\inno-setup"
 
 [Icons]
-Name: "{userprograms}\OmniTrigger\OmniTrigger"; Filename: "{app}\omnitrigger.exe"
-Name: "{userprograms}\OmniTrigger\OmniTrigger 测试"; Filename: "{app}\omnitrigger.exe"; Parameters: "--test-workspace"
+Name: "{userprograms}\Reflex\Reflex"; Filename: "{app}\omnitrigger.exe"
+Name: "{userprograms}\Reflex\Reflex 测试"; Filename: "{app}\omnitrigger.exe"; Parameters: "--test-workspace"
 Name: "{userstartup}\OmniTrigger 托盘"; Filename: "{app}\omnitrigger.exe"; Parameters: "--tray"; Tasks: logintray
 
 [InstallDelete]
+Type: files; Name: "{userprograms}\OmniTrigger\OmniTrigger.lnk"
+Type: files; Name: "{userprograms}\OmniTrigger\OmniTrigger 测试.lnk"
+Type: dirifempty; Name: "{userprograms}\OmniTrigger"
 Type: files; Name: "{userstartup}\OmniTrigger 托盘.lnk"; Tasks: not logintray
 
 [UninstallDelete]
@@ -42,7 +45,7 @@ Type: files; Name: "{userstartup}\OmniTrigger 托盘.lnk"
 
 [Run]
 Filename: "{app}\omnitrigger.exe"; Parameters: "--tray"; Flags: nowait runasoriginaluser; Check: StartInTray
-Filename: "{app}\omnitrigger.exe"; Description: "启动 OmniTrigger"; Flags: postinstall nowait skipifsilent; Check: not StartInTray
+Filename: "{app}\omnitrigger.exe"; Description: "启动 Reflex"; Flags: postinstall nowait skipifsilent; Check: not StartInTray
 
 [Code]
 function LoginShortcutExists: Boolean;

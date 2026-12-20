@@ -170,8 +170,8 @@ impl WorkspaceMode {
 
     pub fn window_title(self) -> &'static str {
         match self {
-            Self::Main => "OmniTrigger",
-            Self::HistoryWindow => "OmniTrigger · 独立历史窗口",
+            Self::Main => "Reflex",
+            Self::HistoryWindow => "Reflex · 独立历史窗口",
         }
     }
 
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(mode, WorkspaceMode::HistoryWindow);
         assert!(!mode.owns_input_engine());
         assert!(mode.history_only());
-        assert_eq!(mode.window_title(), "OmniTrigger · 独立历史窗口");
+        assert_eq!(mode.window_title(), "Reflex · 独立历史窗口");
         assert_eq!(mode.initial_status(), "独立历史窗口 · 触发器监听未启动");
         assert_eq!(
             WorkspaceMode::from_arguments(&arguments(&["--text-history"])),
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(mode, WorkspaceMode::Main);
         assert!(mode.owns_input_engine());
         assert!(!mode.history_only());
-        assert_eq!(mode.window_title(), "OmniTrigger");
+        assert_eq!(mode.window_title(), "Reflex");
         assert_eq!(
             WorkspaceMode::from_arguments(&arguments(&["--smoke-test"])),
             Ok(mode)

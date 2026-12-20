@@ -21,7 +21,10 @@ fn acquire_named(name: PCWSTR) -> Result<OwnedHandle, String> {
         let occupied = GetLastError() == ERROR_ALREADY_EXISTS;
         let owner = OwnedHandle::from_raw_handle(handle.0);
         if occupied {
-            return Err("另一个 OmniTrigger 实例正在监听。仍可编辑配置。退出该实例后，可在这里点击“重建监听”。".into());
+            return Err(
+                "另一个 Reflex 实例正在监听。仍可编辑配置。退出该实例后，可在这里点击“重建监听”。"
+                    .into(),
+            );
         }
         Ok(owner)
     }
@@ -55,7 +58,7 @@ mod tests {
             (Ok(owner), Err(message)) | (Err(message), Ok(owner)) => (owner, message),
             _ => panic!("并发启动应只有一个监听实例"),
         };
-        assert!(message.contains("另一个 OmniTrigger 实例正在监听"));
+        assert!(message.contains("另一个 Reflex 实例正在监听"));
         assert!(acquire().is_err());
         drop(owner);
         assert!(acquire().is_ok());

@@ -2072,9 +2072,12 @@ pub fn startup(arguments: &mut Vec<String>) -> (Startup, Vec<std::fs::File>) {
         crate::action_target_context::validate_cli(arguments)
             .unwrap_or_else(|error| crate::reject_cli_arguments(&error));
     }
-    let inspect_actions = arguments
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "--list-package-actions" | "--check-action"));
+    let inspect_actions = arguments.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--list-package-actions" | "--check-action" | "--reflex"
+        )
+    });
     let inspect_profile_tree = matches!(
         parsed.command,
         Some(Command::List | Command::ExportZip { .. })
@@ -2220,7 +2223,7 @@ pub fn startup(arguments: &mut Vec<String>) -> (Startup, Vec<std::fs::File>) {
             let entry = result.unwrap_or_else(|message| {
                 #[cfg(windows)]
                 if interactive {
-                    omnitrigger_windows::show_error_dialog("OmniTrigger", &message);
+                    omnitrigger_windows::show_error_dialog("Reflex", &message);
                 }
                 finish_command(Err(rejected(&message)), parsed.result_file.as_deref())
             });
@@ -2233,7 +2236,7 @@ pub fn startup(arguments: &mut Vec<String>) -> (Startup, Vec<std::fs::File>) {
                         #[cfg(windows)]
                         if interactive {
                             omnitrigger_windows::show_error_dialog(
-                                "OmniTrigger 无法打开配置档",
+                                "Reflex 无法打开配置档",
                                 &message,
                             );
                         }
@@ -2298,7 +2301,7 @@ fn fail_redirect(is_command: bool, result_file: Option<&str>, message: &str) -> 
     if is_command {
         finish_command(Err(rejected(message)), result_file);
     }
-    omnitrigger_windows::show_error_dialog("OmniTrigger 无法使用真实数据目录", message);
+    omnitrigger_windows::show_error_dialog("Reflex 无法使用真实数据目录", message);
     std::process::exit(1);
 }
 
@@ -2440,7 +2443,7 @@ fn escape_redirect(
     };
     if parsed.relaunched.is_some() {
         fail(&format!(
-            "当前进程仍处在打包应用 {package} 的文件重定向中。\n\n预期数据目录：\n{}\n\n请从开始菜单或资源管理器启动 OmniTrigger，或用 --data-root 显式指定数据目录。",
+            "当前进程仍处在打包应用 {package} 的文件重定向中。\n\n预期数据目录：\n{}\n\n请从开始菜单或资源管理器启动 Reflex，或用 --data-root 显式指定数据目录。",
             root.display()
         ));
     }
@@ -2764,13 +2767,12 @@ fn offer_external_copy(
         .map(|ms| format!("修改于 {}", relative_age(ms)))
         .unwrap_or_else(|| "还没有数据".into());
     let text = format!(
-        "发现另一份更新的 OmniTrigger 数据：\n{}\n（来自 {package}，修改于 {}）\n\n当前数据目录：\n{}\n（{current_text}）\n\n这份副本通常是从其他应用的终端启动时被系统重定向保存的。\n\n是：导入这份数据，当前数据先备份到 backups 目录\n否：忽略这份副本，之后有新修改时再提示\n取消：本次不处理",
+        "发现另一份更新的 Reflex 数据：\n{}\n（来自 {package}，修改于 {}）\n\n当前数据目录：\n{}\n（{current_text}）\n\n这份副本通常是从其他应用的终端启动时被系统重定向保存的。\n\n是：导入这份数据，当前数据先备份到 backups 目录\n否：忽略这份副本，之后有新修改时再提示\n取消：本次不处理",
         choice.directory.display(),
         relative_age(choice.modified),
         root.display(),
     );
-    let Some(import) =
-        omnitrigger_windows::ask_yes_no_cancel("OmniTrigger 发现外部数据副本", &text)
+    let Some(import) = omnitrigger_windows::ask_yes_no_cancel("Reflex 发现外部数据副本", &text)
     else {
         return Ok(None);
     };

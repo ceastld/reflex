@@ -2747,7 +2747,7 @@ impl QuickSearch {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id: display,
                 titlebar: Some(TitlebarOptions {
-                    title: Some("OmniTrigger · 快速搜索".into()),
+                    title: Some("Reflex · 快速搜索".into()),
                     appears_transparent: true,
                     ..Default::default()
                 }),

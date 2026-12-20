@@ -151,7 +151,7 @@ impl Workspace {
             Icon::Plug,
             theme::ACCENT,
             "浏览器连接器",
-            "让 OmniTrigger 与 Chrome 连接，在浏览器中执行动作。",
+            "让 Reflex 与 Chrome 连接，在浏览器中执行动作。",
             trailing,
         )
         .when(busy && !ui.status.is_empty(), |el| {

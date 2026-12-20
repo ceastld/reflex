@@ -369,7 +369,7 @@ fn create_window() -> Result<NativeWindow, String> {
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_TOPMOST,
             w!("OmniTrigger.GestureTrail"),
-            w!("OmniTrigger · 手势轨迹"),
+            w!("Reflex · 手势轨迹"),
             WS_POPUP,
             0,
             0,

@@ -2706,11 +2706,11 @@ pub(crate) fn panel_contains_point(hwnd: isize, x: i32, y: i32) -> bool {
 }
 
 pub(crate) fn prepare_panel_window(hwnd: isize) -> Result<(), String> {
-    prepare_floating_window(hwnd, windows::core::w!("OmniTrigger 触发面板"), "触发面板")
+    prepare_floating_window(hwnd, windows::core::w!("Reflex 触发面板"), "触发面板")
 }
 
 pub(crate) fn prepare_gesture_choice_window(hwnd: isize) -> Result<(), String> {
-    prepare_floating_window(hwnd, windows::core::w!("OmniTrigger 手势选择"), "手势选择")
+    prepare_floating_window(hwnd, windows::core::w!("Reflex 手势选择"), "手势选择")
 }
 
 pub(crate) fn show_gesture_choice_at_point(
@@ -2723,7 +2723,7 @@ pub(crate) fn show_gesture_choice_at_point(
     show_floating_at_cursor(
         hwnd,
         Some((width, height)),
-        windows::core::w!("OmniTrigger 手势选择"),
+        windows::core::w!("Reflex 手势选择"),
         "手势选择",
         Some((x, y)),
         true,
@@ -2731,7 +2731,7 @@ pub(crate) fn show_gesture_choice_at_point(
 }
 
 pub(crate) fn prepare_wheel_window(hwnd: isize) -> Result<(), String> {
-    prepare_floating_window(hwnd, windows::core::w!("OmniTrigger 轨道轮盘"), "轨道轮盘")?;
+    prepare_floating_window(hwnd, windows::core::w!("Reflex 轨道轮盘"), "轨道轮盘")?;
     crate::wheel_window::prepare_borderless(hwnd)
 }
 
@@ -2766,7 +2766,7 @@ pub(crate) fn show_panel_at_cursor(hwnd: isize, content: Option<(f32, f32)>) -> 
     show_floating_at_cursor(
         hwnd,
         content,
-        windows::core::w!("OmniTrigger 触发面板"),
+        windows::core::w!("Reflex 触发面板"),
         "触发面板",
         None,
         true,
@@ -2781,7 +2781,7 @@ pub(crate) fn show_wheel_at_cursor_with_size(
     show_floating_at_cursor(
         hwnd,
         Some((width, height)),
-        windows::core::w!("OmniTrigger 轨道轮盘"),
+        windows::core::w!("Reflex 轨道轮盘"),
         "轨道轮盘",
         None,
         false,
@@ -2798,7 +2798,7 @@ pub(crate) fn show_wheel_at_point_with_size(
     show_floating_at_cursor(
         hwnd,
         Some((width, height)),
-        windows::core::w!("OmniTrigger 轨道轮盘"),
+        windows::core::w!("Reflex 轨道轮盘"),
         "轨道轮盘",
         Some((x, y)),
         false,

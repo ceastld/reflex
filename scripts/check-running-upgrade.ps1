@@ -85,7 +85,7 @@ public static class OmniTriggerUpgradeWindow {
             string name = title.ToString();
             if (!string.IsNullOrEmpty(expectedTitle)) {
                 if (name != expectedTitle) return true;
-            } else if (name != "OmniTrigger" && !name.StartsWith("OmniTrigger — 测试：", StringComparison.Ordinal)) return true;
+            } else if (name != "Reflex" && !name.StartsWith("Reflex — 测试：", StringComparison.Ordinal)) return true;
             workspace = hwnd;
             return false;
         }, IntPtr.Zero);
@@ -263,8 +263,8 @@ public static class OmniTriggerUpgradeWindow {
             var timer = Stopwatch.StartNew();
             var settled = new Stopwatch();
             while (!ui.HasExited && timer.Elapsed.TotalSeconds < 30) {
-                var main = FindAppWindow(pid, "OmniTrigger", false);
-                var panel = FindAppWindow(pid, "OmniTrigger 触发面板", false);
+                var main = FindAppWindow(pid, "Reflex", false);
+                var panel = FindAppWindow(pid, "Reflex 触发面板", false);
                 bool visible = panel != IntPtr.Zero && IsWindowVisible(panel);
                 bool mainShown = shown.WasShown(main);
                 bool panelShown = shown.WasShown(panel);
@@ -460,7 +460,7 @@ $namedStart.ArgumentList.Add('--profile')
 $namedStart.ArgumentList.Add($created.id)
 $namedUi = [Diagnostics.Process]::Start($namedStart)
 try {
-    $title = 'OmniTrigger — 测试：日志测试'
+    $title = 'Reflex — 测试：日志测试'
     $originalWindow = Wait-AppWindow $namedUi '' $title
     $defaultStart = New-AppStart
     $defaultStart.Environment['OMNITRIGGER_HOME'] = $created.directory
@@ -494,7 +494,7 @@ $null = $restoreStart.Environment.Remove('OMNITRIGGER_HOME')
 $restoreStart.Environment['LOCALAPPDATA'] = $restoreLocal
 $restoredUi = [Diagnostics.Process]::Start($restoreStart)
 try {
-    $null = Wait-AppWindow $restoredUi '' 'OmniTrigger — 测试：日志测试'
+    $null = Wait-AppWindow $restoredUi '' 'Reflex — 测试：日志测试'
     if (-not $restoredUi.CloseMainWindow() -or -not $restoredUi.WaitForExit(10000) -or $restoredUi.ExitCode -ne 0) {
         throw '还原的测试窗口关闭后应正常退出。'
     }
@@ -540,13 +540,13 @@ foreach ($case in '仅文件时间不同', '文件占用', '解除占用', '同�
         $ui = [Diagnostics.Process]::Start($ignoreStart)
         try {
             if ($case -notin '仅文件时间不同', '同一副本', '忽略后只改时间') {
-                $prompt = Wait-AppWindow $ui '' 'OmniTrigger 发现外部数据副本'
+                $prompt = Wait-AppWindow $ui '' 'Reflex 发现外部数据副本'
                 if ([OmniTriggerUpgradeWindow]::GetDlgItem($prompt, 7) -eq [IntPtr]::Zero -or
                     -not [OmniTriggerUpgradeWindow]::PostMessage($prompt, 0x0111, [UIntPtr]7, [IntPtr]::Zero)) {
                     throw "未能在副本提示中选择忽略（$case）。"
                 }
             }
-            $null = Wait-AppWindow $ui '' 'OmniTrigger'
+            $null = Wait-AppWindow $ui '' 'Reflex'
             $saved = Get-Content -LiteralPath $ignoredFile -Raw | ConvertFrom-Json -AsHashtable
             if ($saved.prior -ne 100) { throw "旧的忽略记录丢失（$case）。" }
             if ($case -in '仅文件时间不同', '文件占用') {
@@ -583,12 +583,12 @@ foreach ($busy in @($true, $false)) {
         }
         $ui = [Diagnostics.Process]::Start($ignoreStart)
         try {
-            $prompt = Wait-AppWindow $ui '' 'OmniTrigger 发现外部数据副本'
+            $prompt = Wait-AppWindow $ui '' 'Reflex 发现外部数据副本'
             if ([OmniTriggerUpgradeWindow]::GetDlgItem($prompt, 6) -eq [IntPtr]::Zero -or
                 -not [OmniTriggerUpgradeWindow]::PostMessage($prompt, 0x0111, [UIntPtr]6, [IntPtr]::Zero)) {
                 throw '未能在外部副本提示中选择导入。'
             }
-            $null = Wait-AppWindow $ui '' 'OmniTrigger'
+            $null = Wait-AppWindow $ui '' 'Reflex'
             $expectedConfigHash = if ($busy) { $originalHash } else { $sourceHash }
             if ((Get-FileHash -LiteralPath $importDaily).Hash -ne $expectedConfigHash) { throw '日常配置与导入结果不符。' }
         } finally { Stop-TestProcess $ui }
@@ -619,12 +619,12 @@ foreach ($changed in @($false, $true)) {
     $ui = [Diagnostics.Process]::Start($ignoreStart)
     try {
         if ($changed) {
-            $prompt = Wait-AppWindow $ui '' 'OmniTrigger 发现外部数据副本'
+            $prompt = Wait-AppWindow $ui '' 'Reflex 发现外部数据副本'
             if (-not [OmniTriggerUpgradeWindow]::PostMessage($prompt, 0x0111, [UIntPtr]2, [IntPtr]::Zero)) {
                 throw '来源修改后的提示未能取消。'
             }
         }
-        $null = Wait-AppWindow $ui '' 'OmniTrigger'
+        $null = Wait-AppWindow $ui '' 'Reflex'
         if ((Get-FileHash -LiteralPath $importDaily).Hash -ne $restoredHash -or
             @(Get-ChildItem -LiteralPath $importBackups -Directory -Filter 'before-import-*').Count -ne $savedCount) {
             throw '恢复备份后，日常数据被覆盖或再次执行了导入。'
@@ -724,7 +724,7 @@ foreach ($entry in 'config', 'data-root', 'env') {
     $testStart.ArgumentList.Add('--settings')
     $testUi = [Diagnostics.Process]::Start($testStart)
     try {
-        $testWindow = Wait-AppWindow $testUi '' "OmniTrigger — 测试：$($identity.name)"
+        $testWindow = Wait-AppWindow $testUi '' "Reflex — 测试：$($identity.name)"
         # 留出输入后端就绪和界面轮询的时间，避免在首轮健康检查之前关窗。
         $timer = [Diagnostics.Stopwatch]::StartNew()
         while ($timer.Elapsed.TotalSeconds -lt 2 -and -not (Test-Path -LiteralPath $testHealth)) {
@@ -777,7 +777,7 @@ try {
     Assert-TrayIdle $ui $dailyWindow
     $actionFile = Join-Path $probe.FullName '检查剪贴板 toggle.json'
     [IO.File]::WriteAllText($actionFile, '{"package_id":"examples.n10-rust","action_id":"toggle","action_version":1}')
-    $buildLabel = "OmniTrigger $($appFile.VersionInfo.ProductVersion.TrimEnd())"
+    $buildLabel = "Reflex $($appFile.VersionInfo.ProductVersion.TrimEnd())"
     if ([OmniTriggerUpgradeWindow]::TrayBuildLabel($appFile.FullName) -cne $buildLabel) { throw '托盘提示与已安装程序的产品版本不符。' }
     $unusedData = Join-Path $probe.FullName '尚未创建的测试数据'
     foreach ($flag in '--version', '--build-version', '--help', '--check-confg', '--list-package-actions', '--check-action', '--install-script-runtime') {
@@ -805,7 +805,7 @@ try {
                     ($receipt.error.effect_state -ne 'not_started' -or (Test-Path -LiteralPath $unusedData))) { throw '缺少摘要的安装命令创建了测试档或未确认拒绝执行。' }
             } else {
                 if ($child.ExitCode -ne 0 -or $stderr.Result -ne '' -or
-                    ($flag -eq '--version' -and $stdout.Result.Trim() -cne "OmniTrigger $ExpectedVersion") -or
+                    ($flag -eq '--version' -and $stdout.Result.Trim() -cne "Reflex $ExpectedVersion") -or
                     ($flag -eq '--build-version' -and $stdout.Result.Trim() -cne $buildLabel) -or
                     ($flag -eq '--help' -and (($stdout.Result -split '\r?\n', 2)[0] -cne $buildLabel -or
                         $stdout.Result -notmatch '--test-workspace' -or $stdout.Result -notmatch '--build-version'))) { throw "$flag 的输出或退出码错误。" }
@@ -834,7 +834,7 @@ try {
     try {
         $message = $attempt.StandardError.ReadToEndAsync()
         if (-not $attempt.WaitForExit(20000)) { throw '日常窗口收起时，测试档的监听检查超时。' }
-        if ($attempt.ExitCode -ne 1 -or $message.Result -notmatch '另一个 OmniTrigger 实例正在监听') {
+        if ($attempt.ExitCode -ne 1 -or $message.Result -notmatch '另一个 Reflex 实例正在监听') {
             throw "测试档的监听请求未报告占用。退出码 $($attempt.ExitCode)，回执 $($message.Result)"
         }
     } finally { Stop-TestProcess $attempt }
@@ -844,7 +844,7 @@ try {
     }
     $editor = [Diagnostics.Process]::Start($edit)
     try {
-        $null = Wait-AppWindow $editor '' "OmniTrigger — 测试：$($identity.name)"
+        $null = Wait-AppWindow $editor '' "Reflex — 测试：$($identity.name)"
         if (-not $editor.CloseMainWindow() -or -not $editor.WaitForExit(20000) -or $editor.ExitCode -ne 0) {
             throw '监听被占用时，测试配置窗口没有正常关闭。'
         }
@@ -908,7 +908,7 @@ try {
         $launcher = [Diagnostics.Process]::Start((New-AppStart))
         try {
             if (-not $launcher.WaitForExit(20000) -or $launcher.ExitCode -ne 0 -or
-                (Wait-AppWindow $replacement $receipt 'OmniTrigger') -ne $hidden) {
+                (Wait-AppWindow $replacement $receipt 'Reflex') -ne $hidden) {
                 throw '普通启动未能唤回原日常配置的托盘窗口。'
             }
         } finally { Stop-TestProcess $launcher }
@@ -1033,7 +1033,7 @@ foreach ($restart in '更新成功', '更新回滚', '托盘更新成功', '托�
             if (-not [OmniTriggerUpgradeWindow]::PostMessage($hidden, 0x834a, [UIntPtr]::Zero, [IntPtr]0x10400)) {
                 throw '托盘选择消息未送达。'
             }
-            $restored = Wait-AppWindow $ui '' 'OmniTrigger'
+            $restored = Wait-AppWindow $ui '' 'Reflex'
             $timer = [Diagnostics.Stopwatch]::StartNew()
             while ([OmniTriggerUpgradeWindow]::WindowSize($restored) -ne $normalSize -and $timer.Elapsed.TotalSeconds -lt 10) {
                 Start-Sleep -Milliseconds 100
@@ -1084,7 +1084,7 @@ try {
     $launcher = [Diagnostics.Process]::Start($wake)
     try {
         if (-not $launcher.WaitForExit(20000) -or $launcher.ExitCode -ne 0) { throw '有待恢复的导入时，重复启动未正常返回。' }
-        if ((Wait-AppWindow $ui '' 'OmniTrigger') -ne $window) { throw '未唤回原托盘窗口。' }
+        if ((Wait-AppWindow $ui '' 'Reflex') -ne $window) { throw '未唤回原托盘窗口。' }
         if (-not (Test-Path -LiteralPath (Join-Path $pending 'plan.json')) -or
             (Get-FileHash -LiteralPath $bindings).Hash -ne [Convert]::ToHexString($incomingHash)) {
             throw '唤回托盘时提前恢复了正在使用的热键文件。'
@@ -1099,7 +1099,7 @@ try {
         $launcher = [Diagnostics.Process]::Start($pageStart)
         try {
             if (-not $launcher.WaitForExit(20000) -or $launcher.ExitCode -ne 0) { throw "打开 $page 时出现了第二个进程。" }
-            if ((Wait-AppWindow $ui '' 'OmniTrigger') -ne $window) { throw "$page 未唤回原托盘窗口。" }
+            if ((Wait-AppWindow $ui '' 'Reflex') -ne $window) { throw "$page 未唤回原托盘窗口。" }
             if (-not (Test-Path -LiteralPath (Join-Path $pending 'plan.json')) -or
                 (Get-FileHash -LiteralPath $bindings).Hash -ne [Convert]::ToHexString($incomingHash)) {
                 throw "$page 唤回窗口时改写了使用中的配置。"
@@ -1109,7 +1109,7 @@ try {
 } finally { Stop-TestProcess $ui }
 $ui = [Diagnostics.Process]::Start($wake)
 try {
-    $null = Wait-AppWindow $ui '' 'OmniTrigger'
+    $null = Wait-AppWindow $ui '' 'Reflex'
     if ((Test-Path -LiteralPath $pending) -or [IO.File]::ReadAllText($bindings) -cne $beforeImport) {
         throw '重新打开日常窗口时未恢复导入前的热键。'
     }

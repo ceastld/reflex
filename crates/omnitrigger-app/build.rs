@@ -12,7 +12,7 @@ fn main() {
         }
         None => version.to_owned(),
     };
-    let build_label = format!("OmniTrigger {product_version}");
+    let build_label = format!("Reflex {product_version}");
     println!("cargo:rustc-env=OMNITRIGGER_BUILD_LABEL={build_label}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=assets/app.rc");

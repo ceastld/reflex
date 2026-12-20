@@ -6,8 +6,8 @@ import { thirdPartyLicenses } from '../scripts/third-party-licenses.mjs'
 const siteUrl = (process.env.SITE_URL ?? 'https://ceastld.github.io/omnitrigger/').replace(/\/?$/, '/')
 const base = process.env.SITE_BASE ?? new URL(siteUrl).pathname
 const version = workspaceVersion()
-const title = 'OmniTrigger'
-const description = 'Windows 键鼠快捷操作工具。把组合键、鼠标手势和屏幕边缘滚动绑定到常用动作，按应用定制触发面板和轮盘。'
+const title = 'Reflex'
+const description = '用自己的习惯操作 Windows。通过示例或 Codex 起草键鼠操作，试按后保存，日常使用由电脑本地执行。'
 
 syncDocs()
 if (process.argv.includes('dev') && !(globalThis as { __otDocsWatch?: boolean }).__otDocsWatch) {
@@ -18,7 +18,7 @@ if (process.argv.includes('dev') && !(globalThis as { __otDocsWatch?: boolean })
 export default defineConfig({
   lang: 'zh-CN',
   title,
-  titleTemplate: ':title · OmniTrigger',
+  titleTemplate: ':title · Reflex',
   description,
   base,
   cleanUrls: true,
@@ -54,7 +54,7 @@ export default defineConfig({
       __OT_VERSION__: JSON.stringify(version),
       __OT_REPO__: JSON.stringify(REPO_URL),
     },
-    plugins: [thirdPartyLicenses({ title: 'OmniTrigger 主页与文档站随附的第三方软件' })],
+    plugins: [thirdPartyLicenses({ title: 'Reflex 主页与文档站随附的第三方软件' })],
     build: {
       // mermaid 按需加载，只在含流程图的文档页下载
       chunkSizeWarningLimit: 1600,
@@ -77,7 +77,7 @@ export default defineConfig({
 
   themeConfig: {
     logo: { src: '/logo.svg', alt: '' },
-    siteTitle: 'OmniTrigger',
+    siteTitle: 'Reflex',
 
     nav: [
       { text: '快速开始', link: '/docs/getting-started', activeMatch: '^/docs/getting-started' },
@@ -146,7 +146,7 @@ export default defineConfig({
 
     footer: {
       message: `基于 <a href="${REPO_URL}/blob/${REPO_BRANCH}/LICENSE">MIT 许可证</a> 发布 · <a href="${base}third-party-licenses.txt">本站第三方许可</a> · <a href="${REPO_URL}/blob/${REPO_BRANCH}/THIRD_PARTY_NOTICES.md">程序第三方通知</a>`,
-      copyright: `OmniTrigger v${version} · Windows 预览版`,
+      copyright: `Reflex v${version} · Windows 预览版`,
     },
   },
 })

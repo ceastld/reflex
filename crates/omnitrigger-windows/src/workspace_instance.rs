@@ -12,7 +12,7 @@ use windows::{
 
 pub struct WorkspaceInstance {
     show: OwnedHandle,
-    pages: [(WorkspacePage, OwnedHandle); 3],
+    pages: [(WorkspacePage, OwnedHandle); 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +21,7 @@ pub enum WorkspacePage {
     Settings,
     WheelEditor,
     BrowserConnector,
+    Reflex,
 }
 
 fn take_event(event: &OwnedHandle) -> bool {
@@ -66,6 +67,10 @@ impl WorkspaceInstance {
         let name = format!("Local\\OmniTrigger.Workspace.{key}");
         // 先打开各页事件。另一个进程一旦看到窗口身份，就能转交请求。
         let pages = [
+            (
+                WorkspacePage::Reflex,
+                workspace_event(&format!("{name}.Reflex"))?.0,
+            ),
             (
                 WorkspacePage::Settings,
                 workspace_event(&format!("{name}.Settings"))?.0,
@@ -145,6 +150,8 @@ mod tests {
             .unwrap();
         assert_eq!(owner.take_page_request(), None);
         for (first, last) in [
+            (Settings, Reflex),
+            (Reflex, WheelEditor),
             (Settings, WheelEditor),
             (WheelEditor, BrowserConnector),
             (BrowserConnector, Settings),

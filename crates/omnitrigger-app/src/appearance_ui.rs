@@ -771,7 +771,7 @@ impl Workspace {
         });
         let quit = theme::button(
             "quit-omnitrigger",
-            "退出 OmniTrigger",
+            "退出 Reflex",
             theme::Tone::Secondary,
             !self.legacy_close_requested,
         )

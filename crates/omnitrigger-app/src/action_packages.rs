@@ -401,7 +401,7 @@ pub fn cli(
             }
             return Err(rejected(omnitrigger_actions::ActionError::new(
                 "ui_unavailable",
-                "此测试档使用本档文本历史，请在 OmniTrigger 测试窗口运行动作或打开“文本历史”。",
+                "此测试档使用本档文本历史，请在 Reflex 测试窗口运行动作或打开“文本历史”。",
             )));
         }
         if run.is_some() {

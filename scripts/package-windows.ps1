@@ -31,7 +31,7 @@ try {
     function Assert-ReleaseFileVersion([string]$path) {
         $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
         $fixedVersion = [Version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart)
-        if (([string]$info.ProductName).TrimEnd() -cne 'OmniTrigger' -or ([string]$info.FileVersion).TrimEnd() -cne $version -or
+        if (([string]$info.ProductName).TrimEnd() -cne 'Reflex' -or ([string]$info.FileVersion).TrimEnd() -cne $version -or
             ([string]$info.ProductVersion).TrimEnd() -cne $productVersion -or $fixedVersion.ToString() -cne $numericVersion) {
             throw "文件属性与本次构建版本或提交不符：$path"
         }
@@ -59,17 +59,17 @@ try {
         Copy-Item -LiteralPath $releaseNotes -Destination (Join-Path $stagingRoot 'RELEASE_NOTES.md')
         & (Join-Path $PSScriptRoot 'collect-licenses.ps1') -Target $Target -OutputDirectory (Join-Path $stagingRoot 'licenses')
         $readme = @"
-OmniTrigger $version — Windows x64 早期预览版
+Reflex $version — Windows x64 早期预览版
 
-安装完成后从开始菜单打开 OmniTrigger。便携版解压全部文件后运行 omnitrigger.exe。
+安装完成后从开始菜单打开 Reflex。便携版解压全部文件后运行 omnitrigger.exe。
 建议使用 Windows 11 x64，Windows 10 尚未完整验证。
 程序未进行代码签名。需要 Microsoft Visual C++ v14 Redistributable x64，缺少 VCRUNTIME140.dll 时请安装官方运行库：
 https://aka.ms/vc14/vc_redist.x64.exe
 官方运行库说明：https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
 
 日常配置保存在 %LOCALAPPDATA%\OmniTrigger，卸载或重装后保留。
-开始菜单中的 OmniTrigger 测试使用单独保存的测试数据，默认关闭输入监听。便携版可使用 --test-workspace 打开。
-应用支持键鼠组合、长按、快速拖拽、区域条件和本地动作。输入补发会改变时序，不能保证无损恢复。
+开始菜单中的 Reflex 测试使用单独保存的测试数据，默认关闭输入监听。便携版可使用 --test-workspace 打开。
+在“我的操作”选择示例，或让本机 Codex CLI 根据需求起草操作，检查方案后确认保存。输入补发会改变时序，不能保证无损恢复。
 可选截图插件需另行安装，不包含在本压缩包中；下载可能需要相应仓库访问权限。
 
 完整更新说明与已知限制：RELEASE_NOTES.md

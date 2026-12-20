@@ -1,6 +1,6 @@
-# OmniTrigger 文档
+# Reflex 文档
 
-第一次使用？从[快速开始](GETTING_STARTED.md)安装 Windows 预览版，试用自带组合，再录制第一个快捷键。也可以先在[网页演示](https://ceastld.github.io/omnitrigger/#try)里试试键盘前缀和右键拖动。
+从[快速开始](GETTING_STARTED.md)安装 Windows 预览版，选择现成示例，或[用一句话定制操作](REFLEX.md)。也可以先在[网页演示](https://ceastld.github.io/omnitrigger/#try)里试试键盘前缀和右键拖动。
 
 [下载预览版](https://github.com/ceastld/omnitrigger/releases) · [功能指南](FEATURES.md) · [常见问题](TROUBLESHOOTING.md#常见问题) · [项目首页](../README.md)
 
