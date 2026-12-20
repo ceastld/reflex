@@ -37,7 +37,9 @@ fn reject_whole_batch_on_conflict_and_never_overwrite_pending() {
     let (_dir, path) = config();
     let mut conflict = sample(1);
     conflict.changes[2]["activation"]["value"]["value"] = json!(87);
-    assert!(reflex::stage(&path, conflict, true).is_err());
+    let rejected = reflex::stage(&path, conflict, true).unwrap_err();
+    assert_eq!(json!(rejected)["code"], "trigger_conflict");
+    assert_eq!(rejected.conflict, Some([1, 8]));
     assert!(!path.exists());
     assert!(reflex::pending(&path, false).unwrap().is_none());
     let first = reflex::stage(&path, sample(0), true).unwrap();

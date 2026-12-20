@@ -105,7 +105,7 @@ struct Options {
     duration_ms: u64,
 }
 fn default_title() -> String {
-    "OmniTrigger".into()
+    "Reflex".into()
 }
 fn default_duration() -> u64 {
     3000
@@ -353,7 +353,7 @@ pub fn notify(
     let unavailable = || {
         fault(
             "ui_unavailable",
-            "通知需要正在运行的 OmniTrigger 界面。",
+            "通知需要正在运行的 Reflex 界面。",
             "not_started",
         )
     };

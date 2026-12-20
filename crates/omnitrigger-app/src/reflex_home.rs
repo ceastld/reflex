@@ -113,7 +113,7 @@ impl Workspace {
                 self.home.notice = None;
                 self.home.expanded = false;
             }
-            Err(e) => self.home.notice = Some(e),
+            Err(e) => self.home.notice = Some(e.reason),
         }
         cx.notify();
     }

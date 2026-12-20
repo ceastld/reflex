@@ -6566,10 +6566,7 @@ fn main() {
         match result {
             Ok(value) => println!("{value}"),
             Err(error) => {
-                println!(
-                    "{}",
-                    serde_json::json!({"status":"rejected","reason":error})
-                );
+                println!("{}", serde_json::json!(error));
                 std::process::exit(1);
             }
         }

@@ -376,12 +376,7 @@ fn choose(
     let broker = BROKER
         .get()
         .and_then(|broker| broker.lock().ok()?.clone())
-        .ok_or_else(|| {
-            fault(
-                "ui_unavailable",
-                "选择窗口需要正在运行的 OmniTrigger 界面。",
-            )
-        })?;
+        .ok_or_else(|| fault("ui_unavailable", "选择窗口需要正在运行的 Reflex 界面。"))?;
     if broker
         .busy
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -833,7 +828,7 @@ fn history_fault(code: &str, effect: &str) -> ActionError {
             "target_unavailable" | "target_changed" => "本次原目标不可用，未改选当前前台。",
             "cancelled" => "打开历史窗口已取消。",
             "timeout" => "历史窗口创建未在等待时限内确认，不会自动重试。",
-            _ => "历史窗口需要正在运行的OmniTrigger界面。",
+            _ => "历史窗口需要正在运行的 Reflex 界面。",
         },
     );
     error.method = Some("ui.open_history".into());

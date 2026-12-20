@@ -594,7 +594,7 @@ export default async ctx => {
 };
 ```
 
-`message` 必填，非空白，最多 1024 个 UTF-16 单元，可含换行与制表符；`title` 默认 `OmniTrigger`，为最多 128 个 UTF-16 单元的非空白单行文本。文本须为有效 Unicode，不接受 NUL、孤立代理项及其它控制字符。`level` 为 `info`、`success`、`warning` 或 `error`，默认 `info`；`placement` 为主显示器工作区的 `topRight`、`bottomRight` 或 `center`，默认 `topRight`。`durationMs` 默认 3000，接受 1000–30000 的整数。参数不接受额外字段，也不会执行 HTML 或链接。
+`message` 必填，非空白，最多 1024 个 UTF-16 单元，可含换行与制表符；`title` 默认 `Reflex`，为最多 128 个 UTF-16 单元的非空白单行文本。文本须为有效 Unicode，不接受 NUL、孤立代理项及其它控制字符。`level` 为 `info`、`success`、`warning` 或 `error`，默认 `info`；`placement` 为主显示器工作区的 `topRight`、`bottomRight` 或 `center`，默认 `topRight`。`durationMs` 默认 3000，接受 1000–30000 的整数。参数不接受额外字段，也不会执行 HTML 或链接。
 
 返回 `{submitted:true}` 表示应用接纳并创建了通知界面请求，不证明用户看见或读到内容。调用不等待通知到期，脚本正常结束后通知继续显示到期；应用退出时清理。同一时间只接纳一个通知，重叠请求明确报告 `ui_busy`，不自动覆盖或排队。没有运行中的应用界面时报告 `ui_unavailable`。创建前取消或超过时限为 `not_started`；界面已创建后的未确认结果可能为 `unknown`，不能据此自动重试。
 

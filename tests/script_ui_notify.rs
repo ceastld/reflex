@@ -19,7 +19,7 @@ fn assert_error(error: ActionError, code: &str, effect: &str) {
 #[test]
 fn notify_wire_keeps_text_and_accepts_exact_utf16_boundaries() {
     let parsed = options();
-    assert_eq!(parsed.title, "OmniTrigger");
+    assert_eq!(parsed.title, "Reflex");
     assert_eq!(parsed.level, Level::Info);
     assert_eq!(parsed.placement, Placement::TopRight);
     assert_eq!(parsed.duration_ms, 3000);

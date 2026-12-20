@@ -93,21 +93,17 @@ pub(super) fn respond(mut stream: TcpStream, success: bool) {
         (
             "200 OK",
             "登录成功",
-            "已连接 OmniTrigger。可以关闭此页，返回应用。",
+            "已连接 Reflex。可以关闭此页，返回应用。",
         )
     } else {
-        (
-            "400 Bad Request",
-            "登录未完成",
-            "请回到 OmniTrigger 重新登录。",
-        )
+        ("400 Bad Request", "登录未完成", "请回到 Reflex 重新登录。")
     };
     let body = format!(
         r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title} · OmniTrigger</title>
+<title>{title} · Reflex</title>
 <style>html{{color-scheme:light dark}}body{{margin:16vh auto;max-width:24rem;padding:0 2rem;font:16px/1.6 system-ui}}h1{{font-size:26px}}p{{opacity:.8}}</style>
-<main><strong>OmniTrigger</strong><h1>{title}</h1><p>{message}</p></main></html>"#
+<main><strong>Reflex</strong><h1>{title}</h1><p>{message}</p></main></html>"#
     );
     if stream
         .set_write_timeout(Some(Duration::from_secs(1)))

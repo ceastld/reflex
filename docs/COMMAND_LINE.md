@@ -44,7 +44,7 @@ Set-Location "$env:LOCALAPPDATA\Programs\OmniTrigger"
 
 ## 提交定制方案
 
-外部助手可在工作目录外使用临时文件，把多条修改组成一个方案。输出为 JSON，拒绝时退出码为 1。通过 PowerShell 管道读取 GUI 程序的输出。切换配置时，把 `--config <文件路径>` 放在 `--reflex` 前，每一步都使用同一配置。
+外部助手可在工作目录外使用临时文件，把多条修改组成一个方案。输出为 JSON，拒绝时退出码为 1。两条规则冲突时，`code` 为 `trigger_conflict`，`conflict` 给出发生冲突的两个编号。新增项的编号在确认前是候选值。通过 PowerShell 管道读取 GUI 程序的输出。切换配置时，把 `--config <文件路径>` 放在 `--reflex` 前，每一步都使用同一配置。
 
 | 命令 | 用途 |
 | --- | --- |

@@ -1168,9 +1168,9 @@ pub fn check_candidate(bindings: &[Binding], spec: &TriggerSpec) -> Result<(), C
     })
 }
 
-pub fn validate(bindings: &[Binding]) -> Result<(), String> {
+fn validate_registration(bindings: &[Binding]) -> Result<(), RegistrationError> {
     // 禁用项也需要有效、唯一，以免启用时才发现存储中存在冲突。
-    Engine::new(bindings.iter().map(|b| b.spec.clone()).collect()).map_err(|e| e.to_string())?;
+    Engine::new(bindings.iter().map(|b| b.spec.clone()).collect())?;
     if bindings
         .iter()
         .any(|binding| binding.enabled && binding.spec.keyboard.matching.is_mouse_captured_leader())
@@ -1181,9 +1181,17 @@ pub fn validate(bindings: &[Binding]) -> Result<(), String> {
                 .filter(|binding| binding.enabled)
                 .map(|b| b.spec.clone())
                 .collect(),
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
     }
+    Ok(())
+}
+
+pub fn validate(bindings: &[Binding]) -> Result<(), String> {
+    validate_registration(bindings).map_err(|e| e.to_string())?;
+    validate_actions(bindings)
+}
+
+fn validate_actions(bindings: &[Binding]) -> Result<(), String> {
     if bindings.iter().any(|b| bare_primary_click(&b.spec)) {
         return Err("鼠标左键或右键请与其他键组合使用，以便仍可操作界面。".into());
     }

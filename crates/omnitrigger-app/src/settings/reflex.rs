@@ -140,7 +140,66 @@ pub(crate) fn summary(binding: &Binding) -> Value {
         "trigger":caps, "scope":crate::binding_context_label(binding), "effect":crate::action_detail(&binding.action)})
 }
 
-fn prepare(config: &Path, mut record: Record, undo: bool) -> Result<Preview, String> {
+#[derive(Debug, Serialize)]
+pub(crate) struct Rejection {
+    status: &'static str,
+    code: &'static str,
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<[u64; 2]>,
+}
+
+impl From<String> for Rejection {
+    fn from(reason: String) -> Self {
+        Self {
+            status: "rejected",
+            code: "invalid_request",
+            reason,
+            conflict: None,
+        }
+    }
+}
+
+impl From<&str> for Rejection {
+    fn from(reason: &str) -> Self {
+        reason.to_owned().into()
+    }
+}
+
+impl From<RegistrationError> for Rejection {
+    fn from(error: RegistrationError) -> Self {
+        use RegistrationError::*;
+        let reason = error.to_string();
+        let pair = match error {
+            ConflictingModifierDelivery { first, second }
+            | CapturedPriorityConflict { first, second }
+            | ConflictingPrefixPolicy { first, second, .. }
+            | DuplicateTrigger { first, second } => [first, second],
+            TerminalIsPrefix {
+                terminal_binding,
+                prefix_binding,
+            } => [terminal_binding, prefix_binding],
+            GestureDragConflict {
+                gesture_binding,
+                drag_binding,
+            } => [gesture_binding, drag_binding],
+            TimingConflict {
+                hold_binding,
+                drag_binding,
+                ..
+            } => [hold_binding, drag_binding],
+            _ => return reason.into(),
+        };
+        Self {
+            status: "rejected",
+            code: "trigger_conflict",
+            reason: format!("{}（#{} 与 #{}）", reason, pair[0], pair[1]),
+            conflict: Some(pair),
+        }
+    }
+}
+
+fn prepare(config: &Path, mut record: Record, undo: bool) -> Result<Preview, Rejection> {
     let (snapshot, base) = snapshot(config)?;
     let request = &mut record.request;
     let count = request.changes.len() + record.remove.len();
@@ -187,7 +246,7 @@ fn prepare(config: &Path, mut record: Record, undo: bool) -> Result<Preview, Str
         )?;
         let id = binding.spec.id;
         if ids.contains(&id) {
-            return Err(format!("方案内重复修改了 #{id}。"));
+            return Err(format!("方案内重复修改了 #{id}。").into());
         }
         ids.push(id);
         if replace {
@@ -210,7 +269,8 @@ fn prepare(config: &Path, mut record: Record, undo: bool) -> Result<Preview, Str
     if same_bindings(&before, &next) {
         return Err("没有需要保存的更改。".into());
     }
-    validate(&next)?;
+    validate_registration(&next)?;
+    validate_actions(&next)?;
     request.base = Some(base);
     Ok(Preview {
         title: request.title.clone(),
@@ -222,7 +282,7 @@ fn prepare(config: &Path, mut record: Record, undo: bool) -> Result<Preview, Str
     })
 }
 
-pub(crate) fn stage(config: &Path, request: Request, save: bool) -> Result<Preview, String> {
+pub(crate) fn stage(config: &Path, request: Request, save: bool) -> Result<Preview, Rejection> {
     let preview = prepare(
         config,
         Record {
@@ -248,7 +308,7 @@ pub(crate) fn pending(config: &Path, undo: bool) -> Result<Option<Preview>, Stri
             if record.request.base.is_none() {
                 return Err(STALE.into());
             }
-            prepare(config, record, undo)
+            prepare(config, record, undo).map_err(|e| e.reason)
         })
         .transpose()
 }
@@ -351,7 +411,7 @@ pub(crate) fn check_base(original: Option<&str>, expected: &str) -> Result<(), T
     }
 }
 
-pub(crate) fn cli(args: &[String], startup: &crate::profiles::Startup) -> Result<Value, String> {
+pub(crate) fn cli(args: &[String], startup: &crate::profiles::Startup) -> Result<Value, Rejection> {
     let config = path();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {

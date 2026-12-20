@@ -11,7 +11,7 @@ Windows 命令行使用 --reflex guide、list、get 数字编号、check 文件�
 ]}
 ```
 
-title 是 1 至 80 个字符的单行名称，changes 为 1 至 32 个完整的版本 25 绑定。新增项省略 id。修改项用 get 返回的 binding（保留 id），并在顶层加上 get 返回的 base 字符串。混合方案只用同一版本的原文。多个绑定一起校验，无删除指令。通过 enabled=false 停用。编号标识当前配置中的绑定，不能跨配置复用。
+title 是 1 至 80 个字符的单行名称，changes 为 1 至 32 个完整的版本 25 绑定。新增项省略 id。修改项用 get 返回的 binding（保留 id），并在顶层加上 get 返回的 base 字符串。混合方案只用同一版本的原文。多个绑定一起校验，无删除指令。trigger_conflict 的 conflict 为两个冲突编号，新增编号只用于标识本次候选项。通过 enabled=false 停用。编号标识当前配置中的绑定，不能跨配置复用。
 
 - held 是先按住的按钮数组，可为空。按键为 {"kind":"key","value":20}，value 是 Windows VK 十进制数字。CapsLock=20，左 Ctrl=162，左 Shift=160，左 Alt=164，左 Win=91，A 到 Z 为 65 到 90，方向键左上右下为 37 到 40。鼠标为 {"kind":"x1"}，还可用 left、right、middle、x2。
 - activation 可为 {"kind":"press","value":{"kind":"key","value":74}}、{"kind":"wheel_up"}、{"kind":"wheel_down"}、{"kind":"hold","value":{"button":{"kind":"x2"},"duration_ms":350}} 或 {"kind":"gesture","value":{"button":{"kind":"right"},"path":["left"]}}。不要单独占用左右键单击。
