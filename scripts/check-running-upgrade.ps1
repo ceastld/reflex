@@ -435,7 +435,7 @@ if ($LoginShortcut) {
         if (-not (Test-Path -LiteralPath $loginHealth) -or [IO.File]::ReadAllText($loginHealth) -cne $ExpectedVersion) {
             throw '登录启动后未收到日常热键监听就绪的回执。'
         }
-        $window = [OmniTriggerUpgradeWindow]::FindAppWindow($resident.Id, 'OmniTrigger', $false)
+        $window = [OmniTriggerUpgradeWindow]::FindAppWindow($resident.Id, 'Reflex', $false)
         $repeat = [Diagnostics.Process]::Start($login)
         try {
             if (-not $repeat.WaitForExit(20000) -or $repeat.ExitCode -ne 0 -or $resident.HasExited -or
@@ -637,7 +637,7 @@ Write-Host '已验证恢复日常备份后直接启动，来源有新修改时�
 $ignoreStart.ArgumentList.Add('--tray')
 $quiet = [OmniTriggerUpgradeWindow]::StartAndVerifyWindows($ignoreStart, $false, $true)
 try {
-    $original = [OmniTriggerUpgradeWindow]::FindAppWindow($quiet.Id, 'OmniTrigger', $false)
+    $original = [OmniTriggerUpgradeWindow]::FindAppWindow($quiet.Id, 'Reflex', $false)
     $repeat = [Diagnostics.Process]::Start($ignoreStart)
     try {
         if (-not $repeat.WaitForExit(20000) -or $repeat.ExitCode -ne 0 -or $quiet.HasExited -or
@@ -895,7 +895,7 @@ try {
         if (-not $replacement -or $replacement.HasExited -or
             -not (Test-Path -LiteralPath $receipt -PathType Leaf) -or
             [IO.File]::ReadAllText($receipt) -cne $ExpectedVersion) { throw '覆盖安装后新版日常监听未就绪。' }
-        $hidden = [OmniTriggerUpgradeWindow]::FindAppWindow($replacement.Id, 'OmniTrigger', $false)
+        $hidden = [OmniTriggerUpgradeWindow]::FindAppWindow($replacement.Id, 'Reflex', $false)
         if ($hidden -eq [IntPtr]::Zero -or [OmniTriggerUpgradeWindow]::IsWindowVisible($hidden)) {
             throw '覆盖安装后新版主窗口未收在托盘。'
         }
@@ -978,7 +978,7 @@ try {
         throw '普通覆盖安装后，原数据目录的日常监听没有恢复。'
     }
     if ((Get-FileHash -LiteralPath $takeoverBindings).Hash -cne $bindingsHash) { throw '恢复监听时原热键配置发生了变化。' }
-    $hidden = [OmniTriggerUpgradeWindow]::FindAppWindow($resumed.Id, 'OmniTrigger', $false)
+    $hidden = [OmniTriggerUpgradeWindow]::FindAppWindow($resumed.Id, 'Reflex', $false)
     if ($hidden -eq [IntPtr]::Zero -or [OmniTriggerUpgradeWindow]::IsWindowVisible($hidden) -or
         $shows.WasShown($window) -or $shows.WasShown($hidden)) { throw '自动恢复期间日常主窗口曾弹出。' }
     Assert-TrayListenerMenu $resumed $hidden $expectedArgs $shows
@@ -1016,7 +1016,7 @@ foreach ($restart in '更新成功', '更新回滚', '托盘更新成功', '托�
     } else { [Diagnostics.Process]::Start($start) }
     try {
         if ($inTray) {
-            $hidden = [OmniTriggerUpgradeWindow]::FindAppWindow($ui.Id, 'OmniTrigger', $false)
+            $hidden = [OmniTriggerUpgradeWindow]::FindAppWindow($ui.Id, 'Reflex', $false)
             if ($healthFile) {
                 $timer = [Diagnostics.Stopwatch]::StartNew()
                 while (-not $ui.HasExited -and -not (Test-Path -LiteralPath $healthFile) -and $timer.Elapsed.TotalSeconds -lt 30) {
