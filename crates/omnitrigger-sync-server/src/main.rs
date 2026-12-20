@@ -150,7 +150,7 @@ fn page(contents: String) -> Response {
     let html = Html(format!(
         "<!doctype html><html lang=zh-CN><meta charset=utf-8>
          <meta name=viewport content='width=device-width, initial-scale=1'>
-         <title>OmniTrigger 账号连接</title>
+         <title>Reflex 账号连接</title>
          <style>html{{color-scheme:light dark}}body{{font:16px system-ui;margin:10vh auto;padding:0 24px;max-width:420px}}
          label{{display:block;margin:16px 0}}input{{box-sizing:border-box;width:100%;padding:10px}}
          button{{padding:9px 16px;margin-right:8px}}</style>
@@ -178,7 +178,7 @@ fn pair_form(registration: bool, note: &str) -> Response {
         ""
     };
     page(format!(
-        "<h1>连接 OmniTrigger</h1><p>{note}</p>
+        "<h1>连接 Reflex</h1><p>{note}</p>
          <form method=post><label>账号<input name=account maxlength=32 required autocomplete=username></label>
          <label>密码<input name=password type=password maxlength=256 required autocomplete=current-password></label>
          <button name=operation value=login>登录并连接</button>{register}</form>"
@@ -218,7 +218,7 @@ async fn approve_pair(
     })
     .await;
     match outcome {
-        Ok(()) => Ok(page("<h1>已连接</h1><p>可以返回 OmniTrigger。</p>".into())),
+        Ok(()) => Ok(page("<h1>已连接</h1><p>可以返回 Reflex。</p>".into())),
         Err(Error::Invalid) => Ok(pair_form(
             registration,
             "账号需使用 3–32 个英文字母、数字、点、横线或下划线，注册密码至少 14 个字符。",
@@ -252,7 +252,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_some_and(|value| value == "1"),
     };
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
-    println!("OmniTrigger 同步服务正在监听 {}", listener.local_addr()?);
+    println!("Reflex 同步服务正在监听 {}", listener.local_addr()?);
     axum::serve(listener, router(service)).await?;
     Ok(())
 }

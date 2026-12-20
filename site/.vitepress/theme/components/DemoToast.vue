@@ -6,7 +6,7 @@ defineProps<{ text: string; combo?: string[]; duration?: number }>()
 
 <template>
   <div class="toast" role="status" :style="{ '--d': `${duration ?? 2600}ms` }">
-    <div class="head"><span class="dot" />OmniTrigger</div>
+    <div class="head"><span class="dot" />Reflex</div>
     <div class="text">{{ text }}</div>
     <div v-if="combo?.length" class="keys">
       <template v-for="(k, i) in combo" :key="k">

@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 publish.workspace = true
-description = "OmniTrigger 的 Windows 输入采集与消费适配"
+description = "Reflex 的 Windows 输入采集与消费适配"
 
 [dependencies]
 omnitrigger-core = { path = "../omnitrigger-core" }

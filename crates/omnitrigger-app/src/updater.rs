@@ -104,7 +104,7 @@ impl Release {
             let mut matches = self.assets.iter().filter(|asset| asset.name == name);
             let asset = matches.next().ok_or("发布包尚未准备完整，请稍后重试。")?;
             let expected = format!(
-                "https://github.com/ceastld/omnitrigger/releases/download/{}/{name}",
+                "https://github.com/ceastld/reflex/releases/download/{}/{name}",
                 self.tag_name
             );
             if matches.next().is_some()
@@ -238,7 +238,7 @@ fn run(operation: Operation, config: &Path, sender: &SyncSender<Event>) -> Resul
                     let _ = sender
                         .try_send(Event::Progress("版本 API 暂不可用，正在检查备用源…".into()));
                     let data = desktop::metadata(
-                        "https://api.github.com/repos/ceastld/omnitrigger/releases?per_page=100",
+                        "https://api.github.com/repos/ceastld/reflex/releases?per_page=100",
                         4 * 1024 * 1024,
                     )
                     .map_err(|e| e.to_string())?;
@@ -377,7 +377,7 @@ mod tests {
         ] {
             release.assets.push(Asset {
                 browser_download_url: format!(
-                    "https://github.com/ceastld/omnitrigger/releases/download/{tag}/{name}"
+                    "https://github.com/ceastld/reflex/releases/download/{tag}/{name}"
                 ),
                 name,
                 size: 100,

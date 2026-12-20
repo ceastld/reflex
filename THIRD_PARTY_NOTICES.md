@@ -8,7 +8,7 @@
 
 | 依赖 | 用途 | 许可证声明 |
 | --- | --- | --- |
-| [alinko-updater](https://github.com/ceastld/alinko-updater) | 桌面更新校验和安装 | MIT，Copyright (c) 2026 alinko-updater contributors，见 [许可全文](https://github.com/ceastld/alinko-updater/blob/5f5789fd187f022975c0b80f42f665969b909da5/LICENSE) |
+| [alinko-updater](https://github.com/ceastld/alinko-updater) | 桌面更新校验和安装 | MIT，Copyright (c) 2026 alinko-updater contributors，见 [许可全文](https://github.com/ceastld/alinko-updater/blob/31952cf5265caa45a6a6041e067738023e87ec94/LICENSE) |
 | GPUI | Windows 桌面界面 | Apache-2.0 |
 | image | 界面显示本机进程图标，复用 GPUI 已锁定的 0.25.10 | MIT OR Apache-2.0 |
 | windows | Windows API 绑定 | MIT OR Apache-2.0 |
@@ -88,7 +88,7 @@ Windows 发行流程通过 `scripts/collect-licenses.ps1` 从锁定目标的应�
 
 本地 JavaScript 动作包使用用户安装的 Node.js。当前应用不下载或分发 Node 二进制，不引入 npm 运行依赖；内嵌的 JS 宿主与仓库示例由本项目实现，按项目 MIT 许可证提供。`omnitrigger-actions` 复用工作区已锁定的 `serde` 和 `serde_json`，没有新增第三方 Rust 包。
 
-动作包作者自行引入的代码、模块、程序或素材遵循各自许可证，不能因包由 OmniTrigger 加载而视为 MIT。将来如将 Node 或其他运行时并入发行包，应按实际分发内容重新核对并保留完整许可和版权通知。
+动作包作者自行引入的代码、模块、程序或素材遵循各自许可证，不能因包由 Reflex 加载而视为 MIT。将来如将 Node 或其他运行时并入发行包，应按实际分发内容重新核对并保留完整许可和版权通知。
 
 ## 独立的 JS 引擎体积实验
 
@@ -128,25 +128,25 @@ Windows 安装程序由 Jordan Russell 与 Martijn Laan 的 Inno Setup 6 生成�
 
 ## 可选下载的 ClipboardInspector
 
-剪贴板查看器使用 Cea 发布的独立 Windows 程序 [ClipboardInspector 1.3.3.0](https://quicker-pkgs.s3.bitiful.net/cea.clipboard-inspector/ClipboardInspector.1.3.3.0.zip)。用户启用后，OmniTrigger 从本机已有包或发布者的公开下载地址取得程序，校验 SHA-256 后按独立进程启动。运行需要 .NET Framework 4.7.2 或更高版本。
+剪贴板查看器使用 Cea 发布的独立 Windows 程序 [ClipboardInspector 1.3.3.0](https://quicker-pkgs.s3.bitiful.net/cea.clipboard-inspector/ClipboardInspector.1.3.3.0.zip)。用户启用后，Reflex 从本机已有包或发布者的公开下载地址取得程序，校验 SHA-256 后按独立进程启动。运行需要 .NET Framework 4.7.2 或更高版本。
 
-该发布包仅含 `ClipboardInspector.exe`，未附开源许可证。程序权利归原权利人所有，使用遵循发布者的授权条件。OmniTrigger 的仓库和安装包均不包含该程序、源码或素材，本项目的 MIT 许可不覆盖该程序。
+该发布包仅含 `ClipboardInspector.exe`，未附开源许可证。程序权利归原权利人所有，使用遵循发布者的授权条件。Reflex 的仓库和安装包均不包含该程序、源码或素材，本项目的 MIT 许可不覆盖该程序。
 
 ## 可选下载的 RaiShot 运行程序
 
-RaiShot 截图适配描述和 OmniTrigger 安装器属于本项目代码；截图能力由用户选择安装后独立下载的 [RaiShot v0.4.15 发布包](https://github.com/ceastld/raishot/releases/tag/v0.4.15) 提供。该外部程序使用 GPL-3.0-or-later，不能将其二进制、运行库或素材视为本项目 MIT 资源。
+RaiShot 截图适配描述和 Reflex 安装器属于本项目代码；截图能力由用户选择安装后独立下载的 [RaiShot v0.4.15 发布包](https://github.com/ceastld/raishot/releases/tag/v0.4.15) 提供。该外部程序使用 GPL-3.0-or-later，不能将其二进制、运行库或素材视为本项目 MIT 资源。
 
 安装器下载原始 `RaiShot.0.4.15.0.zip`，校验固定 SHA-256、包内清单和文件哈希，并保留发布包中的 `LICENSE`、`THIRD_PARTY_NOTICES.md`、运行库许可及第三方说明。该包包含三个 RaiShot 程序、VC 运行库和 ONNX Runtime DLL；其具体版权、许可及通知以随包文件为准。截图动作不额外下载 OCR 模型。
 
-本仓库没有复制这些外部二进制，也没有因此新增 Cargo 依赖。插件依赖当前按用户操作下载到本机配置目录；如将来把 RaiShot 或其运行库并入 OmniTrigger 发行包，需按相应上游许可另外核对分发要求并保留完整通知。
+本仓库没有复制这些外部二进制，也没有因此新增 Cargo 依赖。插件依赖当前按用户操作下载到本机配置目录；如将来把 RaiShot 或其运行库并入 Reflex 发行包，需按相应上游许可另外核对分发要求并保留完整通知。
 
 `examples/actions/raishot` 为独立的三模式消费者示例，需要显式配置本机 PowerShell 解释器；它在需要准备依赖时下载 [RaiShot v0.4.18](https://github.com/ceastld/raishot/releases/tag/v0.4.18)。该版本自身代码采用 [MIT](https://github.com/ceastld/raishot/blob/ab0cf17cd707a0e757567dc000ea9e45c0d51d4f/LICENSE)，运行库和其他组件仍受各自随包许可约束。示例保留原始 ZIP、全部程序/运行库及许可通知，并按固定发布包 SHA-256、清单和文件哈希校验；没有把外部二进制复制进本仓库，也不改变上述内置安装器的版本或行为。
 
 ## 可选下载的 EaClip
 
-[EaClip](https://github.com/ceastld/eaclip) 由其项目独立发布。用户启用后，OmniTrigger 可以接入本机安装，或从发布方下载 Windows x64 便携包，保留程序、配套运行库和随包说明。更新通过已列出的 MIT 许可组件 `alinko-updater` 校验发布信息和下载摘要。
+[EaClip](https://github.com/ceastld/eaclip) 由其项目独立发布。用户启用后，Reflex 可以接入本机安装，或从发布方下载 Windows x64 便携包，保留程序、配套运行库和随包说明。更新通过已列出的 MIT 许可组件 `alinko-updater` 校验发布信息和下载摘要。
 
-本仓库和 OmniTrigger 安装器不包含 EaClip 源码、二进制或所附运行库。外部程序及其组件的版权和使用条件以[原项目说明](https://github.com/ceastld/eaclip/blob/main/THIRD_PARTY_NOTICES.md)及随包文件为准，OmniTrigger 的 MIT 许可不覆盖这些文件。
+本仓库和 Reflex 安装器不包含 EaClip 源码、二进制或所附运行库。外部程序及其组件的版权和使用条件以[原项目说明](https://github.com/ceastld/eaclip/blob/main/THIRD_PARTY_NOTICES.md)及随包文件为准，Reflex 的 MIT 许可不覆盖这些文件。
 
 ## 可选 N10 Rust 适配示例
 

@@ -1,6 +1,6 @@
 # 离线动作迁移评估
 
-`scripts/plan_action_migration.py` 将已有的 Quicker V1 配置、完整动作目录、使用统计和当前 OmniTrigger 绑定合并成一份本机评估清单。它只读 JSON，不连接源程序、不修改配置、不启用绑定，也不执行动作。
+`scripts/plan_action_migration.py` 将已有的 Quicker V1 配置、完整动作目录、使用统计和当前 Reflex 绑定合并成一份本机评估清单。它只读 JSON，不连接源程序、不修改配置、不启用绑定，也不执行动作。
 
 需要 Python 3。输入文件应放在本机忽略目录，例如 `.tmp/migration/`，不要将个人动作正文、使用记录或评估清单加入版本控制。
 
@@ -34,11 +34,11 @@ python scripts/plan_action_migration.py `
 - `catalog`：完整的 `payload.items`，或直接包含 `items` 的对象。每项含 `id`、`title`、`actionType`。目录的 `hasMore` 必须为假，`totalCount` 必须与条目数一致；分页结果应来自同一个 `snapshotId`。
 - `usage`：`Days30` 和 `Days0` 各含 `IsSuccess: true` 与 `Data: { "动作ID": 次数 }`。`Days0` 保留为历史接口原值；工具不推断具体统计起始日期。
 - `counters`：已确认的功能计数标识数组，形如 `[{ "Method": "功能名", "Ids": ["计数ID"] }]`。这些 ID 不作为动作排名。工具不猜测未知 ID 的用途。
-- `current`：当前 OmniTrigger 的绑定配置，含 `bindings` 数组。
+- `current`：当前 Reflex 的绑定配置，含 `bindings` 数组。
 
 可选 `--bodies .tmp/migration/bodies.json` 提供动作正文记录数组，或 `{ "Items": [...] }`；也接受成功导出响应的 `resultJson` 包装。每项使用 `Id`、`ActionType`、`UseTemplate`、`Resolution`、`StoredData`、`EffectiveData`。身份必须唯一；引用缺失仍保留原行。当前只投影 `ActionType:"SendKeys"`、`UseTemplate:false`、`Resolution:"local"` 且两个正文值完全相同的记录；模板及来源未核验的正文继续标记缺口，不用旧正文代替模板，也不将空正文当作已迁移。
 
-这种基本键盘动作的逐行格式与快速操作类型 2 的 WinForms SendKeys 不同。支持 `@修饰键+普通键`（或 `|` 分隔，逗号表示多键）、普通键的 `!键名`、`;毫秒` 和字面文本行／`%文字`。一行中的普通键共享修饰键；泛型 Ctrl/Shift/Alt 按源规则使用右侧，显式左右键保持不变。非等待行之后、下一行之前自动加入 30ms，即使下一行本身也是等待：Shift+Home、`;50`、Backspace 的配置等待合计 80ms。负数／零等待不执行睡眠，但仍取消下一行的自动等待。未知键、独立修饰键轻点、预算超限或特殊 Unicode 标记不会被跳过为无操作。输出调用[键盘配方示例](../examples/actions/keyboard-sequence/recipe.mjs)，运行时只依赖 OmniTrigger 的桌面 API。
+这种基本键盘动作的逐行格式与快速操作类型 2 的 WinForms SendKeys 不同。支持 `@修饰键+普通键`（或 `|` 分隔，逗号表示多键）、普通键的 `!键名`、`;毫秒` 和字面文本行／`%文字`。一行中的普通键共享修饰键；泛型 Ctrl/Shift/Alt 按源规则使用右侧，显式左右键保持不变。非等待行之后、下一行之前自动加入 30ms，即使下一行本身也是等待：Shift+Home、`;50`、Backspace 的配置等待合计 80ms。负数／零等待不执行睡眠，但仍取消下一行的自动等待。未知键、独立修饰键轻点、预算超限或特殊 Unicode 标记不会被跳过为无操作。输出调用[键盘配方示例](../examples/actions/keyboard-sequence/recipe.mjs)，运行时只依赖 Reflex 的桌面 API。
 
 也支持已确认本机正文中只有一个启用的 `sys:keyInput` 字面步骤的动作：明确左右侧的修饰键、一个普通键、单次发送、没有分支、变量参数、步骤延迟或输出绑定。停用步骤保留在源记录中，不执行；`holdMs` 非负时显式保留，负值按默认按下延迟处理。输出调用现有 `recipe-script`，无需 Node 或源程序。条件、子程序、重复输入和未核验的正文仍保留缺口，不按动作名称猜测行为。
 
@@ -50,7 +50,7 @@ python scripts/plan_action_migration.py `
 
 只有历史计数、没有近期调用且没有启用绑定引用的动作标记为暂缓。直接发送快捷键的规则不依赖动作 ID 的使用计数，不能因缺少计数被判为闲置。所有暂缓项保留原数据，不自动删除。
 
-`operation.native_action` 可转换 V1 `Keystroke` 的 `modifier|VK` 数据，产生独立的 OmniTrigger `send_shortcut` 动作描述。按已核对的 V1 输入实现，修饰键顺序为 Ctrl、Alt、Shift、Win，其中前三种使用右侧，Win 使用左侧；不会按名称猜测或统一改成左侧。显式 SendKeys 左右键不由该解析器转换。未知位、鼠标 VK、修饰键作为终键、SendKeys 语法和脚本都不会被当作普通快捷键解析。
+`operation.native_action` 可转换 V1 `Keystroke` 的 `modifier|VK` 数据，产生独立的 Reflex `send_shortcut` 动作描述。按已核对的 V1 输入实现，修饰键顺序为 Ctrl、Alt、Shift、Win，其中前三种使用右侧，Win 使用左侧；不会按名称猜测或统一改成左侧。显式 SendKeys 左右键不由该解析器转换。未知位、鼠标 VK、修饰键作为终键、SendKeys 语法和脚本都不会被当作普通快捷键解析。
 
 内置亮度加减可复用现有 `adjust_system`，候选步长分别为 `5`、`-5` 个百分点。目标屏幕采样时刻和硬件量化仍保留在 `operation.action_gaps`，不因动作描述相同就标为配置等价。汇总的 `native_action_requires_semantics_review` 单独计数这些已有候选但仍需核对的动作；它们也包含在 `native_action_available` 中。音量 Shell 命令不直接替换成媒体键或固定百分点，避免悄悄改变分发路径和步长。
 

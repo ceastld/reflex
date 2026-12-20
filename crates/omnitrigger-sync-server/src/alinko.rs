@@ -1,4 +1,4 @@
-//! 账号中心签发身份，桌面仍只持有 OmniTrigger 单设备会话。
+//! 账号中心签发身份，桌面仍只持有 Reflex 单设备会话。
 mod oidc;
 
 use crate::{credentials, database, page, store::AlinkoProof, Error, Service};
@@ -206,7 +206,7 @@ pub(super) async fn callback(
     };
     let Some(code) = params.code else {
         return Ok(page(
-            "<h1>未完成授权</h1><p>请返回 OmniTrigger 重新登录。</p>".into(),
+            "<h1>未完成授权</h1><p>请返回 Reflex 重新登录。</p>".into(),
         ));
     };
     let permit = service
@@ -308,11 +308,11 @@ fn confirmation(alinko: &Alinko, flow: Flow, note: &str) -> Result<Response, Err
         .replace('>', "&gt;");
     let state = alinko.save(flow)?;
     Ok(page(format!(
-        "<h1>连接 OmniTrigger</h1><p>Alinko 账号 · <bdi>{name}</bdi></p>
+        "<h1>连接 Reflex</h1><p>Alinko 账号 · <bdi>{name}</bdi></p>
         <p>仅连接你正在使用的设备。连接后，该设备可读写此账号的同步配置。</p>
         <form method=post action='/omnitrigger/approve'>
         <input type=hidden name=state value='{state}'>
-        <label>输入 OmniTrigger 设置页显示的 6 位配对码
+        <label>输入 Reflex 设置页显示的 6 位配对码
         <input name=pin inputmode=numeric autocomplete=off pattern='[0-9]{{6}}' maxlength=6 required autofocus></label>
         <p role=alert>{note}</p><button type=submit>确认连接</button></form>"
     )))
@@ -348,7 +348,10 @@ pub(super) async fn approve(
     .await
     {
         Ok(()) => {
-            let mut result = page("<h1>已连接 Alinko</h1><p>请返回 OmniTrigger，在设置中开启同步。现在可以关闭此页。</p>".into());
+            let mut result = page(
+                "<h1>已连接 Alinko</h1><p>请返回 Reflex，在设置中开启同步。现在可以关闭此页。</p>"
+                    .into(),
+            );
             result
                 .headers_mut()
                 .insert(header::SET_COOKIE, clear_cookie());

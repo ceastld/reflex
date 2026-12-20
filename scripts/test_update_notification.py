@@ -20,7 +20,7 @@ def release():
 class NotificationTests(unittest.TestCase):
     def test_existing_public_preview_can_notify_expected_repository(self):
         result = module.notification(release(), "v0.2.0")
-        self.assertEqual(result["client_payload"], {"product": "omnitrigger", "repository": "ceastld/omnitrigger", "tag": "v0.2.0"})
+        self.assertEqual(result["client_payload"], {"product": "omnitrigger", "repository": "ceastld/reflex", "tag": "v0.2.0"})
 
     def test_drafts_incomplete_assets_and_other_repositories_cannot_notify(self):
         cases = []

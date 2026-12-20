@@ -73,7 +73,7 @@ https://aka.ms/vc14/vc_redist.x64.exe
 可选截图插件需另行安装，不包含在本压缩包中；下载可能需要相应仓库访问权限。
 
 完整更新说明与已知限制：RELEASE_NOTES.md
-源代码、使用说明和安全报告：https://github.com/ceastld/omnitrigger
+源代码、使用说明和安全报告：https://github.com/ceastld/reflex
 项目自身许可：LICENSE；依赖许可与版权：THIRD_PARTY_NOTICES.md、licenses/。
 licenses/dependencies.json 记录锁定目标依赖、来源、许可文件与 SHA-256。
 "@

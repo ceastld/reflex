@@ -1,6 +1,6 @@
 # 安装、托盘与更新
 
-[下载 Windows x64 预览版](https://github.com/ceastld/omnitrigger/releases) · [第一次试用](GETTING_STARTED.md#第一次试用)
+[下载 Windows x64 预览版](https://github.com/ceastld/reflex/releases) · [第一次试用](GETTING_STARTED.md#第一次试用)
 
 ## 系统要求
 
@@ -55,7 +55,7 @@ Windows 任务栏重建时，已收起的窗口会保持隐藏，快捷键和轮
 
 程序启动就绪后检查一次，此后每 5 小时检查。休眠期间错过的检查会合并。检查包含预发布版，只在你选择更新后才下载和安装新版。
 
-程序从[版本服务](https://update.alinko.cc/omnitrigger/version.json)获取版本、说明、下载地址、SHA-256 和文件大小。接口失败或清单身份无效时回退到 GitHub。更新时会核对版本与摘要，跳过相同和更低的版本。更新范围只包括 Reflex，插件和动作包需单独管理。
+程序从[版本服务](https://update.alinko.cc/reflex/version.json)获取版本、说明、下载地址、SHA-256 和文件大小。接口失败或清单身份无效时回退到 GitHub。更新时会核对版本与摘要，跳过相同和更低的版本。更新范围只包括 Reflex，插件和动作包需单独管理。
 
 ### 更新失败
 

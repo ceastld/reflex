@@ -7,14 +7,14 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 publish.workspace = true
-description = "OmniTrigger 组合输入与外部命令执行界面"
+description = "Reflex 组合输入与外部命令执行界面"
 
 [[bin]]
 name = "omnitrigger"
 path = "src/main.rs"
 
 [dependencies]
-alinko-updater = { git = "https://github.com/ceastld/alinko-updater", rev = "5f5789fd187f022975c0b80f42f665969b909da5", features = ["desktop"] }
+alinko-updater = { git = "https://github.com/ceastld/alinko-updater", rev = "31952cf5265caa45a6a6041e067738023e87ec94", features = ["desktop"] }
 omnitrigger-core = { path = "../omnitrigger-core" }
 omnitrigger-actions = { path = "../omnitrigger-actions" }
 omnitrigger-windows = { path = "../omnitrigger-windows" }

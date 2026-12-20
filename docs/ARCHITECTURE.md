@@ -1,6 +1,6 @@
 # 工程架构
 
-OmniTrigger 的 Windows 桌面应用使用 GPUI。输入核心独立于界面和 Windows API，可单独测试。工作区还包含动作运行时、Windows 适配层，以及可选的同步组件。使用方法见[功能指南](FEATURES.md)。
+Reflex 的 Windows 桌面应用使用 GPUI。输入核心独立于界面和 Windows API，可单独测试。工作区还包含动作运行时、Windows 适配层，以及可选的同步组件。使用方法见[功能指南](FEATURES.md)。
 
 ## 依赖与数据流
 

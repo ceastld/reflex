@@ -644,8 +644,8 @@ export default async ctx => {
 
 ## 设置触发与命令行调用
 
-1. 安装 Node.js，使 `node` 可从 `PATH` 启动。也可在启动 OmniTrigger 前通过 `OMNITRIGGER_NODE` 指定 `node.exe` 的完整绝对路径。清空该变量后重新启动，程序会恢复从 `PATH` 查找 Node。应用不会自动下载安装 Node。
-2. 将包放入所选配置目录的 `actions`，重新启动 OmniTrigger 加载清单。
+1. 安装 Node.js，使 `node` 可从 `PATH` 启动。也可在启动 Reflex 前通过 `OMNITRIGGER_NODE` 指定 `node.exe` 的完整绝对路径。清空该变量后重新启动，程序会恢复从 `PATH` 查找 Node。应用不会自动下载安装 Node。
+2. 将包放入所选配置目录的 `actions`，重新启动 Reflex 加载清单。
 3. 在“动作库”选择动作并“设置触发”，录制或选择触发方式，编辑 JSON 输入后保存。选择动作不自动运行脚本，“测试动作”才会真实执行。
 4. 也可将已有动作绑定复制到轮盘槽位，槽位保存同一 `invoke` 描述。
 
@@ -813,7 +813,7 @@ wire为audio.volume_adjust，deltaPercent映射为delta_percent。返回匿名pr
 
 以上命令仅列出目录或检查引用，不运行 N10。实际调用需要可提供原目标快照的应用宿主，以及支持显式根/目标协议的 CLI 和 Rust 宿主。入口不会自动启动依赖、重新抓前台或重试；null/空串参数使用 clip toggle，其余字符串原样发送。版本提示保留在动作名中，accepted_only 仅表示业务入口接纳，不代表外部显示或完整业务完成。未确认/部分结果走现有结构化错误通道。
 
-该示例不新增插件安装器、状态 API 或 SDK；通用导入 UI、原生依赖自动安装及参数表单尚未提供，具体见包内说明。外部原生程序没有并入动作包或 OmniTrigger 发行载荷。
+该示例不新增插件安装器、状态 API 或 SDK；通用导入 UI、原生依赖自动安装及参数表单尚未提供，具体见包内说明。外部原生程序没有并入动作包或 Reflex 发行载荷。
 
 纯 Node 包检查可运行 `node tests/n10-rust-package.mjs`。它从清单解析真实入口，以假端口核对参数、禁用配置、协议结果和许可证，不启动原生程序；不替代真实目录加载或原生调用验收。
 

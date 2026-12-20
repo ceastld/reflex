@@ -1,14 +1,14 @@
 # 从源码构建
 
-本页说明从源码构建、运行和检查 OmniTrigger。只想试用时，下载 Windows 预览版即可，见[快速开始](GETTING_STARTED.md)。
+本页说明从源码构建、运行和检查 Reflex。只想试用时，下载 Windows 预览版即可，见[快速开始](GETTING_STARTED.md)。
 
 ## 环境要求
 
 需要 Windows、Rust（MSVC 工具链）及 Visual Studio C++ Build Tools（含“使用 C++ 的桌面开发”和 Windows SDK）。仓库通过 `rust-toolchain.toml` 固定 Rust 1.90.0、rustfmt 与 Clippy；脚本需要 PowerShell 7。
 
 ```powershell
-git clone https://github.com/ceastld/omnitrigger.git
-cd omnitrigger
+git clone https://github.com/ceastld/reflex.git
+cd reflex
 .\start.ps1                                      # 构建并打开本机测试配置档
 cargo run -p omnitrigger-app --locked -- --test-workspace
 ```
@@ -27,7 +27,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-真实 Hook 检查需要交互式 Windows 桌面。请在空闲的 Windows 会话中运行；同一会话已有新版 OmniTrigger 监听时，检查会报告占用并退出。发行 CI 验证实例之间的监听占用和释放，实际按键、输入焦点与权限差异仍需实机验证。
+真实 Hook 检查需要交互式 Windows 桌面。请在空闲的 Windows 会话中运行；同一会话已有新版 Reflex 监听时，检查会报告占用并退出。发行 CI 验证实例之间的监听占用和释放，实际按键、输入焦点与权限差异仍需实机验证。
 
 ```powershell
 .\target\debug\omnitrigger.exe --smoke-test

@@ -6,8 +6,8 @@
 
 <p align="center">
   把每天重复的 Windows 操作，变成一个顺手的按键或手势。<br>
-  <a href="https://github.com/ceastld/omnitrigger/releases">下载 Windows x64 预览版</a> ·
-  <a href="https://ceastld.github.io/omnitrigger/">在线体验</a> ·
+  <a href="https://github.com/ceastld/reflex/releases">下载 Windows x64 预览版</a> ·
+  <a href="https://ceastld.github.io/reflex/">在线体验</a> ·
   <a href="docs/REFLEX.md">定制操作</a> ·
   <a href="docs/README.md">文档</a>
 </p>
@@ -55,4 +55,4 @@ Reflex 使用 Rust 和 GPUI。录制、冲突检查和运行时匹配共用 `Tri
 
 在 Windows 上按[构建指南](docs/BUILDING.md)准备工具链，在仓库根目录运行 `.\start.ps1` 打开测试配置。核心可在其他平台单独验证，运行 `cargo test -p omnitrigger-core --locked` 即可。
 
-[工程架构](docs/ARCHITECTURE.md) · [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/ceastld/omnitrigger/issues) · [安全报告](SECURITY.md) · [MIT 许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
+[工程架构](docs/ARCHITECTURE.md) · [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/ceastld/reflex/issues) · [安全报告](SECURITY.md) · [MIT 许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)

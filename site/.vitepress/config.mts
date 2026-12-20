@@ -3,7 +3,7 @@ import { REPO_BRANCH, REPO_URL, sidebar, syncDocs, watchDocs, workspaceVersion }
 import { thirdPartyLicenses } from '../scripts/third-party-licenses.mjs'
 
 // 默认发布到 GitHub Pages 项目站点；改用自定义域名时设置 SITE_URL 与 SITE_BASE。
-const siteUrl = (process.env.SITE_URL ?? 'https://ceastld.github.io/omnitrigger/').replace(/\/?$/, '/')
+const siteUrl = (process.env.SITE_URL ?? 'https://ceastld.github.io/reflex/').replace(/\/?$/, '/')
 const base = process.env.SITE_BASE ?? new URL(siteUrl).pathname
 const version = workspaceVersion()
 const title = 'Reflex'
@@ -92,7 +92,7 @@ export default defineConfig({
 
     editLink: {
       pattern: (page) =>
-        `https://github.com/ceastld/omnitrigger/edit/main/${page.frontmatter.source ?? ''}`,
+        `https://github.com/ceastld/reflex/edit/main/${page.frontmatter.source ?? ''}`,
       text: '在 GitHub 上编辑此页',
     },
 

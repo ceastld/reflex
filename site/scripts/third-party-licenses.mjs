@@ -50,7 +50,7 @@ export function thirdPartyLicenses({ fileName = 'third-party-licenses.txt', titl
       const lines = [
         title,
         '',
-        '以下软件包被打包进本站的浏览器脚本，按各自的许可证分发；OmniTrigger 的 MIT 许可证不替代这些条款。',
+        '以下软件包被打包进本站的浏览器脚本，按各自的许可证分发；Reflex 的 MIT 许可证不替代这些条款。',
         `共 ${packages.length} 个软件包。`,
         '',
       ]

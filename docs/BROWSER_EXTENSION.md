@@ -4,9 +4,9 @@ OmniTrigger Browser 提供 MV3 扩展、Windows 本机连接器、CLI、Rust 客
 
 下文同时描述后续目标设计，已实现范围以上述原型为准。首要交付是本地与 Chrome 扩展之间的持久连接及通用 `chrome.*` API 调用转发；完整书签读取是首个端到端验收场景。
 
-扩展由独立仓库 [omnitrigger-browser](https://github.com/ceastld/omnitrigger-browser) 发布。0.1.5 版扩展提供 `tabs` 和 `tabGroups` 权限，支持读取当前标签页网址、管理标签组和操作窗口。OmniTrigger 的浏览器动作直接复用固定版本的 Rust 客户端，不为每次调用启动 CLI 或 Node 子进程。
+扩展由独立仓库 [omnitrigger-browser](https://github.com/ceastld/omnitrigger-browser) 发布。0.1.5 版扩展提供 `tabs` 和 `tabGroups` 权限，支持读取当前标签页网址、管理标签组和操作窗口。Reflex 的浏览器动作直接复用固定版本的 Rust 客户端，不为每次调用启动 CLI 或 Node 子进程。
 
-## 从 OmniTrigger 安装连接器
+## 从 Reflex 安装连接器
 
 在侧栏“扩展”页找到“浏览器连接器”，点击“安装”。安装成功后显示“已安装”，后续启动由程序管理，无需填写路径或扩展 ID。实际连接状态在 Chrome 扩展弹窗中显示。
 
@@ -46,7 +46,7 @@ const matches = await chrome.bookmarks.search({ query: "Rust" });
 const children = await chrome.bookmarks.getChildren("folder-id");
 ```
 
-无需为 `getTree`、`search` 等 API 各写一个 OmniTrigger 业务动作。通用接口为 `client.call(method, args, options)`，例如 `client.call("bookmarks.getTree", [])`；Rust 客户端也使用相同的方法路径、参数数组和 JSON 结果。
+无需为 `getTree`、`search` 等 API 各写一个 Reflex 业务动作。通用接口为 `client.call(method, args, options)`，例如 `client.call("bookmarks.getTree", [])`；Rust 客户端也使用相同的方法路径、参数数组和 JSON 结果。
 
 `bookmarks.getTree()` 一次返回整棵书签树，局部读取可使用 `getChildren()` 或 `getSubTree()`，按条件查找可直接使用 `search()`。这些接口是 profile 级操作，需要 `bookmarks` 权限，不需要前台标签页、网页注入或站点授权。[Chrome Bookmarks API](https://developer.chrome.com/docs/extensions/reference/api/bookmarks)
 
@@ -54,7 +54,7 @@ const children = await chrome.bookmarks.getChildren("folder-id");
 
 ```mermaid
 flowchart LR
-    O[OmniTrigger Rust 调用方] --> C[BrowserClient]
+    O[Reflex Rust 调用方] --> C[BrowserClient]
     J[本地 JS SDK 与 Proxy] --> C
     L[命令行客户端] --> C
     C <-->|本机 IPC| B[Browser Bridge 服务]
@@ -68,7 +68,7 @@ flowchart LR
 
 正式通道采用 Native Messaging。扩展主动通过 `connectNative()` 建立持久连接；Chrome 启动小型 Native Host，host 再接入已经运行的本机桥接服务。请求和结果均复用这条连接，不为一次书签读取重启进程。[Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
 
-桥接服务、host、CLI 和 SDK 放在独立仓库。OmniTrigger 可启动或连接桥接服务，开发阶段也能单独启动服务，通过 CLI 完成验证，不需要先接入动作 UI 或安装输入 Hook。Windows 的 SDK 客户端和 host 分别连接明确的 Named Pipe 入口，身份和角色在握手时区分；不开放网页到本地的任意访问接口。
+桥接服务、host、CLI 和 SDK 放在独立仓库。Reflex 可启动或连接桥接服务，开发阶段也能单独启动服务，通过 CLI 完成验证，不需要先接入动作 UI 或安装输入 Hook。Windows 的 SDK 客户端和 host 分别连接明确的 Named Pipe 入口，身份和角色在握手时区分；不开放网页到本地的任意访问接口。
 
 Native Host 安装使用当前用户的 Chrome 注册项与精确扩展 ID；当前本机 IPC 限制为当前用户和 SYSTEM，并拒绝远程客户端，尚未隔离同一用户的多个 Windows 登录会话。安装路径保留在本机，不进入动作参数。
 
@@ -193,9 +193,9 @@ JS SDK 的 `Proxy` 把属性路径累积为方法名，调用时生成参数数�
 
 dispatcher、编解码器与适配元数据随扩展打包；本地只发送结构化方法请求。Chrome 的远程代码规则区分执行代码和 JSON 数据，这种实现不需要远程加载代码；商店审核仍需根据实际功能与打包产物评估。[远程代码规则](https://developer.chrome.com/docs/extensions/develop/migrate/remote-hosted-code)
 
-## 与 OmniTrigger 集成
+## 与 Reflex 集成
 
-共享 RPC 服务位于动作系统之下。OmniTrigger 的 Rust 模块、本地 JS、CLI 和后续动作运行时都是调用方，普通书签查询不必占用 `ActionService` 的 4 个动作执行槽。
+共享 RPC 服务位于动作系统之下。Reflex 的 Rust 模块、本地 JS、CLI 和后续动作运行时都是调用方，普通书签查询不必占用 `ActionService` 的 4 个动作执行槽。
 
 | 接入位置 | 设计 |
 | --- | --- |
@@ -258,6 +258,6 @@ omnitrigger-browser/
 | 1 | 扩展、host、bridge 和 CLI 持久连通；从本地取得真实 `bookmarks.getTree` 完整结果。 |
 | 2 | 通用 `method + args` dispatcher、Rust / JS SDK 与 Proxy；参数、Promise、错误、大树分块和并发响应正确。 |
 | 3 | 通用事件订阅与书签增量索引；重连、序号缺口和导入后能重新校准。 |
-| 4 | OmniTrigger 应用层与 JS 宿主接入同一客户端，再按需提供动作入口。 |
+| 4 | Reflex 应用层与 JS 宿主接入同一客户端，再按需提供动作入口。 |
 
 首轮成功标准是可调用、可取数的 Chrome API 桥接：同一持久连接下读取完整书签树、直接搜索书签，并在扩展 reload 或 Chrome 重启后恢复调用。测试覆盖多 profile 隔离、UTF-8 分块、缺块、超大结果、异常参数、Chrome API 报错和断连；性能记录首次读取耗时、持续调用耗时和峰值内存，不能预先承诺尚未测量的延迟。

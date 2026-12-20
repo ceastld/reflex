@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '已公开的 OmniTrigger 发行标签'
+        description: '已公开的 Reflex 发行标签'
         required: true
         type: string
   workflow_call:

@@ -1,4 +1,4 @@
-# OmniTrigger 开发约定
+# Reflex 开发约定
 
 ## 范围
 

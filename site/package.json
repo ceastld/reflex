@@ -3,7 +3,7 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "OmniTrigger 主页与文档站",
+  "description": "Reflex 主页与文档站",
   "scripts": {
     "sync": "node scripts/sync-docs.mjs",
     "dev": "vitepress dev",

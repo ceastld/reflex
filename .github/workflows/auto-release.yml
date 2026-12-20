@@ -11,7 +11,7 @@ permissions: {}
 jobs:
   request:
     if: >-
-      github.repository == 'ceastld/omnitrigger' &&
+      github.repository == 'ceastld/reflex' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.path == '.github/workflows/ci.yml' &&
       github.event.workflow_run.event == 'push' &&

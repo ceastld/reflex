@@ -4,7 +4,7 @@
 
 ## 下载与核验
 
-1. 打开 [Windows x64 预览版下载页](https://github.com/ceastld/omnitrigger/releases)，在最新预览版的 **Assets** 中下载以 `-setup.exe` 结尾的文件。
+1. 打开 [Windows x64 预览版下载页](https://github.com/ceastld/reflex/releases)，在最新预览版的 **Assets** 中下载以 `-setup.exe` 结尾的文件。
 2. 运行安装器，从开始菜单打开 **Reflex**。另一个入口 **Reflex 测试** 默认关闭全局监听。
 
 建议使用 Windows 11 x64。安装器和应用尚未签名。使用 ZIP 版、核对 SHA-256 或安装 Visual C++ 运行库，见[安装说明](INSTALLATION.md)。

@@ -22,7 +22,7 @@ jobs:
   release-request:
     name: 校验版本与发布说明
     if: >-
-      github.repository == 'ceastld/omnitrigger' &&
+      github.repository == 'ceastld/reflex' &&
       (github.event_name == 'pull_request' ||
        (github.event_name == 'push' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04

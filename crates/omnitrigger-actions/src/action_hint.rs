@@ -16,7 +16,7 @@ pub fn fault(code: &str, effect: &str) -> ActionError {
         "ui_busy" => "界面请求通道正忙，版本提示未开始更新。",
         "cancelled" => "动作版本提示更新已取消。",
         "timeout" => "动作版本提示更新未在时限内确认。",
-        _ => "动作版本提示需要本次调用所属的OmniTrigger界面。",
+        _ => "动作版本提示需要本次调用所属的 Reflex 界面。",
     };
     let mut error = ActionError::new(code, message);
     error.method = Some(METHOD.into());

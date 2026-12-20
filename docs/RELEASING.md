@@ -33,7 +33,7 @@ git diff --check
 
 首次安装、从尚未支持登记的旧版升级，或需要直接启动安装器所选的日常档时，可传入 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NORESTARTAPPLICATIONS /STARTINTRAY=1`。这会由安装器启动一次托盘入口。开始菜单或托盘图标可以打开同一窗口。已安装的程序也支持 `omnitrigger.exe --tray`，重复运行会沿用现有日常实例。后台启动会跳过外部副本提示，下一次正常启动仍可处理该副本。
 
-日常窗口的“设置 → 开机自启”与安装器的“登录 Windows 时在托盘启动 OmniTrigger”共用当前用户启动文件夹中带 `--tray` 参数的快捷方式。静默安装可用 `/MERGETASKS=logintray` 开启，或用 `/MERGETASKS=!logintray` 关闭。省略参数会沿用现有快捷方式的状态。全新安装默认关闭，卸载会移除该启动项。
+日常窗口的“设置 → 开机自启”与安装器的“登录 Windows 时在托盘启动 Reflex”共用当前用户启动文件夹中带 `--tray` 参数的快捷方式。静默安装可用 `/MERGETASKS=logintray` 开启，或用 `/MERGETASKS=!logintray` 关闭。省略参数会沿用现有快捷方式的状态。全新安装默认关闭，卸载会移除该启动项。
 
 确认卸载后，卸载器会请当前安装目录的日常实例和测试窗口退出，然后移除程序。其他目录的便携版可以继续使用。若其他程序仍占用 `omnitrigger.exe` 并阻止删除，卸载器会停止，解除占用后可重新卸载。日常与测试配置保留在各自的数据目录中。
 
@@ -79,11 +79,13 @@ gh workflow run release.yml --ref vX.Y.Z -f publish=true
 
 ## 应用内更新契约
 
-设置页更新器优先读取 `https://update.alinko.cc/omnitrigger/version.json`；网络或清单校验失败时回退官方 GitHub 最近 100 条公开 Release（包含预发布版），按 SemVer 选择高于当前版本的最高版本。启动就绪后检查一次，此后每 5 小时检查；下载和安装始终需用户操作。当前版本来自 Cargo 构建版本；不得仅更改发布标签而不更新工作区版本。
+设置页更新器优先读取 `https://update.alinko.cc/reflex/version.json`；网络或清单校验失败时回退官方 GitHub 最近 100 条公开 Release（包含预发布版），按 SemVer 选择高于当前版本的最高版本。启动就绪后检查一次，此后每 5 小时检查；下载和安装始终需用户操作。当前版本来自 Cargo 构建版本；不得仅更改发布标签而不更新工作区版本。
 
 发行资产继续使用 `OmniTrigger-<版本>-windows-x86_64.zip` 和 `SHA256SUMS.txt`，清单行格式为 `<64 位 SHA-256>  <ZIP 文件名>`；ZIP 必须具有 GitHub 资产 SHA-256 摘要。ZIP 根目录保留 `omnitrigger.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`README.txt`、`RELEASE_NOTES.md` 和 `licenses/`。更新器拒绝其他顶层文件、路径穿越、重复文件、链接及超限解压内容；以后改变发行布局时需同步更新器。
 
-版本清单由 [ceastld/app-updates](https://github.com/ceastld/app-updates) 的 `public/omnitrigger/version.json` 维护，通过同一 Workers 和 `update.alinko.cc` 域名分发。字段为 `product=omnitrigger`、`release`（Cargo SemVer）、`version`、`publishedAt`、`downloadUrl`、`sha256SumsUrl`、`sha256`、`size`、`notes`。三段数字的展示版本追加 `.0`，带预发布后缀时保持原 SemVer；客户端始终按 `release` 比较。
+版本清单由 [ceastld/app-updates](https://github.com/ceastld/app-updates) 的 `public/reflex/version.json` 维护，通过同一 Workers 和 `update.alinko.cc` 域名分发。字段为 `product=reflex`、`release`（Cargo SemVer）、`version`、`publishedAt`、`downloadUrl`、`sha256SumsUrl`、`sha256`、`size`、`notes`。三段数字的展示版本追加 `.0`，带预发布后缀时保持原 SemVer；客户端始终按 `release` 比较。
+
+旧版兼容清单仍由更新服务提供，依赖 GitHub 对原仓库地址的重定向。请勿重新占用原仓库名。
 
 Windows Release 在成功公开并校验发行资产后，显式调用[通知工作流](../.github/workflows/notify-update-api.yml)，向 `app-updates` 发送 `release-published` 事件。手动公开 Release 也由 `release: published` 事件通知；可手动运行通知工作流并传入已有标签补发。接收端校验产品和仓库，拒绝版本倒退和同版本 ZIP 摘要变化，随后同步、部署并读回 JSON 正文及 JSON/CORS 响应头。不创建测试 Release，不使用服务端轮询。
 

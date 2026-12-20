@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 publish.workspace = true
-description = "OmniTrigger 的动作包契约、目录与有界应用执行服务"
+description = "Reflex 的动作包契约、目录与有界应用执行服务"
 
 [dependencies]
 serde = { version = "=1.0.229", features = ["derive"] }

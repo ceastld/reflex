@@ -1,8 +1,8 @@
 # Reflex 文档
 
-从[快速开始](GETTING_STARTED.md)安装 Windows 预览版，选择现成示例，或[用一句话定制操作](REFLEX.md)。也可以先在[网页演示](https://ceastld.github.io/omnitrigger/#try)里试试键盘前缀和右键拖动。
+从[快速开始](GETTING_STARTED.md)安装 Windows 预览版，选择现成示例，或[用一句话定制操作](REFLEX.md)。也可以先在[网页演示](https://ceastld.github.io/reflex/#try)里试试键盘前缀和右键拖动。
 
-[下载预览版](https://github.com/ceastld/omnitrigger/releases) · [功能指南](FEATURES.md) · [常见问题](TROUBLESHOOTING.md#常见问题) · [项目首页](../README.md)
+[下载预览版](https://github.com/ceastld/reflex/releases) · [功能指南](FEATURES.md) · [常见问题](TROUBLESHOOTING.md#常见问题) · [项目首页](../README.md)
 
 ## 设置键盘和鼠标
 
@@ -43,5 +43,5 @@
 
 - [从源码构建](BUILDING.md) · [配置示例](../examples/) · [贡献指南](../CONTRIBUTING.md)
 - [工程架构](ARCHITECTURE.md) · [动作执行架构](EXECUTION_ARCHITECTURE.md) · [配置档与数据目录](PROFILES.md)
-- [产品理念与规划](PRODUCT.md) · [独立宿主升级与恢复](LEGACY_UPGRADE.md) · [发布流程](RELEASING.md) · [历次发布说明](https://github.com/ceastld/omnitrigger/releases)
+- [产品理念与规划](PRODUCT.md) · [独立宿主升级与恢复](LEGACY_UPGRADE.md) · [发布流程](RELEASING.md) · [历次发布说明](https://github.com/ceastld/reflex/releases)
 - [安全报告](../SECURITY.md) · [MIT 许可证](../LICENSE) · [第三方声明](../THIRD_PARTY_NOTICES.md)

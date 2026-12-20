@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { dirname, posix, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-export const REPO_URL = 'https://github.com/ceastld/omnitrigger'
+export const REPO_URL = 'https://github.com/ceastld/reflex'
 export const REPO_BRANCH = 'main'
 
 const siteDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')

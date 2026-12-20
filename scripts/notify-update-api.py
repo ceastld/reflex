@@ -1,4 +1,4 @@
-"""验证已公开的 OmniTrigger 发行，并通知统一更新服务。"""
+"""验证已公开的 Reflex 发行，并通知统一更新服务。"""
 import argparse
 import json
 import os
@@ -6,7 +6,7 @@ import re
 import sys
 from urllib.request import Request, urlopen
 
-REPOSITORY = "ceastld/omnitrigger"
+REPOSITORY = "ceastld/reflex"
 BASE = f"https://github.com/{REPOSITORY}/releases"
 
 
@@ -14,7 +14,7 @@ def notification(release, tag):
     if (not isinstance(tag, str) or not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", tag)
             or release.get("tag_name") != tag or release.get("draft") is not False
             or release.get("html_url") != f"{BASE}/tag/{tag}" or not release.get("published_at")):
-        raise ValueError("发布通知必须指向已公开的 OmniTrigger 发行标签")
+        raise ValueError("发布通知必须指向已公开的 Reflex 发行标签")
     archive = f"OmniTrigger-{tag[1:]}-windows-x86_64.zip"
     for name, limit in [(archive, 512 * 1024 * 1024), ("SHA256SUMS.txt", 64 * 1024)]:
         matches = [asset for asset in release.get("assets", []) if asset.get("name") == name]
