@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | [alinko-updater](https://github.com/ceastld/alinko-updater) | 桌面更新校验和安装 | MIT，Copyright (c) 2026 alinko-updater contributors，见 [许可全文](https://github.com/ceastld/alinko-updater/blob/31952cf5265caa45a6a6041e067738023e87ec94/LICENSE) |
 | GPUI | Windows 桌面界面 | Apache-2.0 |
-| image | 界面显示本机进程图标，复用 GPUI 已锁定的 0.25.10 | MIT OR Apache-2.0 |
+| image | 显示进程图标和 GPUI 图像。使用 [0.25.10 对应的源码](https://github.com/image-rs/image/tree/76e57184f22772dad1138e96954e57945406b15e)，本地 `patches/image` 仅统一功能集并转出原有类型，保留原有解码器，去掉未使用的 AVIF 编码器 | MIT OR Apache-2.0 |
 | windows | Windows API 绑定 | MIT OR Apache-2.0 |
 | serde / serde_json | 本地配置序列化、JSON 文本处理 | MIT OR Apache-2.0 |
 | toml / toml_writer | 快速搜索的 TOML 校验与双向 JSON 转换，复用锁定的 1.1.8+spec-1.1.0 与 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |

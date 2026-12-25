@@ -1,0 +1,14 @@
+[package]
+name = "image"
+version = "0.25.10"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+# 与上游 0.25.10 发布包的 .cargo_vcs_info.json 一致。独立来源避免补丁递归。
+# 保留该版本 default-formats 中除 avif（仅编码）外的所有格式及并行解码。
+image-upstream = { package = "image", git = "https://github.com/image-rs/image", rev = "76e57184f22772dad1138e96954e57945406b15e", default-features = false, features = [
+    "rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg",
+    "png", "pnm", "qoi", "tga", "tiff", "webp",
+] }

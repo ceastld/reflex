@@ -2,8 +2,12 @@
 members = ["crates/omnitrigger-core", "crates/omnitrigger-windows", "crates/omnitrigger-actions", "crates/omnitrigger-app", "crates/omnitrigger-sync", "crates/omnitrigger-sync-server"]
 resolver = "2"
 
+[patch.crates-io]
+# GPUI 0.2.2 会重新开启 image 的默认编码器。统一使用同一套图像类型和格式。
+image = { path = "patches/image" }
+
 [workspace.package]
-version = "0.4.2"
+version = "0.4.3"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT"
@@ -18,3 +22,7 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 opt-level = 2
+
+# 桌面端偏重界面与配置，保留 panic 展开以及输入匹配、Hook 的默认速度优化。
+[profile.release.package.omnitrigger-app]
+opt-level = "s"
