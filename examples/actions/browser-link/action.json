@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "examples.browser-link",
+  "name": "复制网页链接",
+  "version": "1.0.0",
+  "actions": [
+    {
+      "id": "copy-url",
+      "title": "复制当前网页网址",
+      "version": 1,
+      "runtime": "node",
+      "entry": "copy-url.mjs",
+      "single_instance": true
+    },
+    {
+      "id": "copy-markdown",
+      "title": "复制当前网页的 Markdown 链接",
+      "version": 1,
+      "runtime": "node",
+      "entry": "copy-markdown.mjs",
+      "single_instance": true
+    },
+    {
+      "id": "copy-title-url",
+      "title": "复制当前网页标题和网址（两行）",
+      "version": 1,
+      "runtime": "node",
+      "entry": "copy-title-url.mjs",
+      "single_instance": true
+    }
+  ]
+}

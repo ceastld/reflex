@@ -1,4 +1,7 @@
 //! 轮盘管理与执行协调；浮窗只提交选择，不在输入 Hook 内执行动作。
+mod application;
+pub(super) mod replacements;
+
 use crate::{
     radial_wheel::RingGeometry,
     scenes::CompiledScenes,
@@ -10,6 +13,7 @@ use crate::{
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, Workspace,
     WHEEL_SIZE,
 };
+use application::{application_binding, application_scope};
 use gpui::{prelude::*, px, size};
 use omnitrigger_core::{DragEvent, DragPhase};
 use raw_window_handle::HasWindowHandle;
@@ -226,9 +230,11 @@ const DEFAULT_SECTORS: u8 = 8;
 pub(super) enum Preset {
     Keys(&'static str),
     Window(WindowOperation),
+    SearchSelection,
+    OpenSelection,
 }
 
-pub(super) const WHEEL_PRESETS: [(&str, Preset); 12] = [
+pub(super) const WHEEL_PRESETS: [(&str, Preset); 14] = [
     ("复制", Preset::Keys("Ctrl+C")),
     ("粘贴", Preset::Keys("Ctrl+V")),
     ("撤销", Preset::Keys("Ctrl+Z")),
@@ -244,9 +250,12 @@ pub(super) const WHEEL_PRESETS: [(&str, Preset); 12] = [
         Preset::Window(WindowOperation::ToggleMaximize),
     ),
     ("关闭窗口", Preset::Window(WindowOperation::Close)),
+    ("搜索选中", Preset::SearchSelection),
+    ("打开选中网址", Preset::OpenSelection),
 ];
 
 pub(super) fn preset_action(preset: &Preset) -> ActionSpec {
+    use crate::local_action::{LocalAction, LocalStep};
     match preset {
         Preset::Keys(keys) => {
             ActionSpec::SendShortcut(ShortcutAction::parse(keys).expect("常用快捷键可以解析"))
@@ -254,7 +263,44 @@ pub(super) fn preset_action(preset: &Preset) -> ActionSpec {
         Preset::Window(operation) => ActionSpec::Window(WindowAction {
             operation: *operation,
         }),
+        Preset::SearchSelection | Preset::OpenSelection => {
+            let text = "${selection}".to_owned();
+            let next = match preset {
+                Preset::SearchSelection => LocalStep::WebSearch {
+                    url: "https://www.google.com/search?q=%s".into(),
+                    query: text,
+                },
+                _ => LocalStep::OpenUrls { text },
+            };
+            ActionSpec::Local(LocalAction {
+                version: 1,
+                steps: vec![
+                    LocalStep::CopySelection {
+                        variable: "selection".into(),
+                    },
+                    next,
+                ],
+            })
+        }
     }
+}
+
+/// 从上方开始顺时针排列。右侧前进、左侧后退，不需要安装浏览器扩展。
+fn browser_slots() -> Vec<WheelSlot> {
+    [
+        ("新标签", "Ctrl+T"),
+        ("前进", "Alt+Right"),
+        ("关闭标签", "Ctrl+W"),
+        ("后退", "Alt+Left"),
+    ]
+    .into_iter()
+    .map(|(label, keys)| WheelSlot {
+        label: label.into(),
+        action: preset_action(&Preset::Keys(keys)),
+        position: None,
+        scene: None,
+    })
+    .collect()
 }
 
 /// 圈的方向数与半格偏移由该圈已有槽位决定；空圈返回 `None`。
@@ -865,6 +911,8 @@ impl Workspace {
     /// 按选中格子同步槽位序号与面板输入。
     fn load_wheel_cell(&mut self, cx: &mut Context<Self>) {
         self.wheel_reset_pending = None;
+        self.wheel_replacements = None;
+        self.process_picker.close(cx);
         let slot = self
             .wheel_view()
             .zip(self.wheel_cell)
@@ -975,11 +1023,39 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn copy_wheel_layout(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn choose_wheel_application(&mut self, process: &str, cx: &mut Context<Self>) {
+        self.process_picker.close(cx);
+        let existing = self
+            .selected_wheel_index()
+            .and_then(|index| self.wheels.wheels[index].override_for_process(Some(process)))
+            .map(|app| app.process.clone());
+        if let Some(name) = existing {
+            self.set_wheel_scope(Some(WheelScope::App(name)), cx);
+        } else {
+            self.wheel_copy_target
+                .update(cx, |input, cx| input.set_text(process.to_owned(), cx));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn copy_wheel_layout(&mut self, browser: bool, cx: &mut Context<Self>) {
         let Some(index) = self.selected_wheel_index() else {
             return;
         };
-        let target = self.wheel_copy_target.read(cx).text();
+        let target = match crate::wheels::application_target(
+            self.wheel_copy_target.read(cx).text_ref().trim(),
+        ) {
+            Ok(target) => target,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        if let Some(existing) = self.wheels.wheels[index].override_for_process(Some(&target)) {
+            self.set_wheel_scope(Some(WheelScope::App(existing.process.clone())), cx);
+            return;
+        }
         let mut proposed = self.wheels.clone();
         let source = self.wheel_scope_for(&proposed.wheels[index]);
         let source_process = match &source {
@@ -992,6 +1068,13 @@ impl Workspace {
             self.error = Some(error);
             cx.notify();
             return;
+        }
+        if browser {
+            proposed.wheels[index]
+                .app_overrides
+                .last_mut()
+                .expect("刚追加的布局")
+                .slots = browser_slots();
         }
         if self.commit_wheels(proposed, cx) {
             self.set_wheel_scope(Some(WheelScope::App(target.clone())), cx);
@@ -1260,37 +1343,81 @@ impl Workspace {
         cx.notify();
     }
 
+    /// 选中应用布局时，展示和修改的必须是同一个可用于该应用的绑定。
+    pub(super) fn displayed_wheel_binding(
+        &self,
+        wheel: &WheelDefinition,
+    ) -> Option<&crate::settings::Binding> {
+        match self.wheel_scope_for(wheel) {
+            Some(WheelScope::App(process)) => {
+                application_binding(self.triggers.bindings(), &wheel.id, &process)
+            }
+            _ => wheel_binding(self.triggers.bindings(), &wheel.id),
+        }
+    }
+
     pub(super) fn bind_wheel(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.selected_wheel_index() else {
             return;
         };
-        let wheel = self.wheels.wheels[index].clone();
-        if let Some(existing) = wheel_binding(self.triggers.bindings(), &wheel.id) {
-            self.select(existing.spec.id, cx);
+        if self.recording || !self.flush_wheel_label(cx) {
             return;
         }
-        let Some(id) = self.draft_id(self.pending.as_ref().map(|spec| spec.id)) else {
+        let wheel = &self.wheels.wheels[index];
+        let existing = self.displayed_wheel_binding(wheel);
+        if self.pending.is_some()
+            || self
+                .selected
+                .filter(|id| existing.is_none_or(|binding| *id != binding.spec.id))
+                .and_then(|id| self.binding(id))
+                .is_some_and(|binding| self.has_binding_edits(binding, cx))
+        {
+            self.error = Some("触发器中还有未保存的编辑，请先保存或取消。".into());
+            cx.notify();
+            return;
+        }
+        if let Some(existing) = existing {
+            let id = existing.spec.id;
+            if self.selected == Some(id) {
+                self.open_page(Page::Triggers, cx);
+            } else {
+                self.select(id, cx);
+            }
+            return;
+        }
+        let scope = match self.wheel_scope_for(wheel) {
+            Some(WheelScope::App(process)) => match application_scope(&process) {
+                Ok(scope) => scope,
+                Err(error) => {
+                    self.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            },
+            _ => Default::default(),
+        };
+        let wheel_id = wheel.id.clone();
+        let message = format!("打开{}", wheel.name);
+        let Some(id) = self.draft_id(None) else {
             cx.notify();
             return;
         };
-        self.clear_pending();
+        self.open_page(Page::Triggers, cx);
         self.edited_spec = None;
-        let spec = crate::presets::PRESETS
+        self.scene_edit = None;
+        self.scene_picker_open = false;
+        let mut spec = crate::presets::PRESETS
             .iter()
             .find(|preset| preset.key == "right-quick-drag")
             .expect("快速拖拽预设随程序提供")
             .spec(id);
+        spec.process_scope = scope;
         self.load_trigger_fields(&spec, cx);
         self.conflict = self.check_draft_trigger(&spec, None).err();
         self.pending = Some(spec);
-        self.load_action(
-            ActionSpec::ShowWheel(WheelActionRef { wheel_id: wheel.id }),
-            cx,
-        );
-        self.message.update(cx, |input, cx| {
-            input.set_text(format!("打开{}", wheel.name), cx)
-        });
-        self.page = Page::Triggers;
+        self.load_action(ActionSpec::ShowWheel(WheelActionRef { wheel_id }), cx);
+        self.message
+            .update(cx, |input, cx| input.set_text(message, cx));
         self.confirm_delete = None;
         self.status = "已选择“右键快速拖拽”触发预设，检查参数后保存生效。".into();
         cx.notify();
@@ -1301,7 +1428,8 @@ impl Workspace {
             return;
         }
         self.wheel_reset_pending = None;
-        if self.test_data && !self.listen {
+        // 在 Reflex 里打开真实浮窗只会按 Reflex 的前台身份匹配，不能代表目标应用。
+        if (self.test_data && !self.listen) || self.wheel_scope.is_some() {
             self.wheel_preview = Some(WheelPreview::default());
             cx.notify();
         } else if let Some(id) = self.wheel_selected.clone() {
@@ -1320,6 +1448,10 @@ impl Workspace {
             return;
         };
         preview.selected = Some(cell);
+        if self.wheel_scope.is_some() {
+            cx.notify();
+            return;
+        }
         if let Some(slot) = preview.selected_slot(&view) {
             match preview_action(&slot.action, self.action_service.catalog()) {
                 PreviewAction::Notification => self.show_message(
@@ -2489,6 +2621,52 @@ mod tests {
         for (_, preset) in &WHEEL_PRESETS {
             preset_action(preset);
         }
+    }
+
+    #[test]
+    fn selection_presets_use_only_the_text_copied_from_the_target() {
+        use crate::local_action::LocalStep;
+        for preset in [Preset::SearchSelection, Preset::OpenSelection] {
+            let ActionSpec::Local(action) = preset_action(&preset) else {
+                panic!()
+            };
+            action.validate().unwrap();
+            let [LocalStep::CopySelection { variable }, next] = action.steps.as_slice() else {
+                panic!()
+            };
+            assert_eq!(variable, "selection");
+            match next {
+                LocalStep::WebSearch { url, query } => {
+                    assert_eq!(url, "https://www.google.com/search?q=%s");
+                    assert_eq!(query, "${selection}");
+                }
+                LocalStep::OpenUrls { text } => assert_eq!(text, "${selection}"),
+                _ => panic!(),
+            }
+        }
+    }
+
+    #[test]
+    fn browser_starter_is_an_independent_layout_with_four_shortcuts() {
+        let mut wheel = Wheels::default().wheels.remove(0);
+        let original = wheel.slots.clone();
+        wheel
+            .copy_layout_to_application(None, "chrome.exe")
+            .unwrap();
+        wheel.app_overrides[0].slots = browser_slots();
+        wheel.validate().unwrap();
+        let view = scope_view(&wheel, Some(&WheelScope::App("chrome.exe".into())), &none());
+        for (index, keys) in ["Ctrl+T", "Alt+Right", "Ctrl+W", "Alt+Left"]
+            .iter()
+            .enumerate()
+        {
+            let slot = &view.slots[slot_at(&view, 0, index as u8).unwrap()];
+            assert_eq!(
+                slot.action,
+                ActionSpec::SendShortcut(ShortcutAction::parse(keys).unwrap())
+            );
+        }
+        assert_eq!(wheel.slots, original);
     }
 
     #[test]

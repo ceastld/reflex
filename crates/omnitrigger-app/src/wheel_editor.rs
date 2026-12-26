@@ -1,8 +1,7 @@
 //! 自定义轮盘的管理页：轮盘本身就是编辑器，点格子添加或修改动作；保存与验证由应用层统一处理。
 use crate::theme::rgb;
 use crate::wheel_workspace::{
-    ring_geometry, slot_at, view_geometry, wheel_binding, Preset, WheelScope, RING_NAMES,
-    WHEEL_PRESETS,
+    ring_geometry, slot_at, view_geometry, Preset, WheelScope, RING_NAMES, WHEEL_PRESETS,
 };
 use crate::{
     button, caption, icon, small, theme,
@@ -171,6 +170,9 @@ impl Workspace {
             let hint = match slot {
                 Some(slot) => match self.action_unavailable_reason(&slot.action) {
                     Some(reason) => caption(reason).text_color(rgb(theme::RECORD)),
+                    None if self.wheel_scope.is_some() => {
+                        caption("仅预览布局。请在目标应用里呼出轮盘以执行动作。")
+                    }
                     None if matches!(slot.action, ActionSpec::Notification) => {
                         caption("已显示测试提示。")
                     }
@@ -192,7 +194,12 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(panel_title(format!("试用轮盘 · {}", view.name)))
+                        .child(panel_title(format!(
+                            "试用轮盘 · {}",
+                            self.wheel_scope
+                                .as_ref()
+                                .map_or_else(|| view.name.clone(), WheelScope::label)
+                        )))
                         .child(
                             button("end-wheel-preview", "结束试用", Tone::Secondary, true)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -335,7 +342,8 @@ impl Workspace {
     /// 呼出方式与试用：已有绑定时显示组合并可跳转修改，没有时引导设置。
     fn wheel_trigger_bar(&self, wheel: &WheelDefinition, cx: &mut Context<Self>) -> Div {
         let can_edit = self.wheels_error.is_none() && !self.recording;
-        let binding = wheel_binding(self.triggers.bindings(), &wheel.id);
+        let binding = self.displayed_wheel_binding(wheel);
+        let app = matches!(self.wheel_scope_for(wheel), Some(WheelScope::App(_)));
         let trigger = binding.map_or_else(
             || "未设置".to_string(),
             |binding| {
@@ -373,6 +381,8 @@ impl Workspace {
                     "bind-wheel",
                     if binding.is_some() {
                         "更改"
+                    } else if app {
+                        "仅为此应用设置"
                     } else {
                         "设置"
                     },
@@ -575,6 +585,32 @@ impl Workspace {
                 Some(WheelScope::Scene(name)) => {
                     el.child(self.wheel_scene_hint(wheel, name, stage, cx))
                 }
+                Some(WheelScope::App(process)) => {
+                    let name = omnitrigger_core::canonical_process_name(process);
+                    let text = if name.is_some_and(|name| {
+                        self.excluded_applications.saved().names().contains(&name)
+                    }) {
+                        "应用在全局黑名单中，呼出组合不会生效".to_owned()
+                    } else if let Some(binding) = self.displayed_wheel_binding(wheel) {
+                        let spec = &binding.spec;
+                        let scope = crate::settings::process_scope_label(&spec.process_scope, None);
+                        if !spec.pointer_scope.is_global() || !spec.conditions.is_empty() {
+                            format!("呼出范围 · {scope}，另有触发条件")
+                        } else {
+                            format!("呼出范围 · {scope}。编辑格子只影响此应用")
+                        }
+                    } else {
+                        "此应用还没有呼出组合，可在右上角设置".into()
+                    };
+                    el.child(
+                        label(text.clone())
+                            .id("wheel-app-hint")
+                            .max_w(px(stage))
+                            .truncate()
+                            .text_size(px(12.))
+                            .tooltip(theme::text_tooltip(text.into())),
+                    )
+                }
                 _ => el,
             })
             .when_some(moving_label, |el, name| {
@@ -614,6 +650,7 @@ impl Workspace {
                 self.wheel_edit_panel(&view, cell, &geometry, can_edit, cx)
             }
             Some(cell) => self.wheel_add_panel(&view, cell, &geometry, can_edit, cx),
+            None if self.wheel_replacements.is_some() => self.wheel_external_panel(wheel, cx),
             None => self.wheel_home_panel(wheel, &view, can_edit, cx),
         };
         let footer = div()
@@ -624,15 +661,20 @@ impl Workspace {
             .items_center()
             .justify_between()
             .gap(px(12.))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(FAINT))
-                    .child("改动自动保存"),
-            )
+            .child(div().text_size(px(12.)).text_color(rgb(FAINT)).child(
+                if self.wheel_replacements.is_some() {
+                    "确认后保存"
+                } else {
+                    "改动自动保存"
+                },
+            ))
             .child(self.wheel_file_actions(cx));
+        let scroll_id = self
+            .wheel_replacements
+            .as_ref()
+            .map_or("wheel-editor-content", |panel| panel.scroll_id());
         let scroll = div()
-            .id("wheel-editor-content")
+            .id(scroll_id)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -651,7 +693,7 @@ impl Workspace {
             .border_color(rgb(LINE))
             .flex()
             .flex_col()
-            .child(self.smooth_scroll.wrap("wheel-editor-content", scroll))
+            .child(self.smooth_scroll.wrap(scroll_id, scroll).with_scrollbar())
             .child(footer);
         div()
             .flex_1()
@@ -856,61 +898,21 @@ impl Workspace {
             _ => None,
         };
         let copy_label = application.map_or_else(
-            || "将通用布局复制给应用".into(),
-            |app| format!("将 {} 布局复制给应用", app.process),
+            || "复制通用布局".into(),
+            |app| format!("复制 {} 布局", app.process),
         );
-        let can_copy = can_edit && !self.wheel_copy_target.read(cx).text().is_empty();
+        let externals = wheel
+            .slots
+            .iter()
+            .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
+            .filter(|slot| matches!(slot.action, ActionSpec::External(_)))
+            .count();
         div()
             .flex()
             .flex_col()
             .gap(px(22.))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .child(panel_title("点轮盘上的格子"))
-                    .child(tip("空格子", "→ 添加动作"))
-                    .child(tip("已有动作", "→ 改名、移动或移除"))
-                    .child(tip("使用时", "→ 按住呼出键往方向拖，松开执行")),
-            )
-            .child(divider())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        label(copy_label.clone())
-                            .id("wheel-copy-source")
-                            .truncate()
-                            .tooltip(theme::text_tooltip(copy_label.into())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(self.wheel_copy_target.clone()),
-                            )
-                            .child(
-                                small(button(
-                                    "copy-wheel-layout",
-                                    "复制",
-                                    Tone::Secondary,
-                                    can_copy,
-                                ))
-                                .when(can_copy, |el| {
-                                    el.on_click(cx.listener(|this, _, _, cx| {
-                                        this.copy_wheel_layout(cx);
-                                    }))
-                                }),
-                            ),
-                    )
+                self.application_layout_panel(wheel, copy_label, can_edit, cx)
                     .children(application.map(|app| {
                         self.wheel_reset_control(
                             &wheel.id,
@@ -921,7 +923,34 @@ impl Workspace {
                         )
                     })),
             )
+            .when(externals > 0, |el| {
+                el.child(
+                    button(
+                        "wheel-dependencies",
+                        format!("外部动作 · {externals} 个格子"),
+                        Tone::Secondary,
+                        can_edit,
+                    )
+                    .when(can_edit, |button| {
+                        button.on_click(cx.listener(|this, _, _, cx| {
+                            this.process_picker.close(cx);
+                            this.wheel_reset_pending = None;
+                            this.wheel_replacements = Some(Default::default());
+                            this.smooth_scroll.cancel("wheel-editor-content");
+                            cx.notify();
+                        }))
+                    }),
+                )
+            })
             .child(divider())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(tip("空格子", "→ 添加动作"))
+                    .child(tip("已有动作", "→ 改名、移动或移除")),
+            )
             .child(rings)
             .child(divider())
             .child(
@@ -965,6 +994,97 @@ impl Workspace {
                     })),
                 )
             })
+    }
+
+    fn application_layout_panel(
+        &self,
+        wheel: &WheelDefinition,
+        copy_label: String,
+        can_edit: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut common = div().flex().flex_wrap().gap(px(6.));
+        for (name, process) in [
+            ("Chrome", "chrome.exe"),
+            ("Edge", "msedge.exe"),
+            ("VS Code", "Code.exe"),
+            ("桌面", "@desktop"),
+        ] {
+            let selected = matches!(self.wheel_scope.as_ref(), Some(WheelScope::App(current)) if current.eq_ignore_ascii_case(process));
+            common = common.child(
+                small(button(
+                    process,
+                    name,
+                    if selected {
+                        Tone::Primary
+                    } else {
+                        Tone::Secondary
+                    },
+                    can_edit,
+                ))
+                .when(can_edit, |button| {
+                    button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.choose_wheel_application(process, cx);
+                    }))
+                }),
+            );
+        }
+        let panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(panel_title("应用专属布局"))
+            .child(label("切换应用时，同一轮盘可以显示不同的动作。"))
+            .child(common)
+            .child(self.single_process_input("wheel-pick-process", &self.wheel_copy_target, cx));
+        let input = self.wheel_copy_target.read(cx).text_ref().trim();
+        if input.is_empty() || !can_edit {
+            return panel;
+        }
+        let target = match crate::wheels::application_target(input) {
+            Ok(target) => target,
+            Err(error) => return panel.child(caption(error).text_color(rgb(theme::DANGER_TEXT))),
+        };
+        if let Some(app) = wheel.override_for_process(Some(&target)) {
+            let name = app.process.clone();
+            return panel.child(
+                button("open-existing-layout", "编辑已有布局", Tone::Primary, true).on_click(
+                    cx.listener(move |this, _, _, cx| this.choose_wheel_application(&name, cx)),
+                ),
+            );
+        }
+        let browser = matches!(
+            target.to_ascii_lowercase().as_str(),
+            "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe" | "vivaldi.exe"
+        );
+        panel
+            .child(label(format!("为 {target} 创建布局")).truncate())
+            .when(browser, |el| {
+                el.child(
+                    button(
+                        "new-browser-layout",
+                        "使用浏览器常用动作",
+                        Tone::Primary,
+                        true,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_wheel_layout(true, cx))),
+                )
+                .child(caption("上方新标签，下方关闭标签，左右后退和前进。"))
+            })
+            .child(
+                button(
+                    "copy-wheel-layout",
+                    "",
+                    if browser {
+                        Tone::Secondary
+                    } else {
+                        Tone::Primary
+                    },
+                    true,
+                )
+                .child(div().min_w_0().truncate().child(copy_label))
+                .on_click(cx.listener(|this, _, _, cx| this.copy_wheel_layout(false, cx))),
+            )
     }
 
     fn wheel_reset_control(
@@ -1046,6 +1166,8 @@ impl Workspace {
             let hint = match preset {
                 Preset::Keys(keys) => *keys,
                 Preset::Window(_) => "窗口",
+                Preset::SearchSelection => "Google",
+                Preset::OpenSelection => "选区",
             };
             presets = presets.child(
                 tile()

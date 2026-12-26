@@ -221,6 +221,28 @@ fn validate_slots(slots: &[WheelSlot]) -> Result<(), String> {
     Ok(())
 }
 
+/// 仅在新建应用布局时补全进程文件名。旧布局按原文区分 chrome 和 chrome.exe。
+pub(super) fn application_target(input: &str) -> Result<String, String> {
+    if input.eq_ignore_ascii_case("@desktop") {
+        return Ok("@desktop".into());
+    }
+    let stem = input
+        .rsplit_once('.')
+        .filter(|(_, extension)| extension.eq_ignore_ascii_case("exe"))
+        .map_or(input, |(stem, _)| stem);
+    validate_process(stem)?;
+    if stem.starts_with('@') || stem.contains(';') || stem.ends_with('.') {
+        return Err("请输入一个应用进程名，例如 chrome.exe，桌面请填写 @desktop。".into());
+    }
+    let target = if stem == input {
+        format!("{input}.exe")
+    } else {
+        input.to_owned()
+    };
+    validate_process(&target)?;
+    Ok(target)
+}
+
 fn validate_process(process: &str) -> Result<(), String> {
     if process.is_empty()
         || process.chars().count() > 260
@@ -1252,6 +1274,76 @@ pub(super) mod tests {
             assert!(wheels.validate().is_err());
             assert_eq!(wheels.wheels[0].slots, slots);
         }
+    }
+
+    #[test]
+    fn application_target_completes_only_the_missing_executable_suffix() {
+        for (input, expected) in [
+            ("Chrome", "Chrome.exe"),
+            ("chrome.EXE", "chrome.EXE"),
+            ("Code", "Code.exe"),
+            ("app.editor", "app.editor.exe"),
+            ("x.exe.exe", "x.exe.exe"),
+            ("@Desktop", "@desktop"),
+        ] {
+            assert_eq!(application_target(input).unwrap(), expected);
+        }
+        for input in [
+            "",
+            ".exe",
+            "chrome.",
+            " chrome.exe",
+            "chrome;code",
+            "@browsers",
+            "*.exe",
+            r"C:\Chrome\chrome.exe",
+            &"x".repeat(257),
+        ] {
+            assert!(application_target(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn chrome_layout_preserves_legacy_names_and_runtime_slot_keys() {
+        let scratch = Scratch::new();
+        let mut wheels = Wheels::default();
+        let wheel = &mut wheels.wheels[0];
+        wheel.copy_layout_to_application(None, "chrome").unwrap();
+        wheel.app_overrides[0].slots[0].label = "旧布局".into();
+        let target = application_target("Chrome").unwrap();
+        assert!(wheel.override_for_process(Some(&target)).is_none());
+        wheel.copy_layout_to_application(None, &target).unwrap();
+        wheel.app_overrides[1].slots[0].label = "浏览器".into();
+        let duplicate = application_target("CHROME.EXE").unwrap();
+        assert!(wheel.copy_layout_to_application(None, &duplicate).is_err());
+        scratch.save(&wheels).unwrap();
+
+        let mut saved = Wheels::load(&scratch.bindings()).unwrap();
+        assert_eq!(saved, wheels);
+        let wheel = &mut saved.wheels[0];
+        let resolve = |wheel: &WheelDefinition, process: &str| {
+            crate::wheel_scenes::resolve_for_target(
+                wheel,
+                &CompiledScenes::default(),
+                Some(process),
+                crate::wheel_scenes::TargetContext {
+                    process: Some(process),
+                    role: omnitrigger_core::WindowRole::Application,
+                },
+            )
+        };
+        let (browser, keys) = resolve(wheel, "cHroMe.EXE");
+        assert_eq!(browser.slots[0].label, "浏览器");
+        assert_eq!(keys[0].application.as_deref(), Some("chrome.exe"));
+        let (legacy, keys) = resolve(wheel, "chrome");
+        assert_eq!(legacy.slots[0].label, "旧布局");
+        assert_eq!(keys[0].application.as_deref(), Some("chrome"));
+        assert_eq!(resolve(wheel, "msedge.exe").0.slots, wheel.slots);
+        wheel.remove_application_layout("CHROME.exe").unwrap();
+        let (restored, keys) = resolve(wheel, "chrome.exe");
+        assert_eq!(restored.slots, wheel.slots);
+        assert_eq!(keys[0].application, None);
+        assert_eq!(resolve(wheel, "chrome").0.slots, legacy.slots);
     }
 
     #[test]

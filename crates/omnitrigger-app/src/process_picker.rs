@@ -163,6 +163,7 @@ fn load_process_icons(names: Vec<String>) -> Vec<(String, Option<Arc<RenderImage
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum ProcessTarget {
     Field(Entity<MessageInput>),
+    Single(Entity<MessageInput>),
     Exclusions,
 }
 
@@ -173,6 +174,8 @@ impl ProcessTarget {
                 .iter()
                 .map(|name| name_key(name))
                 .collect(),
+            // 单选可以重新选择当前应用，只有名单需要排除已选项。
+            Self::Single(_) => HashSet::new(),
             Self::Exclusions => workspace
                 .excluded_applications
                 .names()
@@ -354,7 +357,9 @@ impl Workspace {
 
     fn dismiss_process_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.process_picker.target.as_ref() {
-            Some(ProcessTarget::Field(field)) => field.read(cx).focus_handle(cx).focus(window),
+            Some(ProcessTarget::Field(field) | ProcessTarget::Single(field)) => {
+                field.read(cx).focus_handle(cx).focus(window)
+            }
             Some(ProcessTarget::Exclusions) => self.excluded_applications.add_focus.focus(window),
             None => return,
         }
@@ -380,6 +385,9 @@ impl Workspace {
                     entries.push(value.to_owned());
                     field.update(cx, |input, cx| input.set_text(entries.join("; "), cx));
                 }
+            }
+            Some(ProcessTarget::Single(field)) => {
+                field.update(cx, |input, cx| input.set_text(value.to_owned(), cx));
             }
             None => return,
         }
@@ -558,7 +566,27 @@ impl Workspace {
         extras: Vec<String>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let target = ProcessTarget::Field(field.clone());
+        self.process_input(id, field, ProcessTarget::Field, extras, cx)
+    }
+
+    pub(super) fn single_process_input(
+        &self,
+        id: &'static str,
+        field: &Entity<MessageInput>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        self.process_input(id, field, ProcessTarget::Single, Vec::new(), cx)
+    }
+
+    fn process_input(
+        &self,
+        id: &'static str,
+        field: &Entity<MessageInput>,
+        make_target: fn(Entity<MessageInput>) -> ProcessTarget,
+        extras: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let target = make_target(field.clone());
         let picker = self.render_process_picker(&target, cx);
         div()
             .flex()
