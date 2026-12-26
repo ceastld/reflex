@@ -1,5 +1,6 @@
 //! 轮盘管理与执行协调；浮窗只提交选择，不在输入 Hook 内执行动作。
 mod application;
+pub(super) mod chrome_links;
 pub(super) mod replacements;
 
 use crate::{

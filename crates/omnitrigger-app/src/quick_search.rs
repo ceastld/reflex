@@ -501,6 +501,13 @@ impl SearchIndex {
                 .iter()
                 .map(SearchAction::from_plugin),
         );
+        if workspace.browser_connector_ui.installed() {
+            actions.extend(
+                crate::wheel_workspace::chrome_links::LINKS
+                    .iter()
+                    .map(SearchAction::from_chrome_link),
+            );
+        }
         let wheels = if workspace.wheels_error.is_none() {
             workspace
                 .wheels

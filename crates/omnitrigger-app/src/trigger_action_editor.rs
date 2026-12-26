@@ -86,10 +86,13 @@ impl Workspace {
             Tone::Secondary,
             enabled,
         ))
-        .on_click(cx.listener(|this, _, _, cx| this.test_action(cx)))
+        .when(enabled, |el| {
+            el.on_click(cx.listener(|this, _, _, cx| this.test_action(cx)))
+        })
     }
 
     fn browser_fields(&self, cx: &mut Context<Self>) -> Div {
+        let needs_target = matches!(&self.draft_action, ActionSpec::Browser(action) if action.command.needs_target());
         div()
             .flex()
             .flex_col()
@@ -104,11 +107,18 @@ impl Workspace {
             )
             .child(self.browser_action_fields(cx))
             .child(self.message_field("动作名称", None))
-            .child(Self::test_action_button(
-                "test-browser-action",
-                !self.recording,
-                cx,
-            ))
+            .when(needs_target, |el| {
+                el.child(caption(
+                    "保存后，请在 Chrome 普通网页中触发，复制结果会替换剪贴板内容。",
+                ))
+            })
+            .when(!needs_target, |el| {
+                el.child(Self::test_action_button(
+                    "test-browser-action",
+                    !self.recording,
+                    cx,
+                ))
+            })
     }
 
     fn package_fields(

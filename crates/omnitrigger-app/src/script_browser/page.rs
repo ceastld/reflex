@@ -1,4 +1,4 @@
-//! 为收藏草稿只读查询 Chrome 原前台页。错误只报告阶段，不转发网页数据或连接器原文。
+//! 为收藏草稿和网页复制只读查询 Chrome 原前台页。错误不转发网页数据或连接器原文。
 use super::{BrowserHost, CancellationToken};
 use omnitrigger_core::WindowRole;
 use omnitrigger_windows::{ScriptTarget, ScriptTargetInfo};
@@ -15,7 +15,17 @@ const WINDOW: &str = "请保持原 Chrome 普通窗口在前台，暂不支持�
 const TAB: &str = "无法确认当前标签页，请等待网页加载完成并保持原标签页。";
 const PAGE: &str = "请选择有标题、不含登录凭据的 HTTP 或 HTTPS 网页。";
 
-pub(crate) fn foreground_page(target: &ScriptTarget) -> Result<(String, String), String> {
+#[derive(Clone, Copy)]
+pub(crate) enum PageUse {
+    Collection,
+    CopyUrl,
+    CopyWithTitle,
+}
+
+pub(crate) fn foreground_page(
+    target: &ScriptTarget,
+    purpose: PageUse,
+) -> Result<(String, String), String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let host = BrowserHost {
         config: crate::settings::path(),
@@ -23,6 +33,7 @@ pub(crate) fn foreground_page(target: &ScriptTarget) -> Result<(String, String),
     };
     let token = CancellationToken::new();
     let result = read_page(
+        purpose,
         || target.info().ok(),
         |operation, params| host.call(operation, params, &token, deadline).ok(),
     );
@@ -61,11 +72,26 @@ struct Tab {
     incognito: bool,
     status: String,
     pending_url: Option<String>,
+    #[serde(default)]
     title: String,
     url: String,
 }
 
-fn valid_page(title: &str, url: &str) -> bool {
+fn valid_page(purpose: PageUse, title: &str, url: &str) -> bool {
+    match purpose {
+        PageUse::Collection if title.trim().is_empty() || title.chars().any(char::is_control) => {
+            return false
+        }
+        PageUse::CopyWithTitle
+            if title.trim().is_empty()
+                || title
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) =>
+        {
+            return false
+        }
+        _ => {}
+    }
     let Some((scheme, rest)) = url.split_once("://") else {
         return false;
     };
@@ -73,8 +99,6 @@ fn valid_page(title: &str, url: &str) -> bool {
     (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         && !authority.is_empty()
         && !authority.contains('@')
-        && !title.trim().is_empty()
-        && !title.chars().any(char::is_control)
         && !url
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
@@ -82,6 +106,7 @@ fn valid_page(title: &str, url: &str) -> bool {
 }
 
 fn read_page(
+    purpose: PageUse,
     mut target: impl FnMut() -> Option<ScriptTargetInfo>,
     mut rpc: impl FnMut(&str, Value) -> Option<Value>,
 ) -> Result<(String, String), &'static str> {
@@ -144,7 +169,7 @@ fn read_page(
     {
         return Err(TAB);
     }
-    if !valid_page(&tab.title, &tab.url) {
+    if !valid_page(purpose, &tab.title, &tab.url) {
         return Err(PAGE);
     }
     let current: Tab = serde_json::from_value(call("tabs.get", json!(tab.id))?).map_err(|_| TAB)?;
@@ -174,6 +199,7 @@ mod tests {
         let tab = json!({"id":9,"windowId":3,"active":true,"incognito":false,
             "status":"complete","title":"测试标题","url":URL});
         read_page(
+            PageUse::Collection,
             || {
                 Some(ScriptTargetInfo {
                     process_name: "chrome.exe".into(),
@@ -247,10 +273,24 @@ mod tests {
             "https:///missing",
             "https://example.test/\r\n",
         ] {
-            assert!(!valid_page("标题", address));
+            for purpose in [
+                PageUse::Collection,
+                PageUse::CopyUrl,
+                PageUse::CopyWithTitle,
+            ] {
+                assert!(!valid_page(purpose, "标题", address));
+            }
         }
-        assert!(!valid_page("  ", URL));
-        assert!(!valid_page("标题\n附加行", URL));
-        assert!(valid_page("本地", "http://[::1]:8080/p@q"));
+        assert!(!valid_page(PageUse::Collection, "  ", URL));
+        assert!(!valid_page(PageUse::Collection, "标题\n附加行", URL));
+        assert!(valid_page(
+            PageUse::Collection,
+            "本地",
+            "http://[::1]:8080/p@q"
+        ));
+        assert!(valid_page(PageUse::CopyUrl, "", URL));
+        assert!(valid_page(PageUse::CopyWithTitle, "标题\r\n附加行", URL));
+        assert!(!valid_page(PageUse::CopyWithTitle, " \t ", URL));
+        assert!(!valid_page(PageUse::CopyWithTitle, "标题\0", URL));
     }
 }

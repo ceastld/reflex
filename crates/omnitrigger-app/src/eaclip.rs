@@ -430,7 +430,10 @@ pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
             let text = if verb == Verb::CollectSelection {
                 selected_text(&target)?
             } else {
-                let (title, url) = crate::script_browser::foreground_page(&target)?;
+                let (title, url) = crate::script_browser::foreground_page(
+                    &target,
+                    crate::script_browser::PageUse::Collection,
+                )?;
                 format!("{title}\r\n{url}")
             };
             verb.request(hwnd, Some(&text))?

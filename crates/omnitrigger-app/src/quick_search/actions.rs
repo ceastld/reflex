@@ -13,6 +13,18 @@ pub(super) struct SearchAction {
 }
 
 impl SearchAction {
+    pub(super) fn from_chrome_link(
+        link: &crate::wheel_workspace::chrome_links::LinkChoice,
+    ) -> Self {
+        let title = link.command.label();
+        let keywords = format!(
+            "Chrome 浏览器 {title} {} {}",
+            link.label,
+            link.aliases.join(" ")
+        );
+        Self::new(title, "Chrome", link.action(), keywords)
+    }
+
     pub(super) fn from_package(action: &CatalogAction) -> Self {
         let title = &action.definition.title;
         let provider = &action.package_name;
@@ -119,6 +131,28 @@ mod tests {
                 single_instance: true,
                 allow_binding_reentry: false,
             },
+        }
+    }
+
+    #[test]
+    fn chrome_link_results_preserve_the_requested_format_and_require_the_original_target() {
+        let actions = crate::wheel_workspace::chrome_links::LINKS
+            .map(|link| SearchAction::from_chrome_link(&link));
+        for (i, query) in ["获取网址", "chrome Markdown", "两行链接"]
+            .iter()
+            .enumerate()
+        {
+            let results = matching_actions(&actions, query);
+            let [Destination::RunAction { action, .. }] = results.as_slice() else {
+                panic!("应找到唯一的网页复制动作");
+            };
+            assert_eq!(
+                action.as_ref(),
+                &crate::wheel_workspace::chrome_links::LINKS[i].action()
+            );
+            assert!(
+                matches!(action.as_ref(), ActionSpec::Browser(browser) if browser.command.needs_target())
+            );
         }
     }
 

@@ -1907,7 +1907,7 @@ impl Workspace {
         self.poll_cloud_pairing(cx);
         changed |= self.poll_packages(cx);
         changed |= self.poll_script_editor();
-        changed |= self.poll_browser_actions();
+        changed |= self.poll_browser_actions(cx);
         for _ in 0..64 {
             let Ok(event) = self.local_executor.try_recv() else {
                 break;
@@ -2932,6 +2932,8 @@ impl Workspace {
         }
         let eaclip_host =
             matches!(&action, ActionSpec::Plugin(reference) if reference.plugin_id == eaclip::ID);
+        let copy_page =
+            matches!(&action, ActionSpec::Browser(browser) if browser.command.needs_target());
         self.dispatch_action_to(id, action, Some(target), cx);
         if let Some((_, message)) = self
             .action_error
@@ -2940,7 +2942,10 @@ impl Workspace {
         {
             return Err(message.clone());
         }
-        if self.action_service.is_running(id) || (eaclip_host && self.executor.is_running(id)) {
+        if self.action_service.is_running(id)
+            || (eaclip_host && self.executor.is_running(id))
+            || (copy_page && self.browser_executor.is_running(id))
+        {
             self.search_invocations.insert(id);
         }
         Ok(())
@@ -3701,7 +3706,7 @@ impl Workspace {
         }
         match action {
             ActionSpec::Browser(action) => {
-                match self.browser_executor.submit(id, action) {
+                match self.browser_executor.submit_to(id, action, target) {
                     Ok(()) => {
                         self.action_error = None;
                         self.record_action_status(id, "等待执行浏览器动作".into());

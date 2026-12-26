@@ -96,6 +96,9 @@ fn commands() -> Vec<BrowserCommand> {
         BrowserCommand::GoForward,
         BrowserCommand::RestoreTab,
         BrowserCommand::NewWindow,
+        BrowserCommand::CopyUrl,
+        BrowserCommand::CopyMarkdown,
+        BrowserCommand::CopyTitleUrl,
         BrowserCommand::Call {
             method: "bookmarks.getTree".into(),
             args: vec![],
@@ -117,18 +120,22 @@ fn short_label(command: &BrowserCommand) -> &'static str {
         BrowserCommand::GoForward => "前进",
         BrowserCommand::RestoreTab => "恢复关闭",
         BrowserCommand::NewWindow => "新建窗口",
+        BrowserCommand::CopyUrl => "复制网址",
+        BrowserCommand::CopyMarkdown => "Markdown",
+        BrowserCommand::CopyTitleUrl => "标题和网址",
         BrowserCommand::Call { .. } => "Chrome API",
     }
 }
 
 impl Workspace {
     pub(super) fn browser_catalog(&self, query: &str, cx: &mut Context<Self>) -> Option<Div> {
-        let mut search = "浏览器 Chrome 标签页 书签 窗口 browser tabs bookmarks api".to_lowercase();
+        let mut search =
+            String::from("浏览器 Chrome 标签页 书签 窗口 browser tabs bookmarks api URL");
         for command in commands() {
             search.push_str(command.label());
             search.push_str(command.description());
         }
-        if !search.contains(query) {
+        if !search.to_lowercase().contains(query) {
             return None;
         }
         Some(
@@ -152,7 +159,7 @@ impl Workspace {
                                 .child("浏览器操作"),
                         )
                         .child(caption(
-                            "管理标签页与窗口、恢复关闭的页面，或直接调用 Chrome API。",
+                            "管理标签页与窗口、复制网页链接，或直接调用 Chrome API。",
                         )),
                 )
                 .child(
@@ -232,6 +239,7 @@ impl Workspace {
         }
         let mut options = div().grid().grid_cols(3).gap(px(5.));
         for (index, command) in commands().into_iter().enumerate() {
+            let enabled = !self.recording && (!command.needs_target() || action.profile.is_none());
             let candidate = BrowserAction {
                 command,
                 profile: action.profile.clone(),
@@ -247,9 +255,12 @@ impl Workspace {
                     } else {
                         Tone::Secondary
                     },
-                    !self.recording,
+                    enabled,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if !enabled {
+                        return;
+                    }
                     let previous_label = if let ActionSpec::Browser(previous) = &this.draft_action {
                         Some(previous.label())
                     } else {
@@ -267,6 +278,11 @@ impl Workspace {
             );
         }
         body = body.child(options).child(caption(action.description()));
+        if action.command.needs_target() {
+            return body.child(caption(
+                "请只连接一个 Chrome 配置，并允许扩展读取标签页。无痕窗口不参与复制。",
+            ));
+        }
         if matches!(action.command, BrowserCommand::NewTab { .. }) {
             body = body.child(Self::input_field(
                 "打开网址",
@@ -341,19 +357,25 @@ impl Workspace {
                     })),
                 );
             }
-            body = body.child(choices).child(caption(
-                "自动模式仅在一个浏览器配置连接时执行；存在多个连接时请选择目标。",
-            ));
+            body = body
+                .child(choices)
+                .child(caption(if action.profile.is_some() {
+                    "复制网页链接前，请先切换到自动模式。"
+                } else {
+                    "自动模式仅在一个浏览器配置连接时执行；存在多个连接时请选择目标。"
+                }));
         }
         body
     }
 
-    pub(super) fn poll_browser_actions(&mut self) -> bool {
+    pub(super) fn poll_browser_actions(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         for _ in 0..16 {
             let Ok(event) = self.browser_executor.try_recv() else {
                 break;
             };
+            let from_search = !matches!(&event.outcome, BrowserOutcome::Started)
+                && self.search_invocations.remove(&event.id);
             let (message, failed) = match event.outcome {
                 BrowserOutcome::Started => ("正在执行浏览器动作".into(), false),
                 BrowserOutcome::Succeeded { output: _ } => ("浏览器动作已完成".into(), false),
@@ -374,6 +396,9 @@ impl Workspace {
                 ),
             };
             if failed {
+                if from_search {
+                    self.show_toast(Vec::new(), message.clone(), crate::HitSource::Search, cx);
+                }
                 self.action_error = Some((event.id, message.clone()));
             } else if self
                 .action_error

@@ -35,6 +35,9 @@ pub(super) fn validate(action: &ActionSpec) -> Result<(), String> {
                 | BrowserCommand::GoBack
                 | BrowserCommand::GoForward
                 | BrowserCommand::RestoreTab
+                | BrowserCommand::CopyUrl
+                | BrowserCommand::CopyMarkdown
+                | BrowserCommand::CopyTitleUrl
                 | BrowserCommand::NewWindow => Ok(()),
                 BrowserCommand::Call { .. } => Err("内置起草仅支持预设浏览器操作。".into()),
             }
@@ -132,6 +135,13 @@ mod tests {
         )
         .unwrap();
         check(json!({"kind":"browser","command":{"operation":"toggle_mute"}})).unwrap();
+        for op in ["copy_url", "copy_markdown", "copy_title_url"] {
+            check(json!({"kind":"browser","command":{"operation":op}})).unwrap();
+            assert!(
+                check(json!({"kind":"browser","profile":"other","command":{"operation":op}}))
+                    .is_err()
+            );
+        }
         for target in [
             r"C:\Tools\tool.exe",
             "file:///C:/Tools/tool.exe",

@@ -930,7 +930,7 @@ impl Workspace {
                 el.child(
                     button(
                         "wheel-dependencies",
-                        format!("外部动作 · {externals} 个格子"),
+                        format!("外部动作 · 全部共 {externals} 格"),
                         Tone::Secondary,
                         can_edit,
                     )
@@ -1149,6 +1149,35 @@ impl Workspace {
             )
     }
 
+    fn wheel_chrome_links(&self, can_edit: bool, cx: &mut Context<Self>) -> Div {
+        use crate::wheel_workspace::chrome_links::LINKS;
+        let mut buttons = div().flex().flex_wrap().gap(px(6.));
+        for (index, link) in LINKS.iter().enumerate() {
+            buttons = buttons.child(
+                small(button(
+                    ("wheel-chrome-link", index as u64),
+                    link.label,
+                    Tone::Secondary,
+                    can_edit,
+                ))
+                .when(can_edit, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| this.put_chrome_link(index, cx)))
+                }),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(label("Chrome · 复制当前网页"))
+            .child(buttons)
+            .child(caption(if self.browser_connector_ui.installed() {
+                "在普通网页中触发，复制结果会替换剪贴板。"
+            } else {
+                "可以先放入格子，使用前请在扩展页安装浏览器连接器。"
+            }))
+    }
+
     fn wheel_eaclip_choices(&self, can_edit: bool, cx: &mut Context<Self>) -> Div {
         let rows = div().flex().flex_col().gap(px(8.)).child(label("EaClip"));
         if self.test_data {
@@ -1321,6 +1350,10 @@ impl Workspace {
                     .gap(px(8.))
                     .child(label("常用，点一下就放好"))
                     .child(presets),
+            )
+            .when(
+                self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome),
+                |el| el.child(self.wheel_chrome_links(can_edit, cx)),
             )
             .child(self.wheel_eaclip_choices(can_edit, cx))
             .child(

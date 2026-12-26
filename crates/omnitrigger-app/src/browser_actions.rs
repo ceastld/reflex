@@ -1,4 +1,7 @@
 //! 浏览器动作的应用层模型与有界后台执行。原生客户端连接由后台线程持有。
+mod copy_page;
+
+use omnitrigger_windows::{ScriptTarget, ShortcutTarget};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -65,6 +68,9 @@ pub enum BrowserCommand {
     GoForward,
     RestoreTab,
     NewWindow,
+    CopyUrl,
+    CopyMarkdown,
+    CopyTitleUrl,
     Call {
         method: String,
         #[serde(default)]
@@ -73,6 +79,13 @@ pub enum BrowserCommand {
 }
 
 impl BrowserCommand {
+    pub(crate) fn needs_target(&self) -> bool {
+        matches!(
+            self,
+            Self::CopyUrl | Self::CopyMarkdown | Self::CopyTitleUrl
+        )
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::NewTab { .. } => "新建标签页",
@@ -87,6 +100,9 @@ impl BrowserCommand {
             Self::GoForward => "网页前进",
             Self::RestoreTab => "恢复最近关闭",
             Self::NewWindow => "新建浏览器窗口",
+            Self::CopyUrl => "复制当前网页网址",
+            Self::CopyMarkdown => "复制当前网页的 Markdown 链接",
+            Self::CopyTitleUrl => "复制当前网页标题和网址（两行）",
             Self::Call { .. } => "调用 Chrome API",
         }
     }
@@ -105,6 +121,9 @@ impl BrowserCommand {
             Self::GoForward => "在当前标签页的浏览历史中前进。",
             Self::RestoreTab => "恢复 Chrome 最近关闭的标签页或窗口，需要会话权限。",
             Self::NewWindow => "新建普通 Chrome 窗口。",
+            Self::CopyUrl => "把当前网页的完整网址复制到剪贴板，保留查询参数和页内锚点。",
+            Self::CopyMarkdown => "把网页标题和网址复制为 Markdown 链接，自动转义特殊字符。",
+            Self::CopyTitleUrl => "复制两行文字，第一行是网页标题，第二行是完整网址。",
             Self::Call { .. } => "按方法名与 JSON 参数直接调用扩展支持的 chrome.* API。",
         }
     }
@@ -120,6 +139,9 @@ impl BrowserAction {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if self.command.needs_target() && self.profile.is_some() {
+            return Err("复制网页信息只支持自动模式，请清除指定的浏览器配置。".into());
+        }
         if self.profile.as_ref().is_some_and(|profile| {
             profile.trim().is_empty()
                 || profile.len() > 128
@@ -207,6 +229,7 @@ impl Fault {
 struct Request {
     id: u64,
     action: BrowserAction,
+    target: Option<ScriptTarget>,
 }
 
 pub struct BrowserExecutor {
@@ -249,6 +272,15 @@ impl BrowserExecutor {
     }
 
     pub fn submit(&self, id: u64, action: BrowserAction) -> Result<(), String> {
+        self.submit_to(id, action, None)
+    }
+
+    pub(crate) fn submit_to(
+        &self,
+        id: u64,
+        action: BrowserAction,
+        target: Option<ShortcutTarget>,
+    ) -> Result<(), String> {
         action.validate()?;
         if let Some(error) = &self.startup_error {
             return Err(error.clone());
@@ -256,6 +288,13 @@ impl BrowserExecutor {
         if self.stopping.load(Ordering::Acquire) {
             return Err("浏览器动作服务已停止。".into());
         }
+        // 排队前固定原窗口身份，拒绝在工作线程中改抓当前前台。
+        let target = if action.command.needs_target() {
+            let target = target.ok_or(copy_page::TARGET_REQUIRED)?;
+            Some(ScriptTarget::capture(target).map_err(|_| copy_page::TARGET_REQUIRED)?)
+        } else {
+            None
+        };
         let mut reserved = self.reserved.lock().map_err(|_| "浏览器动作状态不可用。")?;
         if reserved.len() >= CAPACITY {
             return Err("浏览器动作队列已满，请稍后重试。".into());
@@ -267,7 +306,7 @@ impl BrowserExecutor {
             .requests
             .as_ref()
             .ok_or("浏览器动作服务已停止。")?
-            .try_send(Request { id, action })
+            .try_send(Request { id, action, target })
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => "浏览器动作队列已满，请稍后重试。".to_string(),
                 mpsc::TrySendError::Disconnected(_) => "浏览器动作服务已停止。".to_string(),
@@ -330,13 +369,15 @@ fn worker(
             break;
         }
         #[cfg(windows)]
-        let result = match &runtime {
-            Ok(runtime) => runtime.block_on(async {
+        let result = match (&request.target, &runtime) {
+            // 读取前台页复用带会话绑定的同步客户端，它自行驱动运行时。
+            (Some(target), _) => copy_page::execute(&request.action.command, target, stopping),
+            (None, Ok(runtime)) => runtime.block_on(async {
                 let endpoint = connector_endpoint(&config)?;
                 transport.set_endpoint(endpoint);
                 execute(&mut transport, &request.action).await
             }),
-            Err(error) => Err(Fault::before(
+            (None, Err(error)) => Err(Fault::before(
                 "runtime_unavailable",
                 format!("浏览器运行时启动失败：{error}"),
             )),
@@ -604,6 +645,9 @@ async fn execute(transport: &mut impl Transport, action: &BrowserAction) -> Resu
     action
         .validate()
         .map_err(|message| Fault::before("invalid_action", message))?;
+    if action.command.needs_target() {
+        return Err(Fault::before("target_required", copy_page::TARGET_REQUIRED));
+    }
     let profile = select_profile(transport.profiles().await?, action.profile.as_deref())?;
     match &action.command {
         BrowserCommand::NewTab { url } => {
@@ -778,6 +822,33 @@ mod tests {
     }
     fn tab() -> Value {
         json!({"id":7,"windowId":3,"index":2,"pinned":false,"mutedInfo":{"muted":true}})
+    }
+
+    #[test]
+    fn copying_needs_the_original_window_and_never_uses_the_last_focused_tab() {
+        let executor = BrowserExecutor::new(PathBuf::new());
+        for name in ["copy_url", "copy_markdown", "copy_title_url"] {
+            let mut raw = json!({"command":{"operation":name}});
+            let mut action: BrowserAction = serde_json::from_value(raw.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&action).unwrap(), raw);
+            assert!(action.command.needs_target());
+            action.validate().unwrap();
+            assert_eq!(
+                executor.submit(1, action.clone()).unwrap_err(),
+                copy_page::TARGET_REQUIRED
+            );
+            assert!(!executor.is_running(1));
+            let mut fake = Fake::new(vec![]);
+            assert_eq!(
+                run(&mut fake, action.command.clone()).unwrap_err().code,
+                "target_required"
+            );
+            assert!(fake.calls.is_empty());
+            action.profile = Some("work".into());
+            assert!(action.validate().is_err());
+            raw["command"]["url"] = json!("https://example.test/");
+            assert!(serde_json::from_value::<BrowserAction>(raw).is_err());
+        }
     }
 
     #[test]
