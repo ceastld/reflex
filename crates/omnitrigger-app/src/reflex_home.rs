@@ -3,6 +3,7 @@ use super::*;
 use serde_json::json;
 use settings::reflex::{self, Preview, Request};
 mod author;
+mod effects;
 #[cfg(test)]
 mod tests;
 
@@ -14,6 +15,7 @@ pub(super) struct Home {
     has_undo: bool,
     edit: Option<(Binding, String)>,
     job: Option<author::Job>,
+    include_packages: bool,
     pub trial: Option<Trial>,
     expanded: bool,
     limit: usize,
@@ -29,7 +31,7 @@ impl Home {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
         let input = cx.new(|cx| {
             let mut input = MessageInput::new(cx).with_character_limit(1000);
-            input.set_placeholder("例如，在浏览器按住侧键滚动，切换标签页");
+            input.set_placeholder("例如，按 CapsLock + J，复制选中文字并打开其中的网址");
             input
         });
         Self {
@@ -40,6 +42,7 @@ impl Home {
             has_undo: false,
             edit: None,
             job: None,
+            include_packages: true,
             trial: None,
             expanded: false,
             limit: 12,
@@ -53,6 +56,13 @@ const SAMPLES: [(&str, &str, Icon); 3] = [
     ("移动光标", "按住 CapsLock + I J K L", Icon::Keyboard),
     ("调节音量", "屏幕上边缘 · 滚轮", Icon::Speaker),
 ];
+
+const INCOGNITO_PACKAGE: &str = "examples.browser-incognito";
+fn is_incognito(call: &omnitrigger_actions::ActionCall) -> bool {
+    call.package_id == INCOGNITO_PACKAGE
+        && call.action_id == "open-current-tab"
+        && call.action_version == 1
+}
 
 fn sample(index: usize) -> Request {
     let changes = match index {
@@ -106,7 +116,9 @@ impl Workspace {
         if let Some((_, base)) = &self.home.edit {
             request.base = Some(base.clone());
         }
-        match reflex::stage(&settings::path(), request, true) {
+        match reflex::stage_checked(&settings::path(), request, true, |call| {
+            self.package_unavailable_reason(call)
+        }) {
             Ok(preview) => {
                 self.home.draft = Some(preview);
                 self.home.invalid = None;
@@ -173,7 +185,12 @@ impl Workspace {
             let target = edit
                 .map(|b| format!("请修改编号 #{}，先用 get 读取原文和 base。", b.spec.id))
                 .unwrap_or_default();
-            let msg=format!("请用 Reflex 为我定制 Windows 操作。{target}\n需求：{text}\n程序路径：{}\n配置路径：{}\n使用 PowerShell 在 --reflex 前传 --config 和上述配置路径。先用 --reflex guide 读取协议并用 list 查重。把 UTF-8 方案写入临时文件，先 check 文件，再 propose 文件，结果用管道读取。不要直接改配置或替我确认。",exe.display(),config.display());
+            let packages = if self.home.include_packages {
+                "需要已有动作时用同一配置运行 --list-package-actions，按返回的 call 用 --check-action 核对，不要编造参数。"
+            } else {
+                "不要查询动作库或新增动作包调用。"
+            };
+            let msg=format!("请用 Reflex 为我定制 Windows 操作。{target}\n需求：{text}\n程序路径：{}\n配置路径：{}\n使用 PowerShell 在 --reflex 前传 --config 和上述配置路径。先用 --reflex guide 读取协议并用 list 查重。{packages}一次触发的连续步骤用同一个 local。没有指定触发方式时先询问。把 UTF-8 方案写入临时文件，先 check 文件，再 propose 文件，结果用管道读取。不要直接改配置、执行动作或替我确认。",exe.display(),config.display());
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(msg));
             self.home.notice = Some(
                 "已复制需求、程序和配置路径。粘贴到能操作本机的 AI 助手，补充需求后发送。".into(),
@@ -181,7 +198,14 @@ impl Workspace {
         } else if text.is_empty() {
             self.home.notice = Some("先写下想做的事和触发方式。".into());
         } else {
-            match author::start(text, edit) {
+            let installed = if self.home.include_packages {
+                author::installed(text, &self.action_service.catalog().actions, |call| {
+                    self.package_unavailable_reason(call).is_none()
+                })
+            } else {
+                Vec::new()
+            };
+            match author::start(text, edit, installed) {
                 Ok(job) => {
                     self.home.job = Some(job);
                     self.home.notice = None;
@@ -364,17 +388,58 @@ impl Workspace {
                     theme::TEXT_MUTED,
                 ));
             }
-            if details
-                || matches!(
-                    item.action,
-                    ActionSpec::Command(_)
-                        | ActionSpec::External(_)
-                        | ActionSpec::Invoke(_)
-                        | ActionSpec::Plugin(_)
-                        | ActionSpec::Local(_)
-                        | ActionSpec::Browser(_)
-                )
+            let mut show_action = matches!(
+                item.action,
+                ActionSpec::Command(_) | ActionSpec::External(_) | ActionSpec::Plugin(_)
+            );
+            if new.is_none() || !item.enabled {
+                show_action = false;
+            } else if let ActionSpec::Invoke(call) = &item.action {
+                let entry = self.action_service.catalog().actions.iter().find(|entry| {
+                    entry.package_id == call.package_id
+                        && entry.definition.id == call.action_id
+                        && entry.definition.version == call.action_version
+                });
+                if let Some(entry) = entry {
+                    row = row.child(detail_line(
+                        format!(
+                            "运行「{} / {}」",
+                            entry.package_name, entry.definition.title
+                        ),
+                        theme::TEXT,
+                    ));
+                }
+                if is_incognito(call) {
+                    row = row.child(detail_line(
+                        "在无痕窗口重新打开当前网页，保留原标签页。需要连接 Chrome 扩展，复用已有窗口还需允许扩展在无痕模式下运行。",
+                        theme::TEXT_SOFT,
+                    ));
+                }
+                row = row.child(detail_line(
+                    "动作包会运行本机代码，请确认来源可信。",
+                    theme::RECORD,
+                ));
+                show_action =
+                    entry.is_none() || call.input.as_object().is_none_or(|input| !input.is_empty());
+            } else {
+                let steps = effects::steps(&item.action);
+                show_action |= steps.is_empty() && matches!(item.action, ActionSpec::Browser(_));
+                for (index, line) in steps.into_iter().enumerate() {
+                    let label = if matches!(item.action, ActionSpec::Local(_)) {
+                        format!("{}. {line}", index + 1)
+                    } else {
+                        line
+                    };
+                    row = row.child(detail_line(label, theme::TEXT));
+                }
+            }
+            if let Some(reason) = new
+                .filter(|binding| binding.enabled)
+                .and_then(|binding| self.action_unavailable_reason(&binding.action))
             {
+                row = row.child(detail_line(reason, theme::DANGER));
+            }
+            if details || show_action {
                 let data = if details {
                     reflex::binding_value(item)
                 } else {
@@ -557,13 +622,53 @@ impl Workspace {
                     ),
             );
         } else {
-            card = card.child(
+            let mut heading = div().flex().items_center().gap(px(8.)).child(
                 div()
+                    .flex_1()
                     .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("想让电脑怎么配合你？"),
+                    .child("描述触发方式和要做的事"),
             );
+            if !busy && self.home.input.read(cx).text_ref().is_empty() {
+                let incognito = self.home.include_packages
+                    && self
+                        .action_service
+                        .catalog()
+                        .actions
+                        .iter()
+                        .filter(|entry| entry.package_id == INCOGNITO_PACKAGE)
+                        .any(|entry| {
+                            let call = action_packages::default_call(entry);
+                            is_incognito(&call) && self.package_unavailable_reason(&call).is_none()
+                        });
+                let (name, example) = if incognito {
+                    (
+                        "示例 · 无痕打开当前页",
+                        "在 Chrome 按 CapsLock + I，在无痕窗口打开当前标签页，保留原标签页。",
+                    )
+                } else {
+                    (
+                        "示例 · 复制窗口标题",
+                        "按 CapsLock + J，读取当前窗口标题，去掉末尾的应用名，再写入剪贴板。",
+                    )
+                };
+                heading = heading.child(
+                    small(button("home-prompt-example", name, Tone::Ghost, true)).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            if this.home.input.read(cx).text_ref().is_empty() {
+                                this.home
+                                    .input
+                                    .update(cx, |input, cx| input.set_text(example, cx));
+                                window.focus(&this.home.input.focus_handle(cx));
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                );
+            }
+            card = card.child(heading);
         }
+        let has_packages = !self.action_service.catalog().actions.is_empty();
         let footer = div().flex().items_center().gap(px(8.)).child(
             div()
                 .flex_1()
@@ -573,7 +678,7 @@ impl Workspace {
                 .child(if busy {
                     "正在等待 Codex 返回方案…"
                 } else if self.home.edit.is_some() {
-                    "将需求和这条操作交给 Codex CLI，确认后才保存。"
+                    "Codex CLI 将收到需求和这条操作的完整定义，可能产生用量。"
                 } else {
                     "将需求交给本机 Codex CLI，可能产生用量。"
                 }),
@@ -593,23 +698,43 @@ impl Workspace {
                 )),
             ))
         } else {
-            card.child(self.home.input.clone()).child(
-                footer
-                    .child(
-                        button("home-copy", "复制给 AI", Tone::Secondary, true)
-                            .on_click(cx.listener(|this, _, _, cx| this.author_home(true, cx))),
+            card.child(self.home.input.clone())
+                .when(has_packages, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(9.))
+                            .child(
+                                theme::switch("home-include-packages", self.home.include_packages)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.home.include_packages = !this.home.include_packages;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(detail_line(
+                                "参考动作库 · 生成时提供可用动作的名称、标识和版本",
+                                theme::TEXT_SOFT,
+                            )),
                     )
-                    .child(
-                        icon_button(
-                            "home-author",
-                            Icon::Bolt,
-                            "用 Codex 生成",
-                            Tone::Primary,
-                            true,
+                })
+                .child(
+                    footer
+                        .child(
+                            button("home-copy", "复制给 AI", Tone::Secondary, true)
+                                .on_click(cx.listener(|this, _, _, cx| this.author_home(true, cx))),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.author_home(false, cx))),
-                    ),
-            )
+                        .child(
+                            icon_button(
+                                "home-author",
+                                Icon::Bolt,
+                                "用 Codex 生成",
+                                Tone::Primary,
+                                true,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.author_home(false, cx))),
+                        ),
+                )
         }
     }
 

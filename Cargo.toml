@@ -7,7 +7,7 @@ resolver = "2"
 image = { path = "patches/image" }
 
 [workspace.package]
-version = "0.4.5"
+version = "0.4.6"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT"

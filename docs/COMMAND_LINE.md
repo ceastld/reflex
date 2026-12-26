@@ -51,7 +51,7 @@ Set-Location "$env:LOCALAPPDATA\Programs\OmniTrigger"
 | `--reflex guide` | 取得当前版本的方案格式和示例。 |
 | `--reflex list` | 查看已有操作、编号、组合、作用范围、待确认方案标题和配置版本 base。 |
 | `--reflex get 6` | 取得一个操作的完整 binding 和 base。可能含程序参数或私人文本。 |
-| `--reflex check plan.json` | 检查配置格式、组合冲突和记录大小，不执行动作或创建方案。 |
+| `--reflex check plan.json` | 检查配置格式、组合冲突、记录大小以及启用项引用的动作包和运行环境，不执行动作或创建方案。 |
 | `--reflex propose plan.json` | 保存一份待确认方案，尝试唤回正在运行的主窗口。返回 pending 时仍需用户确认。 |
 
 ```powershell
@@ -61,6 +61,8 @@ $guide.guide
 ```
 
 方案使用 UTF-8，也可用 `-` 从标准输入读取。顶层字段为 title 和 changes。新增绑定省略 id，替换则保留完整绑定和原编号，在顶层带上原来的 base。程序拒绝过期的修改。每批 1 至 32 项。没有直接生效或删除命令。检查通过仍需确认本机依赖和实际行为。见[桌面确认与撤销](REFLEX.md)。
+
+复用动作库时，用同一配置运行 `--list-package-actions` 取得调用清单，选取 `reference_error` 为 `null` 的调用，将 `call` 单独写入文件并用 `--check-action <文件>` 核对。给该对象增加 `"kind":"invoke"` 即可作为绑定的 `action`。本次方案新增或修改的启用项引用了不可用的动作包时，`check` 和 `propose` 会返回 `action_unavailable`，不会写入待确认方案。检查不加载脚本正文，无法代替浏览器连接或目标应用测试。
 
 输入方案、补全配置版本后的待确认方案和用于撤销的原操作记录分别不得超过 512 KiB。`check` 和 `propose` 都会预先核对。即使新内容很短，替换多条包含长文本的操作也可能使撤销记录超限。可以减少单批修改的条数，逐批检查并确认。
 

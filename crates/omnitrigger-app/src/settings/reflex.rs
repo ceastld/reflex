@@ -286,7 +286,38 @@ fn prepare(config: &Path, mut record: Record, undo: bool) -> Result<Preview, Rej
     })
 }
 
+#[cfg(test)]
 pub(crate) fn stage(config: &Path, request: Request, save: bool) -> Result<Preview, Rejection> {
+    stage_cli(config, request, save, false)
+}
+
+fn stage_cli(
+    config: &Path,
+    request: Request,
+    save: bool,
+    test_data: bool,
+) -> Result<Preview, Rejection> {
+    use crate::action_packages::{self, ClipboardRoute};
+    // 与 --check-action 使用相同的调用检查，纯内置方案无需打开动作目录。
+    let mut service = None;
+    stage_checked(config, request, save, |call| {
+        let service = service.get_or_insert_with(|| action_packages::service(config));
+        action_packages::clipboard_route(test_data, call, service.catalog())
+            .and_then(|route| match route {
+                ClipboardRoute::WorkspaceHistory => Ok(()),
+                ClipboardRoute::Package => service.check_availability(call),
+            })
+            .err()
+            .map(|e| e.to_string())
+    })
+}
+
+pub(crate) fn stage_checked(
+    config: &Path,
+    request: Request,
+    save: bool,
+    mut unavailable: impl FnMut(&omnitrigger_actions::ActionCall) -> Option<String>,
+) -> Result<Preview, Rejection> {
     let preview = prepare(
         config,
         Record {
@@ -298,6 +329,23 @@ pub(crate) fn stage(config: &Path, request: Request, save: bool) -> Result<Previ
     // 补入 base 后的方案与原绑定生成的撤销记录各自受限，检查和提交共用预检。
     let data = encode(&preview.record, "待确认方案")?;
     encode(&preview.inverse(), "撤销记录")?;
+    for &id in &preview.ids {
+        if let Some(Binding {
+            action: ActionSpec::Invoke(call),
+            enabled: true,
+            ..
+        }) = preview.after(id)
+        {
+            if let Some(reason) = unavailable(call) {
+                return Err(Rejection {
+                    status: "rejected",
+                    code: "action_unavailable",
+                    reason: format!("操作 #{id} 的动作包不可用。{reason}"),
+                    conflict: None,
+                });
+            }
+        }
+    }
     if save {
         let path = path_for(config, false)?;
         let _lock = lock_config(&path, "定制方案")?;
@@ -454,7 +502,7 @@ pub(crate) fn cli(args: &[String], startup: &crate::profiles::Startup) -> Result
             let request =
                 crate::local_files::parse_config_json_bytes(&data).map_err(|e| e.to_string())?;
             let save = *verb == "propose";
-            let preview = stage(&config, request, save)?;
+            let preview = stage_cli(&config, request, save, startup.test_data)?;
             let mut notified = false;
             if save
                 && config
