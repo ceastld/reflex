@@ -67,7 +67,9 @@ git diff --check
 
 面向用户的功能和修复默认递增补丁版本号。一次推送包含 `Cargo.toml` 的工作区版本、根目录和 `tools/js-engine-probe` 的 `Cargo.lock` 本项目包版本，以及 `docs/releases/v<版本>.md`（标题含版本号并有正文）。推送到 `main` 即可。
 
-CI 比较整次推送前后的三段数字版本。仅版本递增时登记发布请求。PR 只校验，最后一条提交信息含 `[skip release]` 时暂缓。CI 全部通过且提交仍是 `main` 最新提交后，[Auto Release](../.github/workflows/auto-release.yml) 创建 `v<版本>` 并从该标签启动 Windows Release。无需手动推送标签。分别确认 CI、Auto Release 和 Windows Release 的结果。
+CI 比较整次推送前后的三段数字版本。版本递增时，CI 在登记发布请求前检查发布说明，并核对 `tools/js-engine-probe/Cargo.lock` 中的本地包 `omnitrigger-core` 和 `omnitrigger-windows` 是否都已更新到新版本。即使跳过脚本专项验收，也会执行这项检查。工具自身的 `omnitrigger-js-probe` 保留独立版本。
+
+PR 只校验，最后一条提交信息含 `[skip release]` 时暂缓。CI 全部通过且提交仍是 `main` 最新提交后，[Auto Release](../.github/workflows/auto-release.yml) 创建 `v<版本>` 并从该标签启动 Windows Release。无需手动推送标签。分别确认 CI、Auto Release 和 Windows Release 的结果。
 
 如果检查失败后另推了修复提交、主分支已前进或此前暂缓，先核对选定提交的 CI 和发行内容。标签尚不存在时，可为该提交手动推送匹配标签。若自动打标签成功但未启动构建，核对标签提交、无正在运行的发布及同名 Release 或草稿后，从该标签恢复。以下命令中的 `vX.Y.Z` 需替换成实际标签。
 

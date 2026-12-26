@@ -8,6 +8,7 @@ import tomllib
 
 
 MANIFEST = "Cargo.toml"
+PROBE_LOCK = "tools/js-engine-probe/Cargo.lock"
 
 
 def version(manifest):
@@ -17,7 +18,17 @@ def version(manifest):
     return tuple(map(int, value.split(".")))
 
 
-def release_request(previous, current, read_notes):
+def check_probe_lock(content, number):
+    # 仅升级版本时 CI 可能跳过脚本专项，根工作区的 --locked 不检查这个独立工具。
+    packages = tomllib.loads(content).get("package", [])
+    for name in ("omnitrigger-core", "omnitrigger-windows"):
+        versions = [p["version"] for p in packages if p["name"] == name and "source" not in p]
+        if versions != [number]:
+            actual = "、".join(versions) or "缺失"
+            raise ValueError(f"{PROBE_LOCK} 中的本地包 {name} 应为 {number}，实际为 {actual}")
+
+
+def release_request(previous, current, read_file):
     if previous == current:
         return None
     before, after = version(previous), version(current)
@@ -28,10 +39,11 @@ def release_request(previous, current, read_notes):
     number = ".".join(map(str, after))
     tag = f"v{number}"
     path = f"docs/releases/{tag}.md"
-    title, _, body = read_notes(path).strip().partition("\n")
+    title, _, body = read_file(path).strip().partition("\n")
     if (not title.startswith("#") or not body.strip()
             or not re.search(rf"(?<![0-9.]){re.escape(number)}(?![0-9.])", title)):
         raise ValueError(f"{path} 需要包含 {number} 的标题和非空正文")
+    check_probe_lock(read_file(PROBE_LOCK), number)
     return tag, path
 
 
