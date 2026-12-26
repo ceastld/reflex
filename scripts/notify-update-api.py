@@ -40,6 +40,10 @@ def main():
         raise ValueError("需要有效的 v<版本> 标签")
     headers = {"User-Agent": "OmniTrigger-Update-Notification", "Accept": "application/vnd.github+json"}
     request = Request(f"https://api.github.com/repos/{REPOSITORY}/releases/tags/{args.tag}", headers=headers)
+    # 工作流使用当前仓库的只读令牌，本地预演仍可匿名查询。
+    read_token = os.environ.get("RELEASE_READ_TOKEN")
+    if read_token:
+        request.add_unredirected_header("Authorization", "Bearer " + read_token)
     with urlopen(request, timeout=30) as response:
         raw = response.read(2 * 1024 * 1024 + 1)
         if len(raw) > 2 * 1024 * 1024:
@@ -51,8 +55,9 @@ def main():
     token = os.environ.get("APP_UPDATES_DISPATCH_TOKEN")
     if not token:
         raise ValueError("请配置 APP_UPDATES_DISPATCH_TOKEN，仅需对 ceastld/app-updates 具有 Contents: write 权限")
-    headers.update({"Authorization": "Bearer " + token, "Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28"})
+    headers.update({"Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28"})
     request = Request("https://api.github.com/repos/ceastld/app-updates/dispatches", data=json.dumps(payload).encode(), headers=headers, method="POST")
+    request.add_unredirected_header("Authorization", "Bearer " + token)
     with urlopen(request, timeout=30) as response:
         if response.status != 204:
             raise ValueError("更新服务未接受发布通知")

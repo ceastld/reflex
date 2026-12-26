@@ -34,5 +34,6 @@ jobs:
       - name: 校验公开发行并通知 app-updates
         env:
           RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+          RELEASE_READ_TOKEN: ${{ github.token }}
           APP_UPDATES_DISPATCH_TOKEN: ${{ secrets.APP_UPDATES_DISPATCH_TOKEN }}
         run: python3 scripts/notify-update-api.py

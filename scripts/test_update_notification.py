@@ -1,7 +1,11 @@
 import copy
 import importlib.util
+import io
+import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
 
 spec = importlib.util.spec_from_file_location("notification", Path(__file__).with_name("notify-update-api.py"))
 module = importlib.util.module_from_spec(spec)
@@ -18,6 +22,43 @@ def release():
 
 
 class NotificationTests(unittest.TestCase):
+    def run_cli(self, *args):
+        with patch.object(module.sys, "argv", ["notify-update-api.py", *args]), patch.object(module.sys, "stdout"):
+            module.main()
+
+    @patch.dict(module.os.environ, {"RELEASE_TAG": "v0.2.0", "RELEASE_READ_TOKEN": "read-only",
+                                    "APP_UPDATES_DISPATCH_TOKEN": "dispatch-only"}, clear=True)
+    def test_release_lookup_and_dispatch_use_separate_credentials(self):
+        accepted = io.BytesIO()
+        accepted.status = 204
+        with patch.object(module, "urlopen", side_effect=[io.BytesIO(json.dumps(release()).encode()), accepted]) as send:
+            self.run_cli()
+        lookup, dispatch = [call.args[0] for call in send.call_args_list]
+        self.assertEqual(lookup.get_method(), "GET")
+        self.assertEqual(lookup.full_url, "https://api.github.com/repos/ceastld/reflex/releases/tags/v0.2.0")
+        self.assertEqual(lookup.get_header("Authorization"), "Bearer read-only")
+        self.assertEqual(dispatch.get_method(), "POST")
+        self.assertEqual(dispatch.full_url, "https://api.github.com/repos/ceastld/app-updates/dispatches")
+        self.assertEqual(dispatch.get_header("Authorization"), "Bearer dispatch-only")
+        self.assertEqual(json.loads(dispatch.data), module.notification(release(), "v0.2.0"))
+        for request in (lookup, dispatch):
+            self.assertNotIn("Authorization", request.headers)  # 重定向时不转发令牌。
+
+    @patch.dict(module.os.environ, {"APP_UPDATES_DISPATCH_TOKEN": "dispatch-only"}, clear=True)
+    def test_local_dry_run_never_uses_dispatch_token(self):
+        with patch.object(module, "urlopen", return_value=io.BytesIO(json.dumps(release()).encode())) as send:
+            self.run_cli("--tag", "v0.2.0", "--dry-run")
+        send.assert_called_once()
+        self.assertIsNone(send.call_args.args[0].get_header("Authorization"))
+
+    @patch.dict(module.os.environ, {"RELEASE_READ_TOKEN": "read-only", "APP_UPDATES_DISPATCH_TOKEN": "dispatch-only"}, clear=True)
+    def test_failed_lookup_stops_before_dispatch(self):
+        failure = HTTPError("https://api.github.com", 403, "rate limit exceeded", {}, None)
+        with patch.object(module, "urlopen", side_effect=failure) as send, self.assertRaises(HTTPError):
+            self.run_cli("--tag", "v0.2.0")
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[0].get_header("Authorization"), "Bearer read-only")
+
     def test_existing_public_preview_can_notify_expected_repository(self):
         result = module.notification(release(), "v0.2.0")
         self.assertEqual(result["client_payload"], {"product": "omnitrigger", "repository": "ceastld/reflex", "tag": "v0.2.0"})
