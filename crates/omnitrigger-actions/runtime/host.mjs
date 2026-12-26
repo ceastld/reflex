@@ -57,12 +57,11 @@ function checkCancelled() {
 }
 
 // 每次调用独立的 Node 进程。普通 JS 不加载编译器，JSX 只使用作者包自己的依赖。
-function registerUiModules({package_root: root, entry_path: entry}) {
+function registerUiModules({package_root: root, entry_path: entry}, uiUrl) {
   if (typeof nodeModule.registerHooks !== 'function') {
     if (entry.endsWith('.jsx')) throw fault('jsx_unavailable', 'JSX 入口需要 Node.js 22.15 或更高版本。');
     return;
   }
-  const uiUrl = new URL('./ui.mjs', import.meta.url).href;
   let ts;
   nodeModule.registerHooks({
     resolve(specifier, context, next) {
@@ -521,7 +520,7 @@ try {
   timer = setTimeout(() => stop(fault('timeout', '动作超过运行时限；不会自动重试。')), request.timeout_ms);
   browserDeadline = Date.now() + request.timeout_ms;
   checkCancelled();
-  registerUiModules(request);
+  registerUiModules(request, new URL('./ui.mjs', import.meta.url).href);
   const module = await import(pathToFileURL(request.entry_path).href);
   if (typeof module.default !== 'function') throw fault('invalid_entry', '动作入口必须 default 导出一个函数。');
   const ctx = Object.freeze({
