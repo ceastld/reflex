@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "hostApiVersion": 1,
   "id": "eaclip",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "EaClip",
-  "description": "通过本机接口控制 EaClip 窗口",
+  "description": "通过本机接口使用 EaClip 历史、搜索、菜单和收藏草稿。",
   "settings": [],
   "actions": [
     {
@@ -34,6 +34,76 @@
       "runner": { "kind": "eaclip", "verb": "search-toggle" },
       "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
       "effects": ["search"]
+    },
+    {
+      "id": "file-menu",
+      "version": 1,
+      "title": "文件菜单",
+      "description": "打开 EaClip 文件菜单。在资源管理器窗口中，选中路径会作为本次菜单的临时条目传给 EaClip。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 69 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "file-menu" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["file_menu", "selection_read"]
+    },
+    {
+      "id": "bookmarks",
+      "version": 1,
+      "title": "书签菜单",
+      "description": "打开 EaClip 书签菜单，选择要访问的书签。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 66 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "bookmarks" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["bookmarks"]
+    },
+    {
+      "id": "reopen",
+      "version": 1,
+      "title": "重开",
+      "description": "按 EaClip 设置显示重开菜单或直接打开最近关闭的文件夹。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 82 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "reopen" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["reopen_folder"]
+    },
+    {
+      "id": "collect-selection",
+      "version": 1,
+      "title": "选中收藏",
+      "description": "读取触发时原窗口选中的纯文本，在 EaClip 打开文字收藏草稿，核对后保存。不改动剪贴板。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 83 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "collect-selection" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["selection_read", "favorite_draft"]
+    },
+    {
+      "id": "collect-page",
+      "version": 1,
+      "title": "网页收藏",
+      "description": "通过浏览器连接器只读获取 Chrome 前台普通网页的标题和网址，在 EaClip 打开文字收藏草稿，核对后保存。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 68 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "collect-page" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["browser_page_read", "favorite_draft"]
     }
   ]
 }

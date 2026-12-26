@@ -2,6 +2,7 @@
 /** @type {ScriptMain} */
 function main(ctx) {
     const source = ctx.input.source;
+    const pathPolicy = ctx.input.pathPolicy;
     const usesSelectionData = source === 'auto' || source === 'files';
     let selectionCopied = false;
     const template = ctx.input.urlTemplate === undefined ? 'https://www.google.com/search?q=%s' : ctx.input.urlTemplate;
@@ -27,6 +28,7 @@ function main(ctx) {
     }
     // 与 web-search 相同：先验证参数，只复制新选区，不读取旧剪贴板。
     if (source !== 'selection' && source !== 'text' && !usesSelectionData) invalid('source 需要 selection、text、files 或 auto。');
+    if (pathPolicy !== undefined && pathPolicy !== 'open-file-only') invalid('pathPolicy 仅支持 open-file-only。');
     if (typeof template !== 'string' || template.length > 2048 ||
         !/^https?:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?\/[^\s\\\x00-\x1f]*$/.test(template) ||
         template.split('%s').length !== 2 || template.indexOf('%s') < template.indexOf('/', template.indexOf('://') + 3)) {
@@ -80,6 +82,9 @@ function main(ctx) {
             if (units > 65536) selectionError('file_list_too_large', '文件列表超过 65,536 个 UTF-16 单元。');
         }
         fileCount = data.paths.length;
+        if (fileCount > 1 && pathPolicy === 'open-file-only') {
+            selectionError('multiple_files', '请只选择一个本地文件，未搜索文件列表。');
+        }
         if (fileCount > 1 && separator === undefined) {
             selectionError('file_list_separator_required', '多个文件需要显式提供 fileListSeparator。');
         }
@@ -105,6 +110,15 @@ function main(ctx) {
     // trim/去引号仅用于识别并拒绝模糊形式，绝不据此改写传给 stat/open 的原值。
     const candidate = text.trim().replace(/^["']|["']$/g, '');
     const absolute = /^[A-Za-z]:[\\/]/.test(text);
+    if (pathPolicy === 'open-file-only') {
+        // 先检查完整原文，再应用查询上限。普通网址中的 :// 不作为盘符或 UNC 前缀。
+        const rest = absolute ? text.slice(3) : text;
+        const drive = /[a-z]:[\\/](?!\/)|(?:^|[^\w])[a-z]:\S/i.test(rest);
+        const mixed = /(?:^|[^\w:])(?:\/\/[^\s/]+\/|\.{1,2}\/|~\/|file:|%[\w() -]+%\/|\$(?:env:|\{))/i.test(text);
+        if (drive || (absolute ? /[\r\n]/.test(text) : mixed)) {
+            invalid('文本中包含本地路径，请单独选择一个文件或只选择搜索词。');
+        }
+    }
     const pathLike = candidate.includes('\\') || /^[^\s/:\\]:|^[^\s/:\\]+:\/(?!\/)|^[\\/]|^\.{1,2}(?:[\\/]|$)|^~(?:[\\/]|$)|^file:|^%[^%]+%|^\$(?:env:|\{)/i.test(candidate);
     let pathKind;
     if (!multipleFiles && (fileCount !== undefined || absolute || pathLike)) {
@@ -120,6 +134,10 @@ function main(ctx) {
             // 保留盘符、分隔符、Unicode 和所有原始字符，不转成 URL、不读取内容。
             ctx.open(text);
             return {submitted: true, source, operation: 'open-file', ...(fileCount === undefined ? {} : {fileCount})};
+        }
+        if (pathPolicy === 'open-file-only') {
+            pathError('path_not_file', metadata.kind === 'directory'
+                ? '选中的是目录，请选择一个普通文件。' : '找不到选中的文件，未搜索本地路径。');
         }
         // 已核对的 File.Exists 分支：目录/缺失不是文件，继续原来的搜索。
         // 只有明确元数据结果走这里，任何 stat 异常都不会变成搜索。

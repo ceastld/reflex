@@ -1,9 +1,11 @@
 use super::{preset_action, WHEEL_PRESETS};
 use crate::{
     action_detail, button, caption, card,
+    eaclip::{Verb, WHEEL_VERBS},
     execution::CommandAction,
     external_action::ExternalAction,
     local_action::LocalStep,
+    plugins::PluginActionRef,
     rgb, section_title,
     settings::{ActionSpec, Binding},
     small, theme,
@@ -95,7 +97,7 @@ pub(crate) fn replace_external(
         return Err("请选择要替换的外部动作。".into());
     }
     if !can_copy(replacement) {
-        return Err("请选择可独立使用的本地动作或内置操作。".into());
+        return Err("请选择本地动作、内置操作或支持的 EaClip 动作。".into());
     }
     let mut next = wheel.clone();
     let mut count = 0;
@@ -117,6 +119,27 @@ pub(crate) fn replace_external(
     Ok(count)
 }
 
+/// 只复用内置清单中的轮盘动作。相同 ID 的旧版本或带自定义参数的引用不作为候选。
+fn eaclip_choice(action: &ActionSpec) -> Option<Verb> {
+    let ActionSpec::Plugin(reference) = action else {
+        return None;
+    };
+    Verb::from_wheel_action(reference).filter(|verb| *reference == PluginActionRef::eaclip(*verb))
+}
+
+fn eaclip_summary(verb: Verb) -> &'static str {
+    match verb {
+        Verb::FileMenu => "打开 EaClip 文件菜单，在资源管理器中会附带选中路径",
+        Verb::Bookmarks => "打开 EaClip 书签菜单",
+        Verb::Reopen => "按 EaClip 偏好设置中的默认方式重开",
+        Verb::CollectSelection => "将选中文本交给 EaClip，核对后保存",
+        Verb::CollectPage => {
+            "通过浏览器连接器将 Chrome 普通网页的标题和网址交给 EaClip，核对文字草稿后保存"
+        }
+        _ => verb.wheel_label(),
+    }
+}
+
 fn can_copy(action: &ActionSpec) -> bool {
     matches!(
         action,
@@ -125,7 +148,7 @@ fn can_copy(action: &ActionSpec) -> bool {
             | ActionSpec::Window(_)
             | ActionSpec::AdjustSystem(_)
             | ActionSpec::ShowSearch
-    )
+    ) || eaclip_choice(action).is_some()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +202,16 @@ fn candidates(wheels: &Wheels, bindings: &[Binding], group: &ExternalGroup) -> V
             add(label, &preset_action(preset), "内置预设".into());
         }
     }
+    for verb in WHEEL_VERBS {
+        let label = verb.wheel_label();
+        if group.labels.contains(label) {
+            add(
+                label,
+                &ActionSpec::Plugin(PluginActionRef::eaclip(verb)),
+                "EaClip 插件".into(),
+            );
+        }
+    }
     choices
 }
 
@@ -222,12 +255,16 @@ impl Review {
         wheels: &mut Wheels,
         index: usize,
         bindings: &[Binding],
+        unavailable: impl FnOnce(&ActionSpec) -> Option<String>,
     ) -> Result<usize, String> {
         let choice = self.choice.as_ref().ok_or("请先选择替换动作。")?;
         if wheels.wheels.get(index) != Some(&self.wheel)
             || !candidates(wheels, bindings, &self.group).contains(choice)
         {
             return Err("轮盘或候选动作已更改，请返回重新选择。".into());
+        }
+        if let Some(reason) = unavailable(&choice.action) {
+            return Err(reason);
         }
         replace_external(
             &mut wheels.wheels[index],
@@ -261,11 +298,21 @@ fn lines(title: String, detail: String) -> Div {
         .child(caption(detail).w_full().overflow_hidden())
 }
 
-fn candidate_summary(choice: &Candidate) -> Div {
-    let mut item = stack().gap(px(4.)).child(lines(
-        format!("{} · {}", choice.title, action_detail(&choice.action)),
-        choice.origin.clone(),
-    ));
+fn candidate_summary(choice: &Candidate, unavailable: Option<&str>) -> Div {
+    let plugin = eaclip_choice(&choice.action);
+    let title = match plugin {
+        Some(verb) if choice.title.trim() == verb.wheel_label() => {
+            format!("EaClip · {}", verb.wheel_label())
+        }
+        Some(verb) => format!("{} · EaClip · {}", choice.title, verb.wheel_label()),
+        None => format!("{} · {}", choice.title, action_detail(&choice.action)),
+    };
+    let mut item = stack()
+        .gap(px(4.))
+        .child(lines(title, choice.origin.clone()));
+    if let Some(verb) = plugin {
+        item = item.child(caption(eaclip_summary(verb)).w_full());
+    }
     if let ActionSpec::Local(local) = &choice.action {
         for (i, step) in local.steps.iter().enumerate() {
             item = item.child(
@@ -275,10 +322,24 @@ fn candidate_summary(choice: &Candidate) -> Div {
             );
         }
     }
+    if let Some(reason) = unavailable {
+        item = item.child(
+            caption(reason.to_owned())
+                .w_full()
+                .text_color(rgb(theme::DANGER_TEXT)),
+        );
+    }
     item
 }
 
 impl Workspace {
+    fn replacement_unavailable(&self, action: &ActionSpec) -> Option<String> {
+        if self.test_data && eaclip_choice(action).is_some() {
+            return Some("测试档不能使用此 EaClip 动作，请在日常配置中操作。".into());
+        }
+        self.action_unavailable_reason(action)
+    }
+
     fn confirm_external_replacement(&mut self, cx: &mut Context<Self>) {
         if self.recording || self.wheels_error.is_some() {
             return;
@@ -294,7 +355,9 @@ impl Workspace {
             return;
         };
         let mut proposed = self.wheels.clone();
-        match review.apply(&mut proposed, index, self.triggers.bindings()) {
+        match review.apply(&mut proposed, index, self.triggers.bindings(), |action| {
+            self.replacement_unavailable(action)
+        }) {
             Ok(count) => {
                 if self.commit_wheels(proposed, cx) {
                     self.wheel_replacements = Some(ReplacementPanel::default());
@@ -376,7 +439,7 @@ impl Workspace {
         if groups.is_empty() {
             return caption("这个轮盘已没有外部动作。");
         }
-        let names: HashSet<_> = self
+        let mut names: HashSet<_> = self
             .wheels
             .wheels
             .iter()
@@ -393,6 +456,9 @@ impl Workspace {
             )
             .chain(WHEEL_PRESETS.iter().map(|(name, _)| *name))
             .collect();
+        for verb in WHEEL_VERBS {
+            names.insert(verb.wheel_label());
+        }
         let matches = |group: &ExternalGroup| {
             group
                 .labels
@@ -475,12 +541,23 @@ impl Workspace {
             group.provider(),
         ));
         if let Some(choice) = &review.choice {
-            let can_edit = self.wheels_error.is_none() && !self.recording;
+            let unavailable = self.replacement_unavailable(&choice.action);
+            let can_edit = self.wheels_error.is_none() && !self.recording && unavailable.is_none();
             panel = panel
                 .child(section_title("将统一改为"))
-                .child(card().p(px(10.)).child(candidate_summary(choice)))
+                .child(
+                    card()
+                        .p(px(10.))
+                        .child(candidate_summary(choice, unavailable.as_deref())),
+                )
                 .child(caption("仅修改这个轮盘，保留格子名称、位置和场景。"))
-                .child(caption("复制的动作独立保存，确认后不会执行。"))
+                .child(caption(
+                    if matches!(&choice.action, ActionSpec::Plugin(_)) {
+                        "保存插件引用，运行时需要 EaClip。确认后不会执行。"
+                    } else {
+                        "复制的动作独立保存，确认后不会执行。"
+                    },
+                ))
                 .child(
                     small(button(
                         "external-apply",
@@ -504,6 +581,7 @@ impl Workspace {
                     .child(caption("名称相同也可能效果不同，请核对步骤。"));
             }
             for (i, choice) in choices.into_iter().enumerate() {
+                let unavailable = self.replacement_unavailable(&choice.action);
                 panel = panel.child(
                     card()
                         .id(("external-choice", i as u64))
@@ -512,7 +590,7 @@ impl Workspace {
                         .cursor_pointer()
                         .hover(|s| s.border_color(rgb(theme::ACCENT)))
                         .tooltip(theme::text_tooltip(choice.origin.clone().into()))
-                        .child(candidate_summary(&choice))
+                        .child(candidate_summary(&choice, unavailable.as_deref()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(review) = this
                                 .wheel_replacements
@@ -615,6 +693,86 @@ mod tests {
         assert_eq!(groups[2].count, 2);
     }
 
+    fn plugin_wheel(label: &str) -> Wheels {
+        let mut wheels = Wheels::default();
+        let slot = &mut wheels.wheels[0].slots[0];
+        slot.label = label.into();
+        slot.action = external("old", None);
+        wheels
+    }
+
+    #[test]
+    fn eaclip_candidates_require_exact_labels_and_an_available_plugin_at_confirmation() {
+        for (name, verb) in [
+            ("文件菜单", Verb::FileMenu),
+            ("书签菜单", Verb::Bookmarks),
+            ("重开", Verb::Reopen),
+            ("选中收藏", Verb::CollectSelection),
+            ("网页收藏", Verb::CollectPage),
+        ] {
+            let mut wheels = plugin_wheel(name);
+            let original = wheels.clone();
+            let group = external_groups(&wheels.wheels[0]).remove(0);
+            let mut choices = candidates(&wheels, &[], &group);
+            assert_eq!(choices.len(), 1, "{name}");
+            let expected = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+            assert_eq!(choices[0].action, expected);
+            let review = Review {
+                wheel: wheels.wheels[0].clone(),
+                group,
+                choice: choices.pop(),
+            };
+            let blocked = review.apply(&mut wheels, 0, &[], |action| {
+                assert_eq!(action, &expected);
+                Some("EaClip 已停用".into())
+            });
+            assert_eq!(blocked, Err("EaClip 已停用".into()));
+            assert_eq!(wheels, original);
+            assert_eq!(review.apply(&mut wheels, 0, &[], |_| None).unwrap(), 1);
+            assert_eq!(wheels.wheels[0].slots[0].action, expected);
+        }
+        let wheels = plugin_wheel("重开其他窗口");
+        let group = external_groups(&wheels.wheels[0]).remove(0);
+        assert!(candidates(&wheels, &[], &group).is_empty());
+    }
+
+    #[test]
+    fn saved_eaclip_entries_are_deduplicated_and_other_plugin_calls_are_excluded() {
+        let mut wheels = plugin_wheel("文件菜单");
+        let group = external_groups(&wheels.wheels[0]).remove(0);
+        let reference = PluginActionRef::eaclip(Verb::FileMenu);
+        let mut binding = crate::settings::defaults().remove(0);
+        binding.message = "文件菜单".into();
+        binding.action = ActionSpec::Plugin(reference.clone());
+        let bindings = [binding];
+        let choices = candidates(&wheels, &bindings, &group);
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].origin.starts_with("触发器"));
+        wheels.wheels[0].slots[1].label = "文件菜单".into();
+        wheels.wheels[0].slots[1].action = bindings[0].action.clone();
+        let choices = candidates(&wheels, &bindings, &group);
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].origin.starts_with("轮盘"));
+
+        let mut altered = reference.clone();
+        altered.parameters.insert("line".into(), "other".into());
+        let mut outdated = reference;
+        outdated.action_version += 1;
+        for other in [
+            altered,
+            outdated,
+            PluginActionRef::eaclip(Verb::ClipToggle),
+            PluginActionRef::eaclip(Verb::SearchToggle),
+            PluginActionRef::inspector(),
+        ] {
+            wheels.wheels[0].slots[1].action = ActionSpec::Plugin(other);
+            let choices = candidates(&wheels, &[], &group);
+            assert_eq!(choices.len(), 1);
+            assert_eq!(choices[0].action, bindings[0].action);
+            assert_eq!(choices[0].origin, "EaClip 插件");
+        }
+    }
+
     fn search(host: &str) -> ActionSpec {
         ActionSpec::Local(crate::local_action::LocalAction {
             version: 1,
@@ -664,9 +822,9 @@ mod tests {
         };
         let mut proposed = wheels.clone();
         proposed.wheels[2].slots[0].action = search("edited.example");
-        assert!(review.apply(&mut proposed, 0, &[]).is_err());
+        assert!(review.apply(&mut proposed, 0, &[], |_| None).is_err());
         proposed.wheels[2] = wheels.wheels[2].clone();
-        assert_eq!(review.apply(&mut proposed, 0, &[]).unwrap(), 4);
+        assert_eq!(review.apply(&mut proposed, 0, &[], |_| None).unwrap(), 4);
         assert_eq!(proposed.wheels[0].slots[0].action, search("two.example"));
         assert_eq!(proposed.wheels[1..], wheels.wheels[1..]);
     }
@@ -688,13 +846,16 @@ mod tests {
             group,
             choice: Some(choice),
         };
-        assert!(review.apply(&mut wheels, 0, &bindings).is_err());
-        assert!(review.apply(&mut wheels, 1, &[]).is_err());
+        assert!(review.apply(&mut wheels, 0, &bindings, |_| None).is_err());
+        assert!(review.apply(&mut wheels, 1, &[], |_| None).is_err());
         assert_eq!(wheels, original);
         let mut changed = original.clone();
         changed.wheels[1].app_overrides[0].slots[0].label = "新名称".into();
-        assert!(review.apply(&mut changed, 1, &bindings).is_err());
-        assert_eq!(review.apply(&mut wheels, 1, &bindings).unwrap(), 4);
+        assert!(review.apply(&mut changed, 1, &bindings, |_| None).is_err());
+        assert_eq!(
+            review.apply(&mut wheels, 1, &bindings, |_| None).unwrap(),
+            4
+        );
         assert_eq!(wheels.wheels[0], original.wheels[0]);
         assert_eq!(wheels.wheels[1].slots[0].action, search("saved.example"));
     }

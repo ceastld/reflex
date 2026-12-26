@@ -13,9 +13,14 @@ impl Workspace {
         if self.eaclip_changing {
             return Err("正在准备 EaClip，请稍候。".into());
         }
-        self.plugins
+        let verb = self
+            .plugins
             .eaclip_verb(reference, self.test_data)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if verb == Verb::CollectPage && !self.browser_connector_ui.installed() {
+            return Err("网页收藏需要浏览器连接器，请先在扩展页安装。".into());
+        }
+        Ok(verb)
     }
 
     pub(crate) fn dispatch_eaclip(
@@ -35,11 +40,12 @@ impl Workspace {
                         script_ui::toggle_workspace_history(id, snapshot, cx);
                     }
                     Verb::SearchToggle => self.open_test_history_search(id, cx),
+                    _ => return Err("测试档不连接日常 EaClip。".into()),
                 }
                 return Ok(());
             }
             self.executor.submit_eaclip(id, verb, target)?;
-            self.record_action_status(id, "正在请求 EaClip 切换窗口…".into());
+            self.record_action_status(id, format!("正在请求 EaClip · {}…", verb.wheel_label()));
             Ok(())
         });
         if let Err(error) = result {
@@ -148,7 +154,7 @@ impl Workspace {
         let description = if self.test_data {
             "测试档只使用本档文本历史与筛选功能，不安装或连接日常 EaClip。".into()
         } else if let Some(version) = self.plugins.eaclip_version() {
-            format!("已启用 {version} · 在动作库设置剪贴板历史和聚合搜索的触发方式。")
+            format!("已启用 {version} · 可在动作库或轮盘使用剪贴板、搜索、菜单和收藏。")
         } else if enabled {
             "运行文件缺失或不完整。修复将保留绑定，必要时重启 EaClip。".into()
         } else {
@@ -169,7 +175,7 @@ impl Workspace {
         extension_card(
             Icon::Clipboard,
             theme::ACCENT,
-            "EaClip 剪贴板与聚合搜索",
+            "EaClip 剪贴板与收藏",
             description,
             button(
                 "eaclip-main",
@@ -312,6 +318,12 @@ fn isolated_extension_ui() {
                     assert!(v.install_events.is_none());
                     drop(v.render_extensions(cx));
                     drop(v.render_actions(w, cx));
+                    for verb in super::WHEEL_VERBS {
+                        let reference = PluginActionRef::eaclip(verb);
+                        assert!(v.eaclip_verb(&reference).is_err());
+                        v.dispatch_eaclip(700, &reference, None, cx);
+                        assert!(!v.executor.is_plugin_running(ID));
+                    }
                     v.run_eaclip(action.clone(), cx);
                     assert!(v.page == crate::Page::TextHistory);
                     assert!(!v.executor.is_plugin_running(ID));

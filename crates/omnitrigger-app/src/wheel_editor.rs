@@ -44,6 +44,9 @@ fn action_text(action: &ActionSpec) -> String {
         ActionSpec::Browser(action) => format!("浏览器 · {}", action.label()),
         ActionSpec::External(action) => format!("外部动作 · 依赖 {}", action.provider),
         ActionSpec::Command(_) => "运行程序 / 脚本".into(),
+        ActionSpec::Plugin(reference) if reference.plugin_id == crate::eaclip::ID => {
+            crate::action_detail(action)
+        }
         ActionSpec::Plugin(_) => "插件动作".into(),
         ActionSpec::ShowPanel => "打开触发面板".into(),
         ActionSpec::ShowSearch => "打开 / 收起快速搜索".into(),
@@ -1146,6 +1149,39 @@ impl Workspace {
             )
     }
 
+    fn wheel_eaclip_choices(&self, can_edit: bool, cx: &mut Context<Self>) -> Div {
+        let rows = div().flex().flex_col().gap(px(8.)).child(label("EaClip"));
+        if self.test_data {
+            return rows.child(caption("请在日常档配置 EaClip 的菜单和收藏。"));
+        }
+        if !self.plugins.eaclip_enabled() {
+            return rows.child(caption(
+                "在扩展页启用 EaClip 后，可放入文件菜单、书签菜单和收藏。",
+            ));
+        }
+        let mut buttons = div().flex().flex_wrap().gap(px(6.));
+        for (index, verb) in crate::eaclip::WHEEL_VERBS.into_iter().enumerate() {
+            let reference = crate::plugins::PluginActionRef::eaclip(verb);
+            let reason = self.eaclip_verb(&reference).err();
+            let enabled = can_edit && reason.is_none();
+            let button = small(button(
+                ("wheel-eaclip", index as u64),
+                verb.wheel_label(),
+                Tone::Secondary,
+                enabled,
+            ))
+            .when_some(reason, |el, why| {
+                el.tooltip(theme::text_tooltip(why.into()))
+            })
+            .when(enabled, |el| {
+                el.on_click(cx.listener(move |this, _, _, cx| this.put_wheel_eaclip(verb, cx)))
+            });
+            buttons = buttons.child(button);
+        }
+        rows.child(buttons)
+            .child(caption("收藏会打开文字草稿，请在目标应用中触发。"))
+    }
+
     /// 空格子或更换动作：常用动作一键放入，也可填写快捷键、本地动作或复制已有触发器。
     fn wheel_add_panel(
         &self,
@@ -1286,6 +1322,7 @@ impl Workspace {
                     .child(label("常用，点一下就放好"))
                     .child(presets),
             )
+            .child(self.wheel_eaclip_choices(can_edit, cx))
             .child(
                 div()
                     .flex()

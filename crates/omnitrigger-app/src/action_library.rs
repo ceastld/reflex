@@ -156,6 +156,8 @@ impl Workspace {
         let (glyph, tint) = crate::action_look(&ActionSpec::Plugin(reference.clone()));
         let reason = self.action_unavailable_reason(&ActionSpec::Plugin(reference.clone()));
         let eaclip = reference.plugin_id == crate::eaclip::ID;
+        let needs_target = crate::eaclip::Verb::from_wheel_action(&reference)
+            .is_some_and(crate::eaclip::Verb::needs_target);
         let ready = reason.is_none();
         let count = self.triggers.bindings().iter().filter(|binding| matches!(&binding.action,
             ActionSpec::Plugin(existing) if existing.plugin_id == reference.plugin_id && existing.action_id == reference.action_id)).count();
@@ -196,7 +198,7 @@ impl Workspace {
                 div()
                     .text_size(px(13.))
                     .text_color(rgb(theme::TEXT_MUTED))
-                    .child(if eaclip && self.test_data {
+                    .child(if eaclip && self.test_data && ready {
                         "测试档只操作本档文本历史，不连接日常 EaClip。".to_string()
                     } else {
                         action.description
@@ -234,7 +236,7 @@ impl Workspace {
                         el.child(self.inspector_button(ready, cx))
                     })
                     .when(skydive, |el| el.child(self.skydive_button(ready, cx)))
-                    .when(eaclip && ready, |el| {
+                    .when(eaclip && ready && !needs_target, |el| {
                         let run = reference.clone();
                         el.child(small(button(
                             ("run-eaclip", index),
@@ -666,6 +668,9 @@ impl Workspace {
 
     pub(super) fn plugin_action_fields(&self, cx: &mut Context<Self>) -> Div {
         let action = self.draft_action.clone();
+        let needs_target = matches!(&action, ActionSpec::Plugin(reference)
+            if crate::eaclip::Verb::from_wheel_action(reference)
+                .is_some_and(crate::eaclip::Verb::needs_target));
         let reason = self.action_unavailable_reason(&action);
         let alternatives = self.plugins.catalogue();
         let (glyph, tint) = crate::action_look(&action);
@@ -796,12 +801,21 @@ impl Workspace {
                             Icon::Play,
                             "测试动作",
                             Tone::Secondary,
-                            reason.is_none() && !self.recording && !self.action_busy(id, &action),
+                            !needs_target
+                                && reason.is_none()
+                                && !self.recording
+                                && !self.action_busy(id, &action),
                         ))
                         .flex_1()
-                        .on_click(cx.listener(|this, _, _, cx| this.test_action(cx))),
+                        .when(!needs_target, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| this.test_action(cx)))
+                        }),
                     ),
             )
-            .child(caption("测试会执行当前动作，不保存草稿，不计组合命中。"))
+            .child(caption(if needs_target {
+                "请保存组合后，在目标应用中触发。"
+            } else {
+                "测试会执行当前动作，不保存草稿，不计组合命中。"
+            }))
     }
 }

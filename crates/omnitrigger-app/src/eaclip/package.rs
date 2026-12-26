@@ -59,6 +59,15 @@ fn allowed(name: &str) -> bool {
         EXE | "eaclip-cli.exe"
             | "Start-ClipHostDiagnostics.cmd"
             | "Start-ClipHostDiagnostics.ps1"
+            | "onnxruntime.dll"
+            | "onnxruntime_providers_shared.dll"
+            | "LICENSE-GPUI-APACHE.txt"
+            | "LICENSE-OmniTrigger.txt"
+            | "LICENSE-ONNXRuntime.txt"
+            | "LICENSE-RaiShot.txt"
+            | "THIRD_PARTY_NOTICES-RaiShot.md"
+            | "THIRD_PARTY_NOTICES.md"
+            | "THIRD-PARTY-ONNXRuntime.txt"
             | "msvcp140.dll"
             | "msvcp140_1.dll"
             | "msvcp140_2.dll"
@@ -430,10 +439,15 @@ mod tests {
     use zip::{write::SimpleFileOptions, ZipWriter};
 
     fn fixture(extra: Option<&str>, tamper: bool) -> File {
+        fixture_with_files(extra, tamper, &[])
+    }
+
+    fn fixture_with_files(extra: Option<&str>, tamper: bool, additional: &[&str]) -> File {
         let mut zip = ZipWriter::new(tempfile::tempfile().unwrap());
         let content = b"fixture";
         let digest = format!("{:x}", Sha256::digest(content));
-        let names = [EXE, "vcruntime140.dll", "msvcp140.dll"];
+        let mut names = vec![EXE, "vcruntime140.dll", "msvcp140.dll"];
+        names.extend_from_slice(additional);
         let files: Vec<_> = names
             .iter()
             .map(|name| json!({"name":name,"sizeBytes":content.len(),"sha256":digest}))
@@ -455,6 +469,38 @@ mod tests {
             }
         }
         zip.finish().unwrap()
+    }
+
+    #[test]
+    fn runtime_and_license_files_require_manifest_entries_and_matching_hashes() {
+        let names = [
+            "onnxruntime.dll",
+            "onnxruntime_providers_shared.dll",
+            "LICENSE-GPUI-APACHE.txt",
+            "LICENSE-OmniTrigger.txt",
+            "LICENSE-ONNXRuntime.txt",
+            "LICENSE-RaiShot.txt",
+            "THIRD_PARTY_NOTICES-RaiShot.md",
+            "THIRD_PARTY_NOTICES.md",
+            "THIRD-PARTY-ONNXRuntime.txt",
+        ];
+        let version = Version::new(0, 32, 11);
+        let tmp = tempfile::tempdir().unwrap();
+        let package = fixture_with_files(None, false, &names);
+        unpack(package, tmp.path(), &version).unwrap();
+        assert_eq!(verify_installed(tmp.path()).unwrap(), version);
+        std::fs::write(tmp.path().join("onnxruntime.dll"), b"changed").unwrap();
+        assert!(verify_installed(tmp.path())
+            .unwrap_err()
+            .contains("onnxruntime.dll"));
+        for bad in [
+            fixture(Some("onnxruntime.dll"), false),
+            fixture_with_files(None, false, &["onnxruntime_other.dll"]),
+            fixture_with_files(None, false, &["LICENSE-unlisted.txt"]),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            assert!(unpack(bad, tmp.path(), &version).is_err());
+        }
     }
 
     #[test]

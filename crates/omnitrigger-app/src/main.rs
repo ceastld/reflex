@@ -509,7 +509,10 @@ fn action_detail(action: &ActionSpec) -> String {
             format!("运行程序 · {program}")
         }
         ActionSpec::Plugin(reference) if reference.plugin_id == eaclip::ID => {
-            "EaClip · 插件动作".into()
+            eaclip::Verb::from_wheel_action(reference).map_or_else(
+                || "EaClip · 插件动作".into(),
+                |verb| format!("EaClip · {}", verb.wheel_label()),
+            )
         }
         ActionSpec::Plugin(reference) if reference.plugin_id == "raishot" => {
             "RaiShot · 插件动作".into()
@@ -903,7 +906,7 @@ struct Workspace {
     toast_time: Option<Instant>,
     panel: Option<WindowHandle<TriggerPanel>>,
     quick_search: Option<WindowHandle<quick_search::QuickSearch>>,
-    search_packages: std::collections::HashSet<u64>,
+    search_invocations: std::collections::HashSet<u64>,
     quick_search_recent: quick_search::RecentSearch,
     panel_prepared: bool,
     /// 已向输入采集登记的面板窗口；面板收起后撤销。
@@ -1456,7 +1459,7 @@ impl Workspace {
             toast_time: None,
             panel: None,
             quick_search: None,
-            search_packages: Default::default(),
+            search_invocations: Default::default(),
             quick_search_recent: if mode.owns_input_engine() {
                 quick_search::RecentSearch::from_bindings_path(&settings::path())
             } else {
@@ -2073,6 +2076,12 @@ impl Workspace {
                 from_shortcut_executor,
                 &event,
             );
+            let from_search = !from_shortcut_executor
+                && matches!(
+                    &event.outcome,
+                    ExecutionOutcome::HostReply(_) | ExecutionOutcome::Failed { .. }
+                )
+                && self.search_invocations.remove(&event.id);
             let (text, failed) = match event.outcome {
                 ExecutionOutcome::HostReply(Ok(message)) => (message.into(), false),
                 ExecutionOutcome::HostReply(Err(message)) => {
@@ -2098,6 +2107,9 @@ impl Workspace {
                 ExecutionOutcome::Unknown { message } => (format!("进程状态未知：{message}"), true),
             };
             if failed {
+                if from_search {
+                    self.show_toast(Vec::new(), text.clone(), HitSource::Search, cx);
+                }
                 self.action_error = Some((event.id, format!("动作 #{}：{text}", event.id)));
             } else if self
                 .action_error
@@ -2918,6 +2930,8 @@ impl Workspace {
         if self.action_busy(id, &action) {
             return Err("此动作仍在运行，请稍后重试。".to_owned());
         }
+        let eaclip_host =
+            matches!(&action, ActionSpec::Plugin(reference) if reference.plugin_id == eaclip::ID);
         self.dispatch_action_to(id, action, Some(target), cx);
         if let Some((_, message)) = self
             .action_error
@@ -2926,8 +2940,8 @@ impl Workspace {
         {
             return Err(message.clone());
         }
-        if self.action_service.is_running(id) {
-            self.search_packages.insert(id);
+        if self.action_service.is_running(id) || (eaclip_host && self.executor.is_running(id)) {
+            self.search_invocations.insert(id);
         }
         Ok(())
     }

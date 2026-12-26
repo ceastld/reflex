@@ -813,7 +813,8 @@ impl Workspace {
             };
             changed = true;
             self.package_feedback.apply(&event);
-            let from_search = event.outcome.is_terminal() && self.search_packages.remove(&event.id);
+            let from_search =
+                event.outcome.is_terminal() && self.search_invocations.remove(&event.id);
             let (message, failed) = match event.outcome {
                 ActionOutcome::Started => ("已开始".to_string(), false),
                 ActionOutcome::Succeeded { output: _ } => ("已完成，动作已返回结果".into(), false),

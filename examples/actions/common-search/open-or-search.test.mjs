@@ -292,6 +292,75 @@ test('非文本文件列表与数据对象不隐式转换为路径或查询',()=
 
 const fileInput = extra => ({source: 'files', urlTemplate: 'https://example.invalid/search?q=%s', ...extra});
 const fileData = paths => ({kind: 'files', paths, sequenceNumber: 7, changed: true});
+const safeCall = JSON.parse(readFileSync(new URL('safe-selection-call.json', import.meta.url), 'utf8'));
+
+test('仅打开文件的调用示例保留普通搜索和单文件原值，策略拼写错误不复制', () => {
+    const manifest = JSON.parse(readFileSync(new URL('action.json', import.meta.url), 'utf8'));
+    const action = manifest.actions.find(item => item.id === 'open-or-search');
+    assert.deepEqual(safeCall, {package_id: manifest.id, action_id: action.id, action_version: action.version,
+        input: {source: 'selection', pathPolicy: 'open-file-only'}});
+    for (const selection of ['普通词 & 😀', '参考 https://example.test/path?q=1']) {
+        const out = run(safeCall.input, {selection});
+        assert.deepEqual(out.calls, [['copy'], ['open', 'https://www.google.com/search?q=' + encodeURIComponent(selection)]]);
+    }
+    for (const selection of ['D:\\SyntheticExamples\\测试 😀.txt', 'd:/SyntheticExamples/测试 文件.txt']) {
+        const out = run({...safeCall.input, maxCodePoints: 1}, {selection});
+        assert.deepEqual(out.calls, [['copy'], ['stat', selection], ['open', selection]]);
+    }
+    for (const pathPolicy of [null, false, '', 'open-files-only']) {
+        const out = run({...safeCall.input, pathPolicy});
+        assert.equal(out.error.code, 'invalid_input');
+        assert.equal(out.error.effectState, 'not_started');
+        assert.deepEqual(out.calls, []);
+    }
+});
+
+test('仅打开文件时目录和不存在项均不搜索，单文件列表也受保护', () => {
+    const path = 'C:/Synthetic/private';
+    for (const source of ['selection', 'text', 'auto', 'files']) {
+        const copied = source === 'text' ? [] : [[source === 'selection' ? 'copy' : 'copy-data']];
+        for (const kind of ['directory', 'missing']) {
+            const out = run({...safeCall.input, source, text: path}, {
+                selection: path, fileData: fileData([path]), metadata: {kind},
+            });
+            assert.equal(out.error.code, 'path_not_file');
+            assert.equal(out.error.effectState, copied.length ? 'unknown' : 'not_started');
+            assert.ok(!out.error.message.includes(path));
+            assert.deepEqual(out.calls, [...copied, ['stat', path]]);
+        }
+    }
+});
+
+test('仅打开文件时多文件拒绝连接，最长查询预算或显式分隔符都不能放行', () => {
+    const paths = ['C:/Synthetic/a', 'D:/Synthetic/b'];
+    for (const source of ['files', 'auto']) {
+        for (const extra of [{}, {fileListSeparator: '\n', maxCodePoints: 2048}]) {
+            const out = run({...safeCall.input, source, ...extra}, {fileData: fileData(paths)});
+            assert.equal(out.error.code, 'multiple_files');
+            assert.equal(out.error.effectState, 'unknown');
+            assert.deepEqual(out.calls, [['copy-data']]);
+        }
+    }
+});
+
+test('仅打开文件时先检查完整选区里的路径和混合文字，截断前即停止', () => {
+    for (const selection of [
+        '参考 D:/Synthetic/private.txt', '位置C:/Synthetic/私有.txt', '路径 "d:\\Synthetic\\private.txt"',
+        '混合内容 file:///private.txt', '来源 //server/share/doc', '参考 %USERPROFILE%/a.txt',
+        '参考 $env:LOCALAPPDATA/private', '路径 c:relative.txt', '路径 ../private',
+        'C:/Synthetic/a.txt\r\nD:/Synthetic/b.txt', 'C:/Synthetic/a.txt D:/Synthetic/b.txt',
+    ]) {
+        const out = run({...safeCall.input, queryLengthUnit: 'utf16', maxUtf16Units: 1}, {selection});
+        assert.equal(out.error.code, 'invalid_input');
+        assert.equal(out.error.effectState, 'unknown');
+        assert.ok(!out.error.message.includes('private'));
+        assert.deepEqual(out.calls, [['copy']]);
+    }
+    const text = '参考 C:/Synthetic/file.txt';
+    const normal = run(input(text));
+    assert.deepEqual(normal.calls, [['open', 'https://www.google.com/search?q=' + encodeURIComponent(text)]]);
+});
+
 test('自动选区只复制一次，根据返回格式搜索文本、打开单文件或搜索多文件', () => {
     const input = {source: 'auto', urlTemplate: 'https://example.invalid/find?q=%s', fileListSeparator: '\r\n'};
     const text = {kind: 'text', text: 'A + B', changed: true, sequenceNumber: 8};

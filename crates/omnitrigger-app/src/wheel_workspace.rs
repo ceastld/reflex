@@ -1122,6 +1122,16 @@ impl Workspace {
         }
     }
 
+    pub(super) fn put_wheel_eaclip(&mut self, verb: crate::eaclip::Verb, cx: &mut Context<Self>) {
+        let action = ActionSpec::Plugin(crate::plugins::PluginActionRef::eaclip(verb));
+        if let Some(error) = self.action_unavailable_reason(&action) {
+            self.error = Some(error);
+            cx.notify();
+            return;
+        }
+        self.put_wheel_action(verb.wheel_label().into(), action, cx);
+    }
+
     /// 自定义快捷键以按键写法作为初始名称，放入后可在面板里改名。
     pub(super) fn put_wheel_shortcut(&mut self, cx: &mut Context<Self>) {
         match ShortcutAction::parse(&self.wheel_slot_shortcut.read(cx).text()) {

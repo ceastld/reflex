@@ -28,6 +28,22 @@ node --test examples/actions/common-search/recipes.test.mjs
 
 ## 打开本地文件或搜索文本
 
+### 不把本地路径当搜索词
+
+在动作库选择「打开本地文件或搜索文本」，将输入设为以下内容。完整调用见 [safe-selection-call.json](safe-selection-call.json)。请先确认动作包版本至少为 `1.7.0`，旧版会忽略 `pathPolicy`。
+
+```json
+{"source": "selection", "pathPolicy": "open-file-only"}
+```
+
+选中普通文字时，动作复制一次选区并默认提交给 Google 搜索。选中完整的 Windows 盘符绝对路径时，只在确认目标为普通文件后按原路径打开。目录和不存在的路径会报 `path_not_file`，含明显本地路径的混合文字会报 `invalid_input`。路径判断先于搜索词截断。复制的内容仍会留在剪贴板中。
+
+这项设置也适用于 `text`、`auto` 和 `files`。收到多个文件时会报 `multiple_files`，即使设置了 `fileListSeparator` 也不会拼接搜索。它只能识别明显的路径形式，普通文件名或其他私人文字仍可能作为搜索词发送。请只选择可以提交给搜索服务的文字。
+
+### 默认行为
+
+省略 `pathPolicy` 时沿用以下规则。其他策略名称会在复制前被拒绝。
+
 要让同一条热键既能搜索编辑器选中的文字，也能打开资源管理器选中的文件，可以在 `open-or-search` 的输入中使用 `{"source":"auto","fileListSeparator":"\r\n"}`（动作包 1.5.0 起）。它从原窗口复制一次，按宿主返回的格式处理。文本优先，空文本会提示选区无效。单个普通文件按原路径打开，多个文件按指定分隔符连接后作为一个搜索词。网页搜索沿用 `urlTemplate` 和长度设置，通过系统打开结果网址。
 
 新增动作 `open-or-search`（契约版本 1，入口 `open-or-search.js`）为标准同步 JS，使用轻量宿主的 `ctx.fs.stat(path)`。需要提供该 API 的应用、SDK 和轻量宿主，旧版宿主没有此接口时返回 `fs_unavailable`，不会改为搜索文件路径。

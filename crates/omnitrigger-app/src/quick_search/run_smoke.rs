@@ -138,7 +138,7 @@ async fn exercise(main: WindowHandle<Workspace>, cx: &mut gpui::AsyncApp) -> Res
                             return Err(hit.message.clone());
                         }
                     }
-                    Ok(v.hits.len() == i + 1 && v.search_packages.is_empty())
+                    Ok(v.hits.len() == i + 1 && v.search_invocations.is_empty())
                 })
                 .unwrap()?;
             if done {

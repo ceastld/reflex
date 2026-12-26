@@ -609,6 +609,12 @@ impl Plugins {
         let Runner::EaClip { verb } = action.runner else {
             return Err(PluginError::InvalidReference);
         };
+        if test_data && !matches!(verb, Verb::ClipToggle | Verb::SearchToggle) {
+            return Err(PluginError::EaClipUnavailable(format!(
+                "测试档只支持本档文本历史和筛选，请在日常窗口使用“{}”。",
+                action.title
+            )));
+        }
         if !self.eaclip_enabled() {
             return Err(PluginError::Disabled);
         }
@@ -1072,7 +1078,7 @@ impl PluginManifest {
             [] if expected_id == INSPECTOR.id => {
                 Some(("installedProgram", ProcessCompletion::ProcessStarted))
             }
-            [] if expected_id == eaclip::ID && manifest.actions.len() == 2 => None,
+            [] if expected_id == eaclip::ID && manifest.actions.len() == 7 => None,
             [] if expected_id == skydive::ID && manifest.actions.len() == 1 => None,
             _ => {
                 return Err(PluginError::InvalidManifest(
@@ -1095,7 +1101,9 @@ impl PluginManifest {
                     action.id == "open" && action.concurrency.group == "open"
                 }
                 (Runner::EaClip { verb }, None) if expected_id == eaclip::ID => {
-                    action.id == verb.id() && action.concurrency.group == "window"
+                    action.id == verb.id()
+                        && action.version == 1
+                        && action.concurrency.group == "window"
                 }
                 _ => false,
             };
@@ -1171,7 +1179,8 @@ mod tests {
         let config_path = directory.join("bindings.json");
         let mut plugins = Plugins::load(&config_path).unwrap();
         let catalogue = plugins.catalogue();
-        assert_eq!(catalogue.len(), 6);
+        let built_in_count = Plugins::default().catalogue().len();
+        assert_eq!(catalogue.len(), built_in_count + 1);
         assert_eq!(catalogue[2].reference, PluginActionRef::inspector());
         assert_eq!(catalogue[0].reference, PluginActionRef::raishot_capture());
         assert_eq!(catalogue[0].plugin_name, "RaiShot");
@@ -1214,10 +1223,10 @@ mod tests {
         plugins
             .configure_raishot(executable.to_string_lossy().into_owned(), true)
             .unwrap();
-        assert_eq!(plugins.catalogue().len(), 6);
+        assert_eq!(plugins.catalogue().len(), catalogue.len());
         plugins.refresh();
         assert!(plugins.raishot_error().is_some());
-        assert_eq!(plugins.catalogue().len(), 4);
+        assert_eq!(plugins.catalogue().len(), built_in_count - 1);
         assert_eq!(
             plugins.catalogue()[0].reference,
             PluginActionRef::inspector()
@@ -1226,7 +1235,7 @@ mod tests {
         // 删除自定义清单恢复内置目录，原引用仍保留且明确报告缺失动作。
         std::fs::remove_file(path).unwrap();
         plugins.refresh();
-        assert_eq!(plugins.catalogue().len(), 5);
+        assert_eq!(plugins.catalogue().len(), built_in_count);
         assert!(matches!(
             plugins.availability(&catalogue[1].reference),
             Err(PluginError::ActionMissing(_))
@@ -1363,8 +1372,14 @@ mod tests {
         let disabled = Plugins::load(&config).unwrap();
         let mut enabled = disabled.set_eaclip_enabled(&config, true, None).unwrap();
         enabled.eaclip_version = Err(PluginError::EaClipUnavailable("没有日常程序".into()));
-        for (verb, key) in [(Verb::ClipToggle, 81), (Verb::SearchToggle, 70)] {
+        for (verb, id, key) in [
+            (Verb::ClipToggle, "clip-toggle", 81),
+            (Verb::SearchToggle, "search-toggle", 70),
+        ] {
             let mut action = PluginActionRef::eaclip(verb);
+            assert_eq!(action.plugin_id, "eaclip");
+            assert_eq!(action.action_id, id);
+            assert_eq!(action.action_version, 1);
             assert_eq!(
                 disabled.eaclip_verb(&action, true),
                 Err(PluginError::Disabled)
@@ -1405,6 +1420,86 @@ mod tests {
             .unwrap()
             .eaclip_enabled());
         assert!(!config.exists());
+    }
+
+    #[test]
+    fn eaclip_menus_and_drafts_require_the_daily_profile_even_when_installed() {
+        let disabled = Plugins::default();
+        let mut enabled = disabled.clone();
+        enabled.settings.eaclip_enabled = true;
+        enabled.eaclip_version = Ok(semver::Version::new(0, 32, 11));
+        let catalogue = enabled.catalogue();
+        for (verb, id, title, key) in [
+            (Verb::FileMenu, "file-menu", "文件菜单", 69),
+            (Verb::Bookmarks, "bookmarks", "书签菜单", 66),
+            (Verb::Reopen, "reopen", "重开", 82),
+            (Verb::CollectSelection, "collect-selection", "选中收藏", 83),
+            (Verb::CollectPage, "collect-page", "网页收藏", 68),
+        ] {
+            let mut action = PluginActionRef::eaclip(verb);
+            assert_eq!(action.action_id, id);
+            assert_eq!(action.action_version, 1);
+            assert_eq!(verb.wheel_label(), title);
+            assert!(catalogue
+                .iter()
+                .any(|item| item.reference == action && item.title == title));
+            assert_eq!(disabled.availability(&action), Err(PluginError::Disabled));
+            assert_eq!(enabled.eaclip_verb(&action, false), Ok(verb));
+            for plugins in [&disabled, &enabled] {
+                assert!(matches!(
+                    plugins.eaclip_verb(&action, true),
+                    Err(PluginError::EaClipUnavailable(reason))
+                        if reason.contains("测试档") && reason.contains("日常") && reason.contains(title)
+                ));
+            }
+            assert!(enabled.resolve(&action).is_err());
+            assert_eq!(
+                enabled.concurrency_group(&action).as_deref(),
+                Some(eaclip::GROUP)
+            );
+            let draft = disabled.default_trigger(&action, 42).unwrap();
+            assert_eq!(draft.id, 42);
+            assert_eq!(draft.held, [Button::Key(20)]);
+            assert_eq!(draft.activation, Activation::Press(Button::Key(key)));
+            action.parameters.insert("line".into(), "other".into());
+            assert!(matches!(
+                enabled.eaclip_verb(&action, false),
+                Err(PluginError::InvalidParameters(_))
+            ));
+            action.parameters.clear();
+            action.action_version += 1;
+            assert_eq!(
+                enabled.eaclip_verb(&action, false),
+                Err(PluginError::IncompatibleVersion)
+            );
+        }
+    }
+
+    #[test]
+    fn eaclip_manifest_rejects_missing_or_mismatched_verbs_and_custom_commands() {
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../plugins/eaclip.json")).unwrap();
+        for (path, value) in [
+            ("/version", serde_json::json!(2)),
+            ("/runner/verb", serde_json::json!("collect-selection")),
+            ("/concurrency/group", serde_json::json!("other")),
+            (
+                "/runner",
+                serde_json::json!({"kind":"eaclip", "verb":"collect-page", "line":"other"}),
+            ),
+        ] {
+            let mut changed = manifest.clone();
+            let page = changed["actions"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|action| action["id"] == "collect-page")
+                .unwrap();
+            *page.pointer_mut(path).unwrap() = value;
+            assert!(PluginManifest::decode_for(&changed.to_string(), eaclip::ID).is_err());
+        }
+        manifest["actions"].as_array_mut().unwrap().pop().unwrap();
+        assert!(PluginManifest::decode_for(&manifest.to_string(), eaclip::ID).is_err());
     }
 
     #[test]

@@ -22,22 +22,182 @@ const EXE: &str = "cliphost-app.exe";
 pub(crate) enum Verb {
     ClipToggle,
     SearchToggle,
+    FileMenu,
+    Bookmarks,
+    Reopen,
+    CollectSelection,
+    CollectPage,
 }
 
+pub(crate) const WHEEL_VERBS: [Verb; 5] = [
+    Verb::FileMenu,
+    Verb::Bookmarks,
+    Verb::Reopen,
+    Verb::CollectSelection,
+    Verb::CollectPage,
+];
+
 impl Verb {
+    pub(crate) fn from_wheel_action(reference: &crate::plugins::PluginActionRef) -> Option<Self> {
+        WHEEL_VERBS
+            .into_iter()
+            .find(|verb| reference.plugin_id == ID && reference.action_id == verb.id())
+    }
+
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::ClipToggle => "clip-toggle",
             Self::SearchToggle => "search-toggle",
+            Self::FileMenu => "file-menu",
+            Self::Bookmarks => "bookmarks",
+            Self::Reopen => "reopen",
+            Self::CollectSelection => "collect-selection",
+            Self::CollectPage => "collect-page",
         }
     }
-    fn request(self, hwnd: usize) -> Value {
-        let line = match self {
-            Self::ClipToggle => "clip toggle",
-            Self::SearchToggle => "search show_or_hide",
-        };
-        json!({"line":line,"context":{"targetWindowHandle":hwnd,"isAutomaticRun":false,"triggerType":0}})
+
+    pub(crate) fn wheel_label(self) -> &'static str {
+        match self {
+            Self::ClipToggle => "剪贴板历史",
+            Self::SearchToggle => "聚合搜索",
+            Self::FileMenu => "文件菜单",
+            Self::Bookmarks => "书签菜单",
+            Self::Reopen => "重开",
+            Self::CollectSelection => "选中收藏",
+            Self::CollectPage => "网页收藏",
+        }
     }
+
+    pub(crate) fn is_collection(self) -> bool {
+        matches!(self, Self::CollectSelection | Self::CollectPage)
+    }
+
+    pub(crate) fn needs_target(self) -> bool {
+        self.is_collection() || self == Self::FileMenu
+    }
+
+    fn request(self, hwnd: usize, text: Option<&str>) -> Result<Value, String> {
+        let line = match (self, text) {
+            (Self::ClipToggle, None) => "clip toggle".into(),
+            (Self::SearchToggle, None) => "search show_or_hide".into(),
+            (Self::FileMenu, None) => "menu file".into(),
+            (Self::Bookmarks, None) => "menu bookmarks".into(),
+            (Self::Reopen, None) => "menu reopen".into(),
+            (Self::CollectSelection | Self::CollectPage, Some(text)) if hwnd != 0 => {
+                draft_line(text)?
+            }
+            _ => return Err("请从原目标窗口触发收藏。".into()),
+        };
+        Ok(host_request(hwnd, line))
+    }
+}
+
+fn host_request(hwnd: usize, line: String) -> Value {
+    json!({"line":line,"context":{"targetWindowHandle":hwnd,"isAutomaticRun":false,"triggerType":0}})
+}
+
+fn file_menu_request(hwnd: usize, paths: Vec<String>) -> Result<Value, String> {
+    if hwnd == 0 {
+        return Err("无法确认文件菜单的原窗口。".into());
+    }
+    if paths.is_empty() {
+        return Verb::FileMenu.request(hwnd, None);
+    }
+    let context = omnitrigger_windows::ExplorerContextSnapshot {
+        current_directory: None,
+        selected_paths: paths,
+    };
+    omnitrigger_windows::validate_explorer_context(&context)
+        .map_err(|_| "无法完整传递已选路径，请减少选择后重试。")?;
+    // EaClip 在解码单个 --files 参数后按分号切分，并去掉每项首尾空白。
+    if context
+        .selected_paths
+        .iter()
+        .any(|p| p.contains(';') || p.trim() != p)
+    {
+        return Err("路径包含分号或末尾空白，无法准确传递，已取消整个文件菜单请求。".into());
+    }
+    Ok(host_request(
+        hwnd,
+        with_argument("menu file --files", &context.selected_paths.join(";")),
+    ))
+}
+
+fn explorer_selection(target: &ScriptTarget) -> Result<Vec<String>, String> {
+    let info = target.info()?;
+    if !info.is_foreground {
+        return Err("请保持原窗口在前台。".into());
+    }
+    if info.window_role != omnitrigger_core::WindowRole::Application
+        || !info.process_name.eq_ignore_ascii_case("explorer.exe")
+    {
+        return Ok(Vec::new());
+    }
+    let mut result = crate::explorer_context_helper::read(
+        target,
+        &omnitrigger_actions::CancellationToken::new(),
+        None,
+    )
+    .map_err(|e| match e.code.as_str() {
+        "selection_too_large" => "选择过多或路径过长，请减少选择后重试。",
+        "unsupported_item" => "请选择具有文件系统路径的文件或文件夹。",
+        _ => "无法确认资源管理器的选区，请保持原窗口和选区后重试。",
+    })?;
+    serde_json::from_value(result["selectedPaths"].take())
+        .map_err(|_| "无法确认完整的文件选区。".into())
+}
+
+fn draft_line(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() || text.contains('\0') {
+        return Err("没有可收藏的文本。".into());
+    }
+    if text.encode_utf16().count() > omnitrigger_windows::MAX_SELECTION_UTF16_UNITS {
+        return Err("收藏内容超过 8192 个 UTF-16 单元，请缩小选区。".into());
+    }
+    Ok(with_argument("collect text --data", text))
+}
+
+/// EaClip 的本机接口按 CommandLineToArgvW 解析 line。正文只放在请求体的一个参数中。
+fn with_argument(prefix: &str, text: &str) -> String {
+    let mut line = format!("{prefix} \"");
+    let mut slashes = 0;
+    for c in text.chars() {
+        if c == '\\' {
+            slashes += 1;
+        } else {
+            if c == '"' {
+                slashes = slashes * 2 + 1;
+            }
+            line.extend(std::iter::repeat_n('\\', slashes));
+            slashes = 0;
+            line.push(c);
+        }
+    }
+    line.extend(std::iter::repeat_n('\\', slashes * 2));
+    line.push('"');
+    line
+}
+
+fn selected_text(target: &ScriptTarget) -> Result<String, String> {
+    use crate::selected_text_helper::{read, Overflow, ReadOptions};
+    let result = read(
+        target,
+        ReadOptions {
+            overflow: Overflow::Reject,
+            max_utf16_units: omnitrigger_windows::MAX_SELECTION_UTF16_UNITS as u32,
+        },
+        &omnitrigger_actions::CancellationToken::new(),
+        None,
+    )
+    .map_err(|error| match error.code.as_str() {
+        "selection_too_long" => "选区过长，请缩小选区后再收藏。",
+        _ => "无法从原窗口读取选区，请选中文字并保持窗口在前台。",
+    })?;
+    result["text"]
+        .as_str()
+        .filter(|_| result["truncated"] == false)
+        .map(str::to_owned)
+        .ok_or_else(|| "未获得完整选区，已取消收藏。".into())
 }
 
 fn root() -> Result<PathBuf, String> {
@@ -244,6 +404,13 @@ fn stop_for_update(dir: &Path) -> Result<bool, String> {
 }
 
 pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
+    let capture = verb.needs_target();
+    if capture {
+        target.ensure_foreground()?;
+        if target.snapshot()?.process_id == std::process::id() {
+            return Err("请在目标应用中用组合或轮盘触发此动作。".into());
+        }
+    }
     let dir = root()?;
     let host = connect(&dir)?;
     let snapshot = target.snapshot()?;
@@ -252,8 +419,30 @@ pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
     } else {
         snapshot.window_handle
     };
+    let request = if capture {
+        if hwnd == 0 {
+            return Err("请在目标应用中使用此动作。".into());
+        }
+        target.ensure_foreground()?;
+        if verb == Verb::FileMenu {
+            file_menu_request(hwnd, explorer_selection(&target)?)?
+        } else {
+            let text = if verb == Verb::CollectSelection {
+                selected_text(&target)?
+            } else {
+                let (title, url) = crate::script_browser::foreground_page(&target)?;
+                format!("{title}\r\n{url}")
+            };
+            verb.request(hwnd, Some(&text))?
+        }
+    } else {
+        verb.request(hwnd, None)?
+    };
+    if capture {
+        target.ensure_foreground()?;
+    }
     omnitrigger_windows::allow_host_foreground(host.pid);
-    host.send("host/verb", verb.request(hwnd))
+    host.send("host/verb", request)
 }
 
 #[cfg(test)]
@@ -284,12 +473,94 @@ mod tests {
     #[test]
     fn sends_only_known_verbs_and_original_handle() {
         assert_eq!(
-            Verb::ClipToggle.request(77),
+            Verb::ClipToggle.request(77, None).unwrap(),
             json!({"line":"clip toggle","context":{"targetWindowHandle":77,"isAutomaticRun":false,"triggerType":0}})
         );
         assert_eq!(
-            Verb::SearchToggle.request(88)["line"],
+            Verb::SearchToggle.request(88, None).unwrap()["line"],
             "search show_or_hide"
+        );
+        for (verb, line) in [
+            (Verb::FileMenu, "menu file"),
+            (Verb::Bookmarks, "menu bookmarks"),
+            (Verb::Reopen, "menu reopen"),
+        ] {
+            let request = verb.request(77, None).unwrap();
+            assert_eq!(request["line"], line);
+            assert_eq!(request["context"]["targetWindowHandle"], 77);
+            assert!(verb.request(77, Some("不应被拼接")).is_err());
+        }
+    }
+
+    #[test]
+    fn file_menu_preserves_the_complete_original_selection_or_rejects_it() {
+        assert_eq!(file_menu_request(12, vec![]).unwrap()["line"], "menu file");
+        assert!(file_menu_request(0, vec![]).is_err());
+        let paths = vec![r"C:\A B\测试.txt".into(), r"D:\".into()];
+        let request = file_menu_request(12, paths).unwrap();
+        assert_eq!(request["context"]["targetWindowHandle"], 12);
+        assert_eq!(
+            request["line"],
+            "menu file --files \"C:\\A B\\测试.txt;D:\\\\\""
+        );
+        for bad in [r"D:\a;b", r"D:\a ", "relative", "--show", "C:\\a\0b"] {
+            let err = file_menu_request(12, vec![r"C:\safe".into(), bad.into()]).unwrap_err();
+            assert!(!err.contains(bad));
+        }
+        assert!(file_menu_request(12, (0..33).map(|n| format!(r"D:\{n}")).collect()).is_err());
+    }
+
+    #[test]
+    fn collection_requires_an_original_target_and_the_complete_text() {
+        for verb in [Verb::CollectSelection, Verb::CollectPage] {
+            assert!(verb.request(0, Some("测试")).is_err());
+            assert!(verb.request(7, None).is_err());
+            for bad in ["", " \t", "a\0b", &"🦀".repeat(4097)] {
+                assert!(verb.request(7, Some(bad)).is_err());
+            }
+            assert!(verb.request(7, Some(&"🦀".repeat(4096))).is_ok());
+        }
+    }
+
+    #[test]
+    fn draft_text_remains_one_argument_including_quotes_and_trailing_slashes() {
+        for text in [
+            "--title 不是选项",
+            "标题\r\nhttps://example.test/a?q=abc&b=2",
+            "中文 🦀 \t",
+            "a\" --data \"b",
+            "a\\\\\"b\\",
+            "末尾\\\\",
+        ] {
+            let request = Verb::CollectSelection.request(7, Some(text)).unwrap();
+            let line = request["line"].as_str().unwrap();
+            assert!(line.starts_with("collect text --data \""));
+            use windows::core::PCWSTR;
+            use windows::Win32::Foundation::{LocalFree, HLOCAL};
+            use windows::Win32::UI::Shell::CommandLineToArgvW;
+            let input: Vec<_> = line.encode_utf16().chain([0]).collect();
+            let mut count = 0;
+            // 系统解析器返回同一块内存上的参数数组和文本，复制后一次释放。
+            let args = unsafe {
+                let ptr = CommandLineToArgvW(PCWSTR(input.as_ptr()), &mut count);
+                assert!(!ptr.is_null());
+                let args = std::slice::from_raw_parts(ptr, count as usize)
+                    .iter()
+                    .map(|s| s.to_string().unwrap())
+                    .collect::<Vec<_>>();
+                let _ = LocalFree(Some(HLOCAL(ptr.cast())));
+                args
+            };
+            assert_eq!(args, ["collect", "text", "--data", text]);
+            assert_eq!(request["context"]["targetWindowHandle"], 7);
+        }
+        assert_eq!(
+            draft_line("a\" --data \"b").unwrap(),
+            "collect text --data \"a\\\" --data \\\"b\""
+        );
+        assert_eq!(
+            draft_line("末尾\\").unwrap(),
+            "collect text --data \"末尾\\\\\""
         );
     }
 
@@ -324,12 +595,14 @@ mod tests {
                 assert!(text.starts_with("POST /api/host/verb "));
                 let sent: Value =
                     serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
-                assert_eq!(sent, Verb::ClipToggle.request(56));
+                assert_eq!(sent, Verb::ClipToggle.request(56, None).unwrap());
                 write!(stream,"HTTP/1.1 {status} Test\r\nLocation: {pending}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
                 drop(stream);
                 listener
             });
-            let response = client().post(url).send_json(Verb::ClipToggle.request(56));
+            let response = client()
+                .post(url)
+                .send_json(Verb::ClipToggle.request(56, None).unwrap());
             assert_eq!(receipt(response).is_ok(), ok);
             let listener = server.join().unwrap();
             listener.set_nonblocking(true).unwrap();

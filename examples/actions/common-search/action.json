@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "examples.common-search",
   "name": "文本搜索与本地文件",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "actions": [
     {
       "id": "web-search",

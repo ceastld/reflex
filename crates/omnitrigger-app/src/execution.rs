@@ -285,16 +285,26 @@ impl CommandExecutor {
         verb: crate::eaclip::Verb,
         target: Option<omnitrigger_windows::ShortcutTarget>,
     ) -> Result<(), String> {
-        let target = target
-            .map(Ok)
-            .unwrap_or_else(omnitrigger_windows::capture_shortcut_target)?;
+        let target = match target {
+            Some(target) => target,
+            None if verb.needs_target() => {
+                return Err("无法确认原窗口，请在目标应用中重新触发。".into());
+            }
+            None => omnitrigger_windows::capture_shortcut_target()?,
+        };
         let original = omnitrigger_windows::ScriptTarget::capture(target)?;
         self.submit_request(
             id,
             ExecutableAction::Host(
                 "EaClip",
                 Box::new(move || {
-                    crate::eaclip::invoke(verb, original).map(|()| "EaClip 已接受窗口命令。")
+                    crate::eaclip::invoke(verb, original).map(|()| {
+                        if verb.is_collection() {
+                            "EaClip 已接受草稿请求，请在收藏窗口核对后保存。"
+                        } else {
+                            "EaClip 已接受窗口命令。"
+                        }
+                    })
                 }),
             ),
             Some(crate::eaclip::GROUP.into()),
@@ -779,6 +789,17 @@ fn run(requests: Receiver<Request>, events: SyncSender<ExecutionEvent>, stopping
 mod tests {
     use super::*;
     use std::{collections::HashSet, path::PathBuf, sync::atomic::AtomicU64, time::Instant};
+
+    #[test]
+    fn eaclip_capture_never_falls_back_to_the_current_foreground() {
+        use crate::eaclip::Verb;
+        let executor = CommandExecutor::new();
+        for verb in [Verb::FileMenu, Verb::CollectSelection, Verb::CollectPage] {
+            let error = executor.submit_eaclip(42, verb, None).unwrap_err();
+            assert!(error.contains("原窗口"));
+            assert!(!executor.is_running(42));
+        }
+    }
 
     #[cfg(windows)]
     #[test]

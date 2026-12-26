@@ -1,5 +1,7 @@
 //! 脚本入口到浏览器客户端的适配；同步会话复用连接，显式并发调用各持独立连接。
 mod bound;
+mod page;
+pub(crate) use page::foreground_page;
 
 use omnitrigger_actions::{ActionError, CancellationToken, NativeHost};
 use omnitrigger_browser::client::BrowserClient;

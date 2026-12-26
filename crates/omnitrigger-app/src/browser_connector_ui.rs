@@ -44,6 +44,13 @@ impl BrowserConnectorUi {
         self.snapshot.installed && self.snapshot.registered && self.snapshot.enabled
     }
 
+    /// 仅当动作可用性改变时才需要重新注册组合，刷新浏览器配置不打断输入。
+    fn update_installation(&mut self, snapshot: Snapshot) -> bool {
+        let was_installed = self.installed();
+        self.snapshot = snapshot;
+        self.installed() != was_installed
+    }
+
     pub(super) fn profiles(&self) -> &[serde_json::Value] {
         &self.profiles
     }
@@ -91,7 +98,8 @@ impl Workspace {
                 Ok(ConnectorEvent::Finished {
                     snapshot, profiles, ..
                 }) => {
-                    self.browser_connector_ui.snapshot = snapshot;
+                    self.bindings_need_sync |=
+                        self.browser_connector_ui.update_installation(snapshot);
                     self.browser_connector_ui.profiles = profiles;
                     self.browser_connector_ui.failed = false;
                     self.browser_connector_ui.status.clear();
@@ -214,4 +222,39 @@ pub(super) fn cli(arguments: &[String]) -> Option<Result<String, String>> {
             }
         }
     })())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connector_only_requests_binding_sync_when_action_availability_changes() {
+        let mut ui = BrowserConnectorUi {
+            snapshot: Snapshot::default(),
+            events: None,
+            failed: false,
+            status: String::new(),
+            profiles: Vec::new(),
+        };
+        let mut snapshot = Snapshot {
+            installed: true,
+            enabled: true,
+            ..Snapshot::default()
+        };
+        assert!(!ui.update_installation(snapshot.clone()));
+        assert!(!ui.installed());
+
+        snapshot.registered = true;
+        assert!(ui.update_installation(snapshot.clone()));
+        assert!(ui.installed());
+
+        snapshot.bridge_pid = Some(42);
+        assert!(!ui.update_installation(snapshot.clone()));
+        assert_eq!(ui.snapshot.bridge_pid, Some(42));
+
+        snapshot.enabled = false;
+        assert!(ui.update_installation(snapshot));
+        assert!(!ui.installed());
+    }
 }
