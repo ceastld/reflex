@@ -326,7 +326,9 @@ jobs:
           }
           foreach ($browserSdkName in $browserSdkFiles.Keys) {
             $browserSdkFile = Join-Path $browserSdkRoot $browserSdkName
-            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/ceastld/omnitrigger-browser/$browserSdkCommit/sdk-js/$browserSdkName" -OutFile $browserSdkFile
+            # 下载遇到临时服务错误时只重试当前文件。哈希不匹配仍立即失败。
+            $url = "https://raw.githubusercontent.com/ceastld/omnitrigger-browser/$browserSdkCommit/sdk-js/$browserSdkName"
+            Invoke-WebRequest -Uri $url -OutFile $browserSdkFile -MaximumRetryCount 3 -RetryIntervalSec 5
             if ((Get-FileHash -LiteralPath $browserSdkFile -Algorithm SHA256).Hash.ToLowerInvariant() -ne $browserSdkFiles[$browserSdkName]) {
               throw "固定 a5 SDK 哈希不符：$browserSdkName"
             }
