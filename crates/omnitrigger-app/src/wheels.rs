@@ -367,12 +367,22 @@ impl Wheels {
         Ok(())
     }
 
-    /// 删除轮盘或引用场景时按热键、轮盘的顺序持锁，直到核对基线、备份和写入完成。
     pub fn save_changes(
         &self,
         config_path: &Path,
         previous: &Self,
         loaded_scenes: &CompiledScenes,
+    ) -> Result<(), String> {
+        self.save_changes_checked(config_path, previous, loaded_scenes, None)
+    }
+
+    /// 涉及触发器候选、删除或场景时依次锁住热键和轮盘，直到备份与写入完成。
+    pub(super) fn save_changes_checked(
+        &self,
+        config_path: &Path,
+        previous: &Self,
+        loaded_scenes: &CompiledScenes,
+        expected_bindings: Option<&[crate::settings::Binding]>,
     ) -> Result<(), String> {
         self.validate()?;
         let referenced: BTreeSet<_> = self
@@ -392,23 +402,49 @@ impl Wheels {
             .filter(|old| !self.wheels.iter().any(|wheel| wheel.id == old.id))
             .map(|wheel| wheel.id.as_str())
             .collect();
-        let _bindings_lock = if !removed.is_empty() || !referenced.is_empty() {
+        let check_bindings = expected_bindings.is_some() || !removed.is_empty();
+        let _bindings_lock = if check_bindings || !referenced.is_empty() {
             Some(crate::settings::lock_config(config_path, "热键")?)
         } else {
             None
         };
-        if !removed.is_empty() {
-            let bindings = crate::settings::load_from(config_path)
-                .map_err(|error| format!("无法核对待删除轮盘的呼出绑定：{error}"))?;
-            for (binding_id, wheel_id) in crate::settings::wheel_references(&bindings) {
+        let mut checked_scenes = None;
+        if check_bindings {
+            let current = crate::settings::load_trigger_configuration(config_path, true).map_err(
+                |error| {
+                    if expected_bindings.is_some() {
+                        "无法核对触发器候选，轮盘未保存。请检查热键配置并重新载入。".to_owned()
+                    } else {
+                        format!("无法核对待删除轮盘的呼出绑定：{error}")
+                    }
+                },
+            )?;
+            if let Some(expected) = expected_bindings {
+                // 列表顺序决定同名候选的来源。组合和启用状态不参与复制。
+                if current.bindings.len() != expected.len()
+                    || current.bindings.iter().zip(expected).any(|(disk, loaded)| {
+                        disk.spec.id != loaded.spec.id
+                            || disk.message != loaded.message
+                            || disk.action != loaded.action
+                    })
+                {
+                    return Err("触发器候选已更改，轮盘未保存。请重新载入后再选择。".into());
+                }
+            }
+            for (binding_id, wheel_id) in crate::settings::wheel_references(&current.bindings) {
                 if removed.contains(wheel_id) {
                     return Err(format!("触发器 #{binding_id} 仍引用轮盘“{wheel_id}”，请先移除或更改对应的呼出绑定。"));
                 }
             }
+            checked_scenes = Some(current.scenes);
         }
         if !referenced.is_empty() {
-            let current = crate::settings::load_scenes_from(config_path)
-                .map_err(|error| format!("读取轮盘引用的场景失败：{error} 请修复后重新载入。"))?;
+            let current = match checked_scenes {
+                Some(scenes) => scenes,
+                None => crate::settings::load_scenes_from(config_path).map_err(|error| {
+                    format!("读取轮盘引用的场景失败：{error} 请修复后重新载入。")
+                })?,
+            };
             for name in referenced {
                 let disk = crate::wheel_scenes::effective_scene_scope(&current, name)
                     .map_err(|error| format!("{error} 请修复场景引用或重新载入。"))?;
@@ -706,6 +742,76 @@ pub(super) mod tests {
             .unwrap()
             .bindings
             .is_empty());
+    }
+
+    #[test]
+    fn checked_save_rejects_stale_trigger_sources_without_writing_wheels() {
+        let scratch = Scratch::new();
+        let config = scratch.bindings();
+        let mut source: serde_json::Value =
+            serde_json::from_str(include_str!("../../../examples/literal-text.json")).unwrap();
+        std::fs::write(&config, source.to_string()).unwrap();
+        let loaded = crate::settings::load_from(&config).unwrap();
+        let baseline = Wheels::default();
+        let original = encode(&baseline);
+        std::fs::write(scratch.wheels(), &original).unwrap();
+        let mut proposed = baseline.clone();
+        proposed.wheels[0].slots[0].action = loaded[0].action.clone();
+        let save = || {
+            proposed.save_changes_checked(
+                &config,
+                &baseline,
+                &CompiledScenes::default(),
+                Some(&loaded),
+            )
+        };
+        for (field, value) in [
+            ("/bindings/0/id", json!(9402)),
+            ("/bindings/0/message", json!("未公开的新名称")),
+            ("/bindings/0/action/steps/0/text", json!("未公开的新内容")),
+            ("/bindings/0/action/kind", json!("未公开的无效类型")),
+            ("/bindings", json!([])),
+        ] {
+            let mut edited = source.clone();
+            *edited.pointer_mut(field).unwrap() = value;
+            std::fs::write(&config, edited.to_string()).unwrap();
+            let error = save().unwrap_err();
+            assert!(error.contains("重新载入") && !error.contains("未公开"));
+            assert_eq!(std::fs::read_to_string(scratch.wheels()).unwrap(), original);
+        }
+        std::fs::remove_file(&config).unwrap();
+        assert!(save().unwrap_err().contains("重新载入"));
+        assert_eq!(std::fs::read_to_string(scratch.wheels()).unwrap(), original);
+
+        source["bindings"][0]["enabled"] = true.into();
+        std::fs::write(&config, source.to_string()).unwrap();
+        save().unwrap();
+        assert_eq!(Wheels::load(&config).unwrap(), proposed);
+    }
+
+    #[test]
+    fn checked_save_locks_bindings_and_accepts_a_missing_default_configuration() {
+        let scratch = Scratch::new();
+        let config = scratch.bindings();
+        let baseline = Wheels::default();
+        let mut proposed = baseline.clone();
+        proposed.wheels[0].accent = WheelAccent::Amber;
+        let defaults = crate::settings::defaults();
+        let save = || {
+            proposed.save_changes_checked(
+                &config,
+                &baseline,
+                &CompiledScenes::default(),
+                Some(&defaults),
+            )
+        };
+        let lock = crate::settings::lock_config(&config, "热键").unwrap();
+        assert!(save().unwrap_err().contains("正在保存热键"));
+        assert!(!scratch.wheels().exists());
+        drop(lock);
+        save().unwrap();
+        assert_eq!(Wheels::load(&config).unwrap(), proposed);
+        assert!(!config.exists());
     }
 
     #[test]

@@ -699,6 +699,15 @@ impl Workspace {
     }
 
     fn commit_wheels(&mut self, proposed: Wheels, cx: &mut Context<Self>) -> bool {
+        self.commit_replacements(proposed, false, cx)
+    }
+
+    fn commit_replacements(
+        &mut self,
+        proposed: Wheels,
+        check_bindings: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(error) = &self.wheels_error {
             self.error = Some(format!("原轮盘配置不可用，请先修复文件：{error}"));
             cx.notify();
@@ -709,7 +718,18 @@ impl Workspace {
             cx.notify();
             return false;
         }
-        match proposed.save_changes(&crate::settings::path(), &self.wheels, &self.wheel_scenes) {
+        let path = crate::settings::path();
+        let result = if check_bindings {
+            proposed.save_changes_checked(
+                &path,
+                &self.wheels,
+                &self.wheel_scenes,
+                Some(self.triggers.bindings()),
+            )
+        } else {
+            proposed.save_changes(&path, &self.wheels, &self.wheel_scenes)
+        };
+        match result {
             Ok(()) => {
                 self.replace_wheels(proposed, cx);
                 self.sync_bindings();

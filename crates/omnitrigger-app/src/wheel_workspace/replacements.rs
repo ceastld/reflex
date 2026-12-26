@@ -1,3 +1,8 @@
+mod batch;
+mod catalog;
+mod location;
+
+use self::{batch::Batch, catalog::Catalog};
 use super::{chrome_links, preset_action, WheelScope, WHEEL_PRESETS};
 use crate::{
     action_detail, button, caption, card,
@@ -21,6 +26,7 @@ pub(crate) struct ExternalGroup {
     pub action: ActionSpec,
     pub count: usize,
     pub layouts: Vec<String>,
+    first_slot: usize,
     labels: HashSet<String>,
     scope: ReplacementScope,
 }
@@ -83,7 +89,7 @@ impl ReplacementScope {
         let mut indices = HashMap::new();
         let mut groups = Vec::new();
         for (layout, slots) in layouts(wheel) {
-            for slot in slots {
+            for (slot_index, slot) in slots.iter().enumerate() {
                 if !self.includes(layout, slot) {
                     continue;
                 }
@@ -108,6 +114,7 @@ impl ReplacementScope {
                         action: slot.action.clone(),
                         count: 0,
                         layouts: Vec::new(),
+                        first_slot: slot_index + 1,
                         labels: HashSet::new(),
                         scope: self.clone(),
                     });
@@ -132,14 +139,30 @@ impl ReplacementScope {
         source: &ActionSpec,
         replacement: &ActionSpec,
     ) -> Result<usize, String> {
-        if !matches!(source, ActionSpec::External(_)) {
+        self.replace_many(wheel, &[(source, replacement)])
+    }
+
+    // 每项均匹配原来的外部调用。目标不能再是外部动作，因而不会发生连锁替换。
+    fn replace_many(
+        &self,
+        wheel: &mut WheelDefinition,
+        changes: &[(&ActionSpec, &ActionSpec)],
+    ) -> Result<usize, String> {
+        if changes.is_empty()
+            || changes
+                .iter()
+                .any(|(source, _)| !matches!(source, ActionSpec::External(_)))
+        {
             return Err("请选择要替换的外部动作。".into());
         }
-        if !can_copy(replacement) {
+        if changes
+            .iter()
+            .any(|(_, replacement)| !can_copy(replacement))
+        {
             return Err("请选择本地动作、内置操作、网页复制或支持的 EaClip 动作。".into());
         }
         let mut next = wheel.clone();
-        let mut count = 0;
+        let mut counts = vec![0; changes.len()];
         let layouts = std::iter::once((None, &mut next.slots)).chain(
             next.app_overrides
                 .iter_mut()
@@ -147,18 +170,25 @@ impl ReplacementScope {
         );
         for (layout, slots) in layouts {
             for slot in slots {
-                if self.includes(layout, slot) && &slot.action == source {
+                if !self.includes(layout, slot) || !matches!(slot.action, ActionSpec::External(_)) {
+                    continue;
+                }
+                if let Some((index, (_, replacement))) = changes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (source, _))| *source == &slot.action)
+                {
                     slot.action.clone_from(replacement);
-                    count += 1;
+                    counts[index] += 1;
                 }
             }
         }
-        if count == 0 {
+        if counts.contains(&0) {
             return Err("轮盘中已找不到这个外部动作，请重新选择。".into());
         }
         next.validate()?;
         *wheel = next;
-        Ok(count)
+        Ok(counts.into_iter().sum())
     }
 }
 
@@ -200,72 +230,46 @@ fn can_copy(action: &ActionSpec) -> bool {
 struct Candidate {
     title: String,
     origin: String,
+    from_binding: bool,
     action: ActionSpec,
+}
+
+/// 仅展示当前配置允许选择的候选。这里不连接插件，也不试运行动作。
+#[derive(Default)]
+struct Offer {
+    matched: bool,
+    available: bool,
+    eaclip: bool,
+    connector: bool,
+}
+
+impl Offer {
+    fn include(&mut self, action: &ActionSpec, available: bool) {
+        self.available |= available;
+        let verb = eaclip_choice(action);
+        // 只提示每个候选都要求的依赖。两个可选方案的依赖不能合并成必需项。
+        self.eaclip = (!self.matched || self.eaclip) && verb.is_some();
+        self.connector = (!self.matched || self.connector)
+            && (verb == Some(Verb::CollectPage) || chrome_links::is_link(action));
+        self.matched = true;
+    }
+
+    fn hint(&self, test_data: bool) -> &'static str {
+        match (self.matched, self.available, self.eaclip, self.connector) {
+            (false, ..) => "无候选",
+            (_, true, ..) => "可选择",
+            (_, _, true, _) if test_data => "EaClip · 测试档不可选",
+            (_, _, true, true) => "需 EaClip 和连接器",
+            (_, _, true, _) => "需 EaClip",
+            (_, _, _, true) => "需浏览器连接器",
+            _ => "暂不可选",
+        }
+    }
 }
 
 /// 已保存的动作优先于预设。不同位置的同一动作只列一次，同名但步骤不同则分别列出。
 fn candidates(wheels: &Wheels, bindings: &[Binding], group: &ExternalGroup) -> Vec<Candidate> {
-    let mut choices = Vec::<Candidate>::new();
-    let mut add = |label: &str, action: &ActionSpec, origin: String| {
-        if !choices.iter().any(|choice| choice.action == *action) {
-            choices.push(Candidate {
-                title: label.to_owned(),
-                origin,
-                action: action.clone(),
-            });
-        }
-    };
-    for (index, wheel) in wheels.wheels.iter().enumerate() {
-        for (layout, slots) in layouts(wheel) {
-            let layout = layout.unwrap_or("通用");
-            for (slot_index, slot) in slots.iter().enumerate() {
-                if can_copy(&slot.action) && group.labels.contains(slot.label.trim()) {
-                    add(
-                        &slot.label,
-                        &slot.action,
-                        format!(
-                            "轮盘 {} · {} · {layout} · 槽位 {}",
-                            index + 1,
-                            wheel.name,
-                            slot_index + 1
-                        ),
-                    );
-                }
-            }
-        }
-    }
-    for binding in bindings {
-        if can_copy(&binding.action) && group.labels.contains(binding.message.trim()) {
-            add(
-                &binding.message,
-                &binding.action,
-                format!("触发器 #{}", binding.spec.id),
-            );
-        }
-    }
-    for (label, preset) in &WHEEL_PRESETS {
-        if group.labels.contains(*label)
-            || (matches!(preset, super::Preset::OpenSelection) && group.labels.contains("打开网页"))
-        {
-            add(label, &preset_action(preset), "内置预设".into());
-        }
-    }
-    for verb in WHEEL_VERBS {
-        let label = verb.wheel_label();
-        if group.labels.contains(label) {
-            add(
-                label,
-                &ActionSpec::Plugin(PluginActionRef::eaclip(verb)),
-                "EaClip 插件".into(),
-            );
-        }
-    }
-    for link in chrome_links::LINKS {
-        if group.labels.iter().any(|label| link.matches(label)) {
-            add(link.label, &link.action(), "Chrome · 内置网页复制".into());
-        }
-    }
-    choices
+    Catalog::new(wheels, bindings).choices(group)
 }
 
 fn step_summary(step: &LocalStep) -> String {
@@ -284,6 +288,7 @@ pub(crate) struct ReplacementPanel {
     all_layouts: bool,
     matching_only: bool,
     review: Option<Review>,
+    batch: Option<Batch>,
 }
 
 impl ReplacementPanel {
@@ -296,6 +301,9 @@ impl ReplacementPanel {
     }
 
     pub(crate) fn scroll_id(&self) -> &'static str {
+        if let Some(batch) = &self.batch {
+            return batch.scroll_id();
+        }
         match &self.review {
             None if self.all_layouts && self.matching_only => "wheel-external-all-matches",
             None if self.all_layouts => "wheel-external-all",
@@ -441,14 +449,18 @@ impl Workspace {
         let next_panel = ReplacementPanel {
             all_layouts: panel.all_layouts,
             matching_only: panel.matching_only,
-            review: None,
+            ..Default::default()
         };
         let mut proposed = self.wheels.clone();
         match review.apply(&mut proposed, index, self.triggers.bindings(), |action| {
             self.replacement_unavailable(action)
         }) {
             Ok(count) => {
-                if self.commit_wheels(proposed, cx) {
+                let from_binding = review
+                    .choice
+                    .as_ref()
+                    .is_some_and(|choice| choice.from_binding);
+                if self.commit_replacements(proposed, from_binding, cx) {
                     self.wheel_replacements = Some(next_panel);
                     self.status =
                         format!("已替换 {count} 个格子的外部动作，名称、位置和场景已保留。");
@@ -467,6 +479,9 @@ impl Workspace {
         let Some(state) = &self.wheel_replacements else {
             return div();
         };
+        if let Some(batch) = &state.batch {
+            return self.external_batch(batch, cx);
+        }
         let title = match &state.review {
             None => "外部动作",
             Some(review) if review.choice.is_some() => "核对替换",
@@ -557,41 +572,32 @@ impl Workspace {
         if groups.is_empty() {
             return list.child(caption("所选范围内没有外部动作。"));
         }
-        let mut names: HashSet<_> = self
-            .wheels
-            .wheels
+        let catalog = Catalog::new(&self.wheels, self.triggers.bindings());
+        let offers: Vec<_> = groups
             .iter()
-            .flat_map(layouts)
-            .flat_map(|(_, slots)| slots)
-            .filter(|slot| can_copy(&slot.action))
-            .map(|slot| slot.label.trim())
-            .chain(
-                self.triggers
-                    .bindings()
-                    .iter()
-                    .filter(|binding| can_copy(&binding.action))
-                    .map(|binding| binding.message.trim()),
-            )
-            .chain(WHEEL_PRESETS.iter().map(|(name, _)| *name))
-            .collect();
-        for verb in WHEEL_VERBS {
-            names.insert(verb.wheel_label());
-        }
-        names.insert("打开网页");
-        let matches = |group: &ExternalGroup| {
-            group.labels.iter().any(|label| {
-                names.contains(label.as_str())
-                    || chrome_links::LINKS.iter().any(|link| link.matches(label))
+            .map(|group| {
+                let mut offer = Offer::default();
+                catalog.visit(group, |action| {
+                    offer.include(action, self.replacement_unavailable(action).is_none());
+                });
+                offer
             })
-        };
-        let available = groups.iter().filter(|group| matches(group)).count();
+            .collect();
+        let matched = offers.iter().filter(|offer| offer.matched).count();
+        let available = offers.iter().filter(|offer| offer.available).count();
         let count: usize = groups.iter().map(|group| group.count).sum();
         let mut list = list
             .child(caption(format!(
-                "共 {} 项 · {count} 格 · {available} 项有候选",
+                "共 {} 项 · {count} 格 · {matched} 项有候选 · {available} 项可选",
                 groups.len()
             )))
-            .when(available > 0 || matching_only, |list| {
+            .when(!state.all_layouts && available >= 2, |list| {
+                list.child(
+                    button("external-batch", "批量替换", Tone::Primary, true)
+                        .on_click(cx.listener(|this, _, _, cx| this.start_external_batch(cx))),
+                )
+            })
+            .when(matched > 0 || matching_only, |list| {
                 list.child(
                     small(button(
                         "external-filter",
@@ -611,13 +617,12 @@ impl Workspace {
                     })),
                 )
             });
-        for (index, group) in groups.into_iter().enumerate() {
-            let matched = matches(&group);
-            if matching_only && !matched {
+        for (index, (group, offer)) in groups.into_iter().zip(offers).enumerate() {
+            if matching_only && !offer.matched {
                 continue;
             }
             let id = wheel.id.clone();
-            let hint = if matched { " · 有候选" } else { "" };
+            let hint = offer.hint(self.test_data);
             let detail = format!("{} · {}", group.provider(), group.layouts.join("、"));
             list = list.child(
                 card()
@@ -628,7 +633,12 @@ impl Workspace {
                     .hover(|s| s.border_color(rgb(theme::ACCENT)))
                     .tooltip(theme::text_tooltip(detail.clone().into()))
                     .child(lines(
-                        format!("{}. {} · {} 格{hint}", index + 1, group.label, group.count),
+                        format!(
+                            "{}. {} · {} 格 · {hint}",
+                            index + 1,
+                            group.label,
+                            group.count
+                        ),
                         detail,
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -701,7 +711,7 @@ impl Workspace {
         } else {
             let choices = candidates(&self.wheels, self.triggers.bindings(), group);
             if choices.is_empty() {
-                panel = panel.child(caption("暂无候选。关闭后可选择对应格子更换动作。"));
+                panel = panel.child(caption("暂无候选。可在轮盘中手动更换或移除原动作。"));
             } else {
                 panel = panel
                     .child(section_title("替换候选 · 点击预览"))
@@ -731,29 +741,7 @@ impl Workspace {
                 );
             }
         }
-        panel = panel.child(section_title("涉及的布局与格子"));
-        for (layout, slots) in layouts(&review.wheel) {
-            for (index, slot) in slots.iter().enumerate().filter(|(_, slot)| {
-                group.scope.includes(layout, slot) && slot.action == group.action
-            }) {
-                let layout = layout.unwrap_or("通用");
-                let scene = slot
-                    .scene
-                    .as_ref()
-                    .map(|name| format!(" · 场景 {name}"))
-                    .unwrap_or_default();
-                panel = panel.child(
-                    caption(format!(
-                        "{layout} · 槽位 {} · {}{scene}",
-                        index + 1,
-                        slot.label
-                    ))
-                    .w_full()
-                    .overflow_hidden(),
-                );
-            }
-        }
-        panel
+        panel.child(self.external_locations(review, cx))
     }
 }
 
@@ -763,7 +751,7 @@ mod tests {
     use crate::shortcut::ShortcutAction;
     use crate::wheels::{WheelActionRef, WheelPosition};
 
-    fn external(arg: &str, disabled: Option<&str>) -> ActionSpec {
+    pub(super) fn external(arg: &str, disabled: Option<&str>) -> ActionSpec {
         ActionSpec::External(ExternalAction {
             provider: "测试工具".into(),
             command: CommandAction {
