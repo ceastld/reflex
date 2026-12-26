@@ -28,6 +28,8 @@ node tools/script-project.mjs create --runtime script --binary $app --config $co
 
 ## 入口和相对模块
 
+要写带勾选、按钮和动态列表的窗口，可从 [JSX 示例](../examples/actions/interactive-ui/)复制 Node 动作包。使用内置 `reflex/ui`，详见[交互窗口](ACTION_PACKAGES.md#jsx-交互窗口)。应用的“新建脚本”创建轻量工程，不能直接运行 JSX。
+
 | 运行时 | ESM 入口 | SDK 调用 |
 | --- | --- | --- |
 | Node | `export default async function main(ctx)` | 返回 Promise，需要等待结果 |

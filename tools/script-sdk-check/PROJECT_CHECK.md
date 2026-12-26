@@ -7,7 +7,7 @@ npm ci --prefix tools/script-sdk-check --ignore-scripts --no-audit --no-fund
 node tools/script-sdk-check/check-project-types.mjs "D:\Actions\my-script"
 ```
 
-同一命令读取明确工程中的 `action.json`、`jsconfig.json` 与同包 SDK（优先 `sdk/api.d.ts`，缺失时使用根目录 `api.d.ts`）。清单中的 Node 与轻量入口及其依赖都参与同一受限 TypeScript 工程；轻量 `.mjs` 另检查静态导入图和`main` 具名导出，旧 `.js` 检查函数体协议的 `main` 绑定与语法依赖，Node `.js/.mjs/.cjs` 复用现有 Node 默认导出分析。成功退出0，有类型错误、静态环境错误或工程错误退出1。它只做静态检查，不创建、修补或覆盖工程文件，不执行模块初始化器或入口，也不启动应用、宿主或编辑器。
+同一命令读取明确工程中的 `action.json`、`jsconfig.json` 与同包 SDK。优先使用 `sdk/api.d.ts`，缺失时使用根目录 `api.d.ts`。当所有脚本入口都是 Node `.jsx` 时，也支持只携带根目录 `ui.d.ts` 的[交互界面工程](../../examples/actions/interactive-ui/)。清单中的 Node 与轻量入口及其依赖都参与受限 TypeScript 工程。轻量 `.mjs` 另检查静态导入图和 `main` 具名导出，旧 `.js` 检查函数体协议的 `main` 绑定与语法依赖，Node `.js/.mjs/.cjs/.jsx` 复用现有 Node 默认导出分析。成功退出 0，有类型错误、静态环境错误或工程错误退出 1。工具只做静态检查，不创建、修补或覆盖工程文件，不执行模块初始化器或入口，也不启动应用、宿主或编辑器。
 
 原有 `compilerVersion/project/entries/diagnostics/checkedFiles/runtimeExecuted/filesModified` 字段保留；`diagnostics` 仍是 TypeScript 原数值诊断代码及工程内文件名、行列。新增 `environmentDiagnostics` 保存模块和入口诊断，`category` 分别是 `modules/entry`，代码为字符串。顶层 `passed` 要求类型和静态环境检查都没有错误，`staticEnvironmentPassed` 单独表示后者；警告不改变退出码。
 

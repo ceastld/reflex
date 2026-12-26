@@ -36,7 +36,7 @@ const LIMIT: usize = 512 * 1024;
 const RESPONSE_LIMIT: usize = 512 * 1024;
 const BROWSER_RESPONSE_LIMIT: usize = 32 * 1024 * 1024 + 1024;
 const CLIENTS: usize = 4;
-const METHODS: [&str; 52] = [
+const METHODS: [&str; 53] = [
     "mouse.left_down",
     "mouse.left_up",
     "actions.stop_other_instances",
@@ -53,6 +53,7 @@ const METHODS: [&str; 52] = [
     "fs.read_directory",
     "fs.sort_logical_paths",
     "ui.choose",
+    "ui.render_frame",
     "ui.notify",
     "ui.open_history",
     "ui.toggle_history",
@@ -476,6 +477,7 @@ impl NativeBridge {
                             || request.method == "clipboard.write_files"
                             || opening
                             || request.method == "ui.choose"
+                            || request.method == "ui.render_frame"
                             || matches!(
                                 request.method.as_str(),
                                 "target.capture_foreground"
@@ -1133,7 +1135,7 @@ mod window_bridge_tests {
             available: false,
             calls: AtomicUsize::new(0),
         };
-        assert_eq!(METHODS.len(), 52);
+        assert_eq!(METHODS.len(), 53);
         for method in WINDOW {
             assert!(METHODS.contains(&method));
             let response = exchange(&host, method, json!({}), &CancellationToken::new());

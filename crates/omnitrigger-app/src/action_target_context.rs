@@ -18,14 +18,16 @@ fn is_action_argument(flag: &str) -> bool {
     is_action_command(flag)
         || matches!(
             flag,
-            "--target-context" | "--stream-action-events" | "--with-action-state"
+            "--target-context" | "--stream-action-events" | "--with-action-state" | "--with-ui"
         )
 }
 
 pub fn action_cli_requested(arguments: &[String]) -> bool {
-    arguments
-        .iter()
-        .any(|arg| is_action_argument(arg) || arg.starts_with("--with-action-state="))
+    arguments.iter().any(|arg| {
+        is_action_argument(arg)
+            || arg.starts_with("--with-action-state=")
+            || arg.starts_with("--with-ui=")
+    })
 }
 
 pub fn validate_cli(arguments: &[String]) -> Result<(), String> {
@@ -40,7 +42,10 @@ pub fn validate_cli(arguments: &[String]) -> Result<(), String> {
         }
         if matches!(
             flag,
-            "--list-package-actions" | "--stream-action-events" | "--with-action-state"
+            "--list-package-actions"
+                | "--stream-action-events"
+                | "--with-action-state"
+                | "--with-ui"
         ) {
             index += 1;
             continue;
@@ -68,6 +73,9 @@ pub fn validate_cli(arguments: &[String]) -> Result<(), String> {
     }
     if seen.contains("--with-action-state") && !seen.contains("--run-action") {
         return Err("--with-action-state 只能用于 --run-action，且不接受参数值。".into());
+    }
+    if seen.contains("--with-ui") && !seen.contains("--run-action") {
+        return Err("--with-ui 只能用于 --run-action，且不接受参数值。".into());
     }
     if (seen.contains("--target-context") || seen.contains("--stream-action-events"))
         && !seen.contains("--run-action")
@@ -286,6 +294,23 @@ mod tests {
             "t.json".into()
         ])
         .is_ok());
+    }
+
+    #[test]
+    fn interactive_window_is_explicit_and_run_only() {
+        let valid = |args: &[&str]| {
+            validate_cli(&args.iter().map(|x| x.to_string()).collect::<Vec<_>>()).is_ok()
+        };
+        assert!(valid(&["--run-action", "call.json", "--with-ui"]));
+        assert!(!valid(&["--check-action", "call.json", "--with-ui"]));
+        assert!(!valid(&[
+            "--run-action",
+            "call.json",
+            "--with-ui",
+            "--with-ui"
+        ]));
+        assert!(!valid(&["--run-action", "call.json", "--with-ui=true"]));
+        assert!(!valid(&["--with-ui"]));
     }
 
     #[test]

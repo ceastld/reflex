@@ -578,6 +578,41 @@ node tools/script-sdk-check/check-fs-stat.mjs target/debug/omnitrigger.exe
 
 可在命令末尾追加已构建的轻量宿主 EXE 路径，逐个验证真实脚本到原生元数据的调用。已安装旧宿主和已有工程的 SDK 快照需要更新后才能使用新接口。
 
+### JSX 交互窗口
+
+Node 动作可以从 `reflex/ui` 导入组件，用 JSX 描述一个原生窗口。在清单中指定 `"runtime":"node","entry":"main.jsx"`。使用支持 `node:module.registerHooks` 的 Node.js（推荐 22.15 以上的 22.x 或 24.x）。在动作包目录运行 `npm install --ignore-scripts --save-exact typescript@5.9.3`。应用不会下载编译器，也无需安装名为 `reflex` 的 npm 包。
+
+```jsx
+import { Stack, H2, Checkbox, Button, useState, render, close } from "reflex/ui";
+
+function App() {
+  const [checked, setChecked] = useState(false);
+  return <Stack>
+    <H2>{checked ? "已选中" : "请选择"}</H2>
+    <Checkbox checked={checked} onChange={setChecked}>包含说明</Checkbox>
+    <Button onClick={() => close({checked})}>完成</Button>
+  </Stack>;
+}
+
+export default ctx => render(ctx, <App/>, {title: "导出选项"});
+```
+
+在桌面端从动作库选择已有动作包并运行草稿，或用 `--run-action <调用文件> --with-ui` 启动独立窗口。两种方式都会真实执行脚本，请仅运行可信的动作。命令行省略 `--with-ui` 时不启动界面，调用 `render` 会报告 `ui_unavailable`。[示例包](../examples/actions/interactive-ui/)含可运行的清单、调用文件、编辑器声明和试用步骤。
+
+| 用途 | 组件和属性 |
+| --- | --- |
+| 布局 | `Stack` 纵排，`Row` 横排并换行，`Card`、`CardHeader`、`CardBody` 组合成卡片。可设整数 `gap`，范围 0–48 像素。用 `Divider` 分隔。 |
+| 内容 | `H1`、`H2`、`H3`、`Text`、`Pill`、`Code`。内容和交互组件可设 `tone`，可选 `default`、`muted`、`accent`、`success`、`warning`、`danger`。 |
+| 交互 | `Checkbox` 的 `onChange` 或 `onCheckedChange` 收到新布尔值。传 `checked` 时由脚本更新，省略时由组件保存。标签用子内容或 `label`。 `Button` 接收 `onClick`。 `Link` 点击时通过 `ctx.open` 打开 `href` 指定的 HTTP(S) 地址。控件支持 `disabled`，不可互相嵌套。 |
+
+函数组件同步返回内容，支持片段、条件表达式、数组和嵌套组件。用 `map` 生成列表时给每项指定稳定且同级唯一的 `key`，重排后状态会跟随该项。省略时按位置匹配。组件移除后清除其状态。每次渲染须按同一顺序调用 `useState`，可用 `setCount(n => n + 1)` 连续更新。
+
+回调可用 `async` 并等待动作 API。回调完成后在原窗口刷新，期间不接收重复提交。计时器单独调用状态更新不会主动刷新。事件中返回 `close(value)` 结束交互，`render` 的 Promise 返回该值。按 Esc 或关闭窗口返回 `null`。Tab 和 Shift+Tab 移动焦点，空格或 Enter 激活。用方向键或翻页键滚动。
+
+这里只支持列出的组件与状态接口，不加载浏览器、HTML、CSS 或 React DOM。JSX 入口和包内相对导入的 `.jsx` 在运行时转换，普通 `.mjs` 也可直接导入 `createElement` 和组件，无需 TypeScript。轻量脚本暂不支持该模块。
+
+界面与选择菜单、脚本历史窗口共用交互名额，冲突时返回 `ui_busy`。每帧最多 48 KiB、512 个节点、24 层，标题为 1–128 个 UTF-16 单元的单行文本。每次显示、刷新和主动关闭都会消耗一次本机调用，和其它本机 API 共用每个动作 128 次的上限。等待操作计入 Node 动作的 60 秒总时限。超时、调用取消或宿主断开时回收窗口。界面仅传递组件数据和事件编号，回调在动作进程执行。
+
 ### 原生通知
 
 应用界面中的脚本可调用 `ctx.ui.notify({message, title?, level?, placement?, durationMs?})`，提交一个不抢焦点、鼠标透传的纯文本通知。Node 使用 `await`；轻量脚本同步返回。它不创建定时或事件触发器。

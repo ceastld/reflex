@@ -7,10 +7,7 @@ impl NativeHost for NoFallback {
 }
 #[test]
 fn directory_method_is_dispatched_before_any_ui_or_inner_host_work() {
-    let host = Host {
-        inner: NoFallback,
-        target: None,
-    };
+    let host = Host::new(NoFallback, None);
     let error = host
         .call_with_deadline(
             "fs.read_directory",

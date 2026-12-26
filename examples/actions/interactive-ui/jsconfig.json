@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "checkJs": true, "strict": true, "noEmit": true,
+    "target": "ES2022", "lib": ["ES2022"], "types": [],
+    "module": "ESNext", "moduleResolution": "Bundler",
+    "jsx": "react-jsx", "jsxImportSource": "reflex/ui",
+    "paths": {
+      "reflex/ui": ["./ui.d.ts"],
+      "reflex/ui/jsx-runtime": ["./ui.d.ts"]
+    }
+  },
+  "include": ["*.jsx", "ui.d.ts"]
+}

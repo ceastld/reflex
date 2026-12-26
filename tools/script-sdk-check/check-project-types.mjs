@@ -103,15 +103,17 @@ export function checkProjectTypes(projectDirectory) {
     if(!['script','node'].includes(action?.runtime))continue;
     if(typeof action.entry!=='string'||!action.entry||isAbsolute(action.entry)||action.entry.includes('\0'))fail('project_entry_invalid');
     const entry=resolve(root,action.entry);
-    const extensions=action.runtime==='node'?['.js','.mjs','.cjs']:['.js','.mjs'];
+    const extensions=action.runtime==='node'?['.js','.mjs','.cjs','.jsx']:['.js','.mjs'];
     if(!within(root,entry)||!extensions.includes(extname(entry)))fail('project_entry_invalid');
     entries.push(entry);
     (action.runtime==='node'?allNodeEntries:allScriptEntries).push(entry);
   }
   if(entries.length===0)fail('project_no_script_actions');
   let sdk;
-  // 两种已支持的包布局；只在缺失时尝试根目录，不扫描或吞掉元数据/UTF8拒绝。
-  for(const candidate of [join(root,'sdk/api.d.ts'),join(root,'api.d.ts')]) {
+  // 纯 JSX 工程可以只携带 UI 声明。仅在缺失时尝试下一个固定路径。
+  const candidates=[join(root,'sdk/api.d.ts'),join(root,'api.d.ts')];
+  if(entries.every(path=>extname(path)==='.jsx'))candidates.push(join(root,'ui.d.ts'));
+  for(const candidate of candidates) {
     try {read(candidate,512*1024);sdk=candidate;break;}
     catch(error){if(error?.code!=='ENOENT')throw error;}
   }

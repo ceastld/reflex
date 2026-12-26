@@ -1,4 +1,6 @@
 //! 脚本选择：工作线程有界等待，GPUI 线程创建、更新和关闭窗口。
+mod panel;
+mod preview;
 use crate::{message_input::MessageInput, theme};
 use gpui::{
     div, prelude::*, px, size, App, Bounds, Context, Entity, Focusable, KeyDownEvent, ScrollHandle,
@@ -10,6 +12,7 @@ use omnitrigger_actions::action_hint::{
 };
 use omnitrigger_actions::{ActionError, CancellationToken, NativeHost};
 use omnitrigger_windows::ScriptTargetSnapshot;
+pub use preview::run_interactive;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -129,10 +132,15 @@ impl Drop for Waiting {
 pub struct Host<H> {
     inner: H,
     target: Option<ScriptTargetSnapshot>,
+    panel: panel::Session,
 }
 impl<H> Host<H> {
     pub fn new(inner: H, target: Option<ScriptTargetSnapshot>) -> Self {
-        Self { inner, target }
+        Self {
+            inner,
+            target,
+            panel: panel::Session::default(),
+        }
     }
 }
 impl<H: NativeHost> NativeHost for Host<H> {
@@ -190,6 +198,9 @@ impl<H: NativeHost> NativeHost for Host<H> {
             Err(hint_fault("ui_hint_scope_expired", "not_started"))
         } else if method == "ui.choose" {
             choose(params, cancellation, deadline, self.target)
+        } else if method == "ui.render_frame" {
+            self.panel
+                .submit(params, cancellation, deadline, self.target)
         } else {
             self.inner
                 .call_with_deadline(method, params, cancellation, deadline)
@@ -456,6 +467,7 @@ pub fn init(test_data: bool, cx: &mut App) {
         .expect("script UI broker") = Some(broker);
     cx.spawn(async move |cx| {
         let mut active: Option<(WindowHandle<Chooser>, Arc<AtomicBool>)> = None;
+        let mut panel = panel::Active::default();
         let mut history_active: Option<(WindowHandle<crate::Workspace>, HistorySlot)> = None;
         let mut history_toggle: Option<HistoryToggleRequest> = None;
         let mut deferred: Option<UiRequest> = None;
@@ -464,6 +476,7 @@ pub fn init(test_data: bool, cx: &mut App) {
             let mut chooser_activation = None;
             if cx
                 .update(|cx| {
+                    panel.reap(cx);
                     if let Some((handle, _)) = &history_active {
                         let closed = handle.update(cx, |view, window, _| {
                             if view.text_history.popup_close_ready() {
@@ -519,6 +532,10 @@ pub fn init(test_data: bool, cx: &mut App) {
                         return;
                     };
                     let request = match request {
+                        UiRequest::Panel(frame) => {
+                            chooser_activation = panel.present(*frame, cx);
+                            return;
+                        }
                         UiRequest::ActionHint(request) => { dispatch_action_hint(request, cx); return; }
                         UiRequest::Choose(request) => request,
                         UiRequest::ToggleHistory(request) => {
@@ -790,6 +807,7 @@ impl Render for Chooser {
 
 enum UiRequest {
     ActionHint(ActionHintRequest),
+    Panel(Box<panel::Frame>),
     Choose(Request),
     History(HistoryRequest),
     ToggleHistory(HistoryToggleRequest),

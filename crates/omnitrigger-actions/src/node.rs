@@ -20,6 +20,7 @@ use std::{
 };
 
 const HOST: &str = include_str!("../runtime/host.mjs");
+const UI: &str = include_str!("../runtime/ui.mjs");
 const ACTIONS_API: &str = include_str!("../runtime/actions-api.js");
 const STATE_API: &str = include_str!("../runtime/state-api.js");
 const DESKTOP_API: &str = include_str!("../runtime/desktop-api.js");
@@ -214,7 +215,8 @@ impl NodeRuntime {
             "{DESKTOP_API}\n{BROWSER_API}\n{HISTORY_API}\n{PROCESS_CAPTURE_API}\n{ACTIONS_API}\n{STATE_API}\n{HOST}"
         );
         // 内置宿主也不能放进 --eval：Windows 的命令行长度上限会限制 SDK 扩展。
-        let host_file = TemporaryHostFile::write(&scratch, &host_source)?;
+        let host_file = TemporaryHostFile::write(&scratch, "host.mjs", &host_source)?;
+        let _ui_file = TemporaryHostFile::write(&scratch, "ui.mjs", UI)?;
         command
             .arg(&host_file.0)
             .current_dir(&root)
@@ -569,8 +571,8 @@ fn read_response(path: &Path, invocation_id: u64) -> Result<Value, ActionError> 
 struct TemporaryHostFile(PathBuf);
 
 impl TemporaryHostFile {
-    fn write(directory: &ResponseDirectory, source: &str) -> Result<Self, ActionError> {
-        let path = directory.0.join("host.mjs");
+    fn write(directory: &ResponseDirectory, name: &str, source: &str) -> Result<Self, ActionError> {
+        let path = directory.0.join(name);
         let failure = |error: std::io::Error| {
             let mut failure =
                 ActionError::new("runtime_io", format!("无法准备 Node 临时宿主：{error}"));
@@ -707,6 +709,75 @@ mod tests {
             assert_eq!(fault.code, if pre_cancel { "cancelled" } else { "timeout" });
             assert_eq!(fault.effect_state.as_deref(), Some("not_started"));
         }
+    }
+
+    #[test]
+    fn ui_module_rerenders_and_closes_without_a_desktop_target() {
+        let mut node = Command::new("node");
+        node.args([
+            "-e",
+            "process.exit(require('node:module').registerHooks ? 0 : 1)",
+        ]);
+        hide_window(&mut node);
+        if !node.status().is_ok_and(|status| status.success()) {
+            return;
+        }
+        #[derive(Default)]
+        struct PanelHost(std::sync::Mutex<Vec<Value>>);
+        impl NativeHost for PanelHost {
+            fn native_context_available(&self) -> bool {
+                false
+            }
+            fn call(&self, _: &str, _: Value, _: &CancellationToken) -> Result<Value, ActionError> {
+                panic!("窗口调用必须保留外层时限")
+            }
+            fn call_with_deadline(
+                &self,
+                method: &str,
+                params: Value,
+                cancellation: &CancellationToken,
+                deadline: Instant,
+            ) -> Result<Value, ActionError> {
+                assert_eq!(method, "ui.render_frame");
+                assert!(!cancellation.is_cancelled());
+                assert!(deadline > Instant::now());
+                let mut frames = self.0.lock().unwrap();
+                frames.push(params.clone());
+                if params == json!({"close":true}) {
+                    return Ok(json!({"status":"closed"}));
+                }
+                assert!(frames.len() <= 2);
+                Ok(json!({"status":"event","id":params["root"]["id"]}))
+            }
+        }
+        let fixture = Fixture::new(
+            r#"import {createElement, Button, render, useState, close} from 'reflex/ui';
+            function Counter() {
+                const [count, setCount] = useState(0);
+                return createElement(Button, {onClick:() => count ? close(count) : setCount(n => n+1)}, count);
+            }
+            export default ctx => render(ctx, createElement(Counter), {title:'计数'});"#,
+            json!({}),
+        );
+        let host = PanelHost::default();
+        let output = NodeRuntime::default()
+            .execute_with_host(
+                &fixture.action,
+                &context(),
+                &CancellationToken::new(),
+                Some(&host),
+            )
+            .unwrap();
+        assert_eq!(output, 1);
+        let frames = host.0.lock().unwrap();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0]["title"], "计数");
+        assert_eq!(frames[0]["root"]["children"][0]["text"], "0");
+        assert_eq!(frames[1]["root"]["children"][0]["text"], "1");
+        assert_eq!(frames[2], json!({"close":true}));
+        let error = fixture.run().unwrap_err();
+        assert_eq!(error.code, "ui_unavailable");
+        assert_eq!(error.method.as_deref(), Some("ui.render_frame"));
     }
 
     #[test]

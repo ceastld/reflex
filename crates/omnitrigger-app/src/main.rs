@@ -6426,6 +6426,7 @@ fn main() {
                  --config <路径>     使用指定配置文件\n\
                  --reflex guide      获取 AI 定制协议与示例\n\
                  --check-config      检查配置并退出\n\
+                 --run-action <文件> --with-ui  运行动作并允许交互窗口\n\
                  --profile-export-zip <文件.zip>  导出所选配置档和已登记子档\n\
                  --version           显示版本并退出\n\
                  --build-version     显示产品版本及构建时记录的提交并退出\n\
@@ -6444,6 +6445,14 @@ fn main() {
     }
     // 配置档参数先于其他入口取出：确定数据根、处理打包重定向，配置档命令在此退出。
     let (profile_startup, _profile_in_use) = profiles::startup(&mut arguments);
+    let interactive = arguments
+        .iter()
+        .any(|arg| arg == "--with-ui" || arg.starts_with("--with-ui="));
+    if interactive {
+        if let Err(error) = action_target_context::validate_cli(&arguments) {
+            reject_cli_arguments(&error);
+        }
+    }
     if let Some(result) = legacy_local_source::cli(&arguments) {
         match result {
             Ok(message) => println!("{message}"),
@@ -6611,7 +6620,15 @@ fn main() {
         }
         return;
     }
-    if let Some(result) = action_packages::cli(&arguments, profile_startup.test_data, None) {
+    let action_result = if interactive {
+        Some(script_ui::run_interactive(
+            arguments.clone(),
+            profile_startup.test_data,
+        ))
+    } else {
+        action_packages::cli(&arguments, profile_startup.test_data, None)
+    };
+    if let Some(result) = action_result {
         match result {
             Ok(text) => println!("{text}"),
             Err(error) => {

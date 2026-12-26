@@ -70,6 +70,7 @@ $guide.guide
 | --- | --- |
 | `--check-action <调用文件>` | 只读检查动作包调用结构、包身份和契约版本，不执行 JS 或安装 Hook。 |
 | `--run-action <调用文件>` | 真实执行动作包调用并返回结构化结果，不安装 Hook。调用文件形态见[动作包说明](ACTION_PACKAGES.md)。 |
+| `--run-action <调用文件> --with-ui` | 运行动作时提供独立的交互窗口，等待脚本返回后退出。适合调试 [JSX 界面](ACTION_PACKAGES.md#jsx-交互窗口)。不启动工作区或安装 Hook。 |
 | `--preview-system-hud brightness\|volume` | 预览本软件自有浮层外观约 30 秒，可带 `--percent 0–100`、`--point x,y`；`volume` 也仅为外观预览，不安装 Hook 或读取、写入硬件数值。 |
 | `--smoke-test` | 安装并卸载真实 Hook 后退出，需要交互式 Windows 桌面。 |
 

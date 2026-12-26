@@ -1,8 +1,10 @@
 // OmniTrigger JavaScript host API v1. Trusted local code; this is not a sandbox.
 import { spawn } from 'node:child_process';
-import { writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import * as nodeModule from 'node:module';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { createInterface } from 'node:readline';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createConnection } from 'node:net';
 
 const LIMIT = 64 * 1024;
@@ -16,7 +18,7 @@ let browserConnection;
 let browserDeadline;
 const browserPending = new Set();
 const nativeSockets = new Set();
-const nativeMethods = new Set(['mouse.left_down','mouse.left_up','state.read','state.compare_and_swap','actions.stop_other_instances','system.open','system.open_file_in_parent','process.capture','history.list','history.get','history.append','history.remove','fs.stat','fs.read_directory','fs.sort_logical_paths','ui.choose','ui.notify','ui.open_history','ui.toggle_history','ui.action_hint','browser.profiles','browser.call','target.info','target.context','target.capture_foreground','target.keyboard.shortcut','target.keyboard.text',
+const nativeMethods = new Set(['mouse.left_down','mouse.left_up','state.read','state.compare_and_swap','actions.stop_other_instances','system.open','system.open_file_in_parent','process.capture','history.list','history.get','history.append','history.remove','fs.stat','fs.read_directory','fs.sort_logical_paths','ui.choose','ui.render_frame','ui.notify','ui.open_history','ui.toggle_history','ui.action_hint','browser.profiles','browser.call','target.info','target.context','target.capture_foreground','target.keyboard.shortcut','target.keyboard.text',
   'keyboard.shortcut','keyboard.sequence','keyboard.text','win32_edit.replace_selection','raishot.resident.find','raishot.resident.region','raishot.capture_result','raishot.release_result','selection.copy','selection.copy_data','selection.read_text','explorer.context','clipboard.read','clipboard.read_data','clipboard.write','clipboard.write_files','window.action','window.geometry','window.set_rect','pointer.state','pointer.root','target.handoff_pointing_root','window.drag','display.brightness_step','audio.volume_adjust']);
 let nativePending;
 let nativePendingMethod;
@@ -52,6 +54,55 @@ const initial = new Promise((resolve, reject) => {
 
 function checkCancelled() {
   if (controller.signal.aborted) throw controller.signal.reason;
+}
+
+// 每次调用独立的 Node 进程。普通 JS 不加载编译器，JSX 只使用作者包自己的依赖。
+function registerUiModules({package_root: root, entry_path: entry}) {
+  if (typeof nodeModule.registerHooks !== 'function') {
+    if (entry.endsWith('.jsx')) throw fault('jsx_unavailable', 'JSX 入口需要 Node.js 22.15 或更高版本。');
+    return;
+  }
+  const uiUrl = new URL('./ui.mjs', import.meta.url).href;
+  let ts;
+  nodeModule.registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === 'reflex/ui' || specifier === 'reflex/ui/jsx-runtime') {
+        return {url:uiUrl, shortCircuit:true};
+      }
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      if (!url.startsWith('file:') || !new URL(url).pathname.endsWith('.jsx')) return next(url, context);
+      const fileName = fileURLToPath(url);
+      const name = relative(root, fileName);
+      if (isAbsolute(name) || name.startsWith('..' + sep) || name.split(sep).includes('node_modules')) {
+        return next(url, context);
+      }
+      if (!ts) {
+        try {
+          const require = nodeModule.createRequire(join(root, 'package.json'));
+          ts = require(join(root, 'node_modules', 'typescript'));
+        } catch {
+          throw fault('jsx_unavailable', '无法加载动作包的 JSX 编译器。请在包目录安装 typescript@5.9.3。');
+        }
+        process.setSourceMapsEnabled(true);
+      }
+      const result = ts.transpileModule(readFileSync(fileName, 'utf8'), {
+        fileName, reportDiagnostics:true,
+        compilerOptions:{
+          target:ts.ScriptTarget.ES2022, module:ts.ModuleKind.ESNext,
+          jsx:ts.JsxEmit.ReactJSX, jsxImportSource:'reflex/ui', inlineSourceMap:true,
+        },
+      });
+      const problem = result.diagnostics?.find(item => item.category === ts.DiagnosticCategory.Error);
+      if (problem) {
+        const at = problem.file?.getLineAndCharacterOfPosition(problem.start ?? 0);
+        const where = at ? `${name}:${at.line + 1}:${at.character + 1}` : name;
+        throw fault('jsx_compile', where + ' ' + ts.flattenDiagnosticMessageText(problem.messageText, '\n'));
+      }
+      return {format:'module', source:result.outputText, shortCircuit:true};
+    },
+  });
 }
 
 function browserOptions(options, profiles = false) {
@@ -119,7 +170,8 @@ function nativeCall(method, params) {
   const ownedMouse = method === 'mouse.left_down' || method === 'mouse.left_up';
   const actionControl = method === 'actions.stop_other_instances' || method === 'state.read' || method === 'state.compare_and_swap';
   const actionHint = method === 'ui.action_hint';
-  const historyUi = method === 'ui.open_history' || method === 'ui.toggle_history' || actionHint;
+  const renderFrame = method === 'ui.render_frame';
+  const trackedUi = renderFrame || method === 'ui.open_history' || method === 'ui.toggle_history' || actionHint;
   const opening = method === 'system.open' || method === 'system.open_file_in_parent';
   const fileResult = method === 'raishot.capture_result' || method === 'raishot.release_result';
   const capture = method === 'process.capture' || fileResult;
@@ -141,13 +193,13 @@ function nativeCall(method, params) {
   if (ownedMouse && request.actions_scope !== true) return Promise.reject(fail('actions_unavailable','左键输入需要真实动作作用域。'));
   if (actionHint && request.actions_scope !== true) return Promise.reject(fail('ui_hint_scope_expired','版本提示需要当前服务调用作用域。'));
   if (!nativeMethods.has(method)) return Promise.reject(fail('invalid_input', '未提供此本机调用方法。'));
-  if ((historyUi || stat || data || history || capture || brightness || edit || actionControl) && controller.signal.aborted) return Promise.reject(fail(controller.signal.reason?.code === 'timeout' ? 'timeout' : 'cancelled'));
+  if ((trackedUi || stat || data || history || capture || brightness || edit || actionControl) && controller.signal.aborted) return Promise.reject(fail(controller.signal.reason?.code === 'timeout' ? 'timeout' : 'cancelled'));
   checkCancelled();
-  const ui = method === 'ui.choose' || method === 'ui.notify' || historyUi;
+  const ui = method === 'ui.choose' || method === 'ui.notify' || trackedUi;
   const unavailable = ui && request.native_error?.code === 'desktop_unavailable' ? 'ui_unavailable' : request.native_error?.code;
   const boundBrowser = method === 'browser.call' && request.browser_native_binding === true;
-  if (!request.native || !actionControl && !actionHint && !capture && !opening && !statPath && !boundBrowser && request.native_context_available === false) return Promise.reject(fail(actionControl ? 'actions_unavailable' : capture || brightness || edit ? 'native_bridge_unavailable' : history ? 'history_unavailable' : data ? 'native_bridge_unavailable' : stat ? 'fs_unavailable' : unavailable ?? (ui ? 'ui_unavailable' : 'desktop_unavailable'), request.native_error?.message ?? (ui ? '此 UI API 需要 OmniTrigger 应用界面。' : '此宿主没有提供本次调用的桌面上下文。')));
-  if (nativePending) return Promise.reject(fail(stat ? 'fs_busy' : method === 'ui.toggle_history' && ['ui.choose','ui.open_history','ui.toggle_history'].includes(nativePendingMethod) ? 'ui_busy' : (method === 'ui.notify' || historyUi) && nativePendingMethod === method ? 'ui_busy' : 'desktop_busy', '请 await 上一个本机调用，避免并发。'));
+  if (!request.native || !renderFrame && !actionControl && !actionHint && !capture && !opening && !statPath && !boundBrowser && request.native_context_available === false) return Promise.reject(fail(actionControl ? 'actions_unavailable' : capture || brightness || edit ? 'native_bridge_unavailable' : history ? 'history_unavailable' : data ? 'native_bridge_unavailable' : stat ? 'fs_unavailable' : unavailable ?? (ui ? 'ui_unavailable' : 'desktop_unavailable'), request.native_error?.message ?? (ui ? '此 UI API 需要 OmniTrigger 应用界面。' : '此宿主没有提供本次调用的桌面上下文。')));
+  if (nativePending) return Promise.reject(fail(stat ? 'fs_busy' : method === 'ui.toggle_history' && ['ui.choose','ui.render_frame','ui.open_history','ui.toggle_history'].includes(nativePendingMethod) ? 'ui_busy' : (method === 'ui.notify' || trackedUi) && nativePendingMethod === method ? 'ui_busy' : 'desktop_busy', '请 await 上一个本机调用，避免并发。'));
   if (nativeId >= 128) return Promise.reject(fail('desktop_call_limit', '单次动作最多调用 128 次桌面 API。'));
   const id = ++nativeId;
   let frame;
@@ -177,7 +229,7 @@ function nativeCall(method, params) {
       const reason = controller.signal.reason;
       if (opening && reason) { reason.method = method; reason.effectState = sent ? 'unknown' : 'not_started'; }
       if (opening || capture || brightness || edit || actionControl) return finish(fail(reason?.code === 'timeout' ? 'timeout' : 'cancelled', undefined, sent ? 'unknown' : 'not_started'));
-      if (method === 'ui.notify' || historyUi || stat || data || history || capture || brightness || edit || actionControl) {
+      if (method === 'ui.notify' || trackedUi || stat || data || history || capture || brightness || edit || actionControl) {
         if (typeof reason?.method !== 'string') reason.method = method;
         reason.effectState = stat || dataRead || historyRead ? 'not_started' : sent ? 'unknown' : 'not_started';
       }
@@ -185,10 +237,10 @@ function nativeCall(method, params) {
     };
     controller.signal.addEventListener('abort', aborted, {once:true});
     if (!strictUtf8) socket.setEncoding('utf8');
-    const timeout = fileResult ? (method === 'raishot.capture_result' ? Math.min(params.timeout_ms + 1500, 31500) : 5000) : capture ? Math.min(params.timeout_ms + 1500, 61500) : opening || method === 'ui.choose' || brightness ? 61000 : dataCopy ? 8000 : 5000;
-    socket.setTimeout(timeout, () => finish(fail(method === 'ui.notify' || historyUi || stat || data || history || capture || brightness || edit || actionControl ? 'timeout' : 'desktop_timeout', '本机调用未在等待时限内确认；不会自动重试。', sent ? 'unknown' : 'not_started')));
+    const timeout = fileResult ? (method === 'raishot.capture_result' ? Math.min(params.timeout_ms + 1500, 31500) : 5000) : capture ? Math.min(params.timeout_ms + 1500, 61500) : opening || method === 'ui.choose' || renderFrame || brightness ? 61000 : dataCopy ? 8000 : 5000;
+    socket.setTimeout(timeout, () => finish(fail(method === 'ui.notify' || trackedUi || stat || data || history || capture || brightness || edit || actionControl ? 'timeout' : 'desktop_timeout', '本机调用未在等待时限内确认；不会自动重试。', sent ? 'unknown' : 'not_started')));
     // 这些方法的总传输时限不被零碎数据延长，外层取消/时限仍优先生效。
-    if (historyUi || opening || stat || data || history || capture || brightness || edit || actionControl) methodTimer = setTimeout(() => finish(fail('timeout', undefined, sent ? 'unknown' : 'not_started')), timeout);
+    if (trackedUi || opening || stat || data || history || capture || brightness || edit || actionControl) methodTimer = setTimeout(() => finish(fail('timeout', undefined, sent ? 'unknown' : 'not_started')), timeout);
     socket.once('connect', () => {
       if (controller.signal.aborted) return aborted();
       sent = true;
@@ -303,12 +355,29 @@ async function openTargetWithMethod(method, ...args) {
 function openTarget(...args) { return openTargetWithMethod('system.open', ...args); }
 function openFileInParent(...args) { return openTargetWithMethod('system.open_file_in_parent', ...args); }
 
+function renderFrame(params) {
+  // 超大帧或孤立代理项会让本机桥在解析阶段断开。发送前检查同一份快照，不消耗调用编号。
+  let snapshot;
+  try {
+    const json = JSON.stringify(params, (_, value) => {
+      if (typeof value === 'string' && !value.isWellFormed()) throw new TypeError();
+      return value;
+    });
+    if (Buffer.byteLength(json) > 48 * 1024) throw new RangeError();
+    snapshot = JSON.parse(json);
+  } catch {
+    throw Object.assign(fault('invalid_input', '界面帧需要有效的 Unicode 和 JSON，大小最多 48 KiB。'),
+      {method:'ui.render_frame', effectState:'not_started'});
+  }
+  return nativeCall('ui.render_frame', snapshot);
+}
+
 const desktopApis = createDesktopApi(nativeCall);
 // Node 保持 Promise 契约；共享定义中的同步校验异常也转为拒绝。
 const asyncApi = api => Object.freeze(Object.fromEntries(Object.entries(api).map(([name, fn]) => [name, async (...args) => fn(...args)])));
 const desktop = asyncApi(desktopApis.desktop);
 const clipboard = Object.freeze({...asyncApi(desktopApis.clipboard), history:asyncApi(createClipboardHistoryApi(nativeCall))});
-const ui = asyncApi(desktopApis.ui);
+const ui = asyncApi({...desktopApis.ui, renderFrame});
 const fs = asyncApi(desktopApis.fs);
 
 function delay(milliseconds) {
@@ -452,6 +521,7 @@ try {
   timer = setTimeout(() => stop(fault('timeout', '动作超过运行时限；不会自动重试。')), request.timeout_ms);
   browserDeadline = Date.now() + request.timeout_ms;
   checkCancelled();
+  registerUiModules(request);
   const module = await import(pathToFileURL(request.entry_path).href);
   if (typeof module.default !== 'function') throw fault('invalid_entry', '动作入口必须 default 导出一个函数。');
   const ctx = Object.freeze({
