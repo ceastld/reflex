@@ -4,6 +4,7 @@ use serde_json::json;
 use settings::reflex::{self, Preview, Request};
 mod author;
 mod effects;
+mod paste;
 #[cfg(test)]
 mod tests;
 
@@ -94,6 +95,39 @@ fn sample(index: usize) -> Request {
 }
 
 impl Workspace {
+    fn can_paste_home(&self) -> bool {
+        self.page == Page::Home
+            && !self.recording
+            && self.home.job.is_none()
+            && self.home.edit.is_none()
+            && self.home.trial.is_none()
+            && self.home.draft.is_none()
+            && self.home.invalid.is_none()
+    }
+
+    fn paste_home(&mut self, cx: &mut Context<Self>) {
+        if !self.can_paste_home() {
+            return;
+        }
+        if !self.home.input.read(cx).text_ref().is_empty() {
+            self.home.notice = Some("请先处理或清空输入框里的需求，再粘贴方案。".into());
+        } else {
+            let text = cx.read_from_clipboard().and_then(|item| item.text());
+            let calls = self
+                .action_service
+                .catalog()
+                .actions
+                .iter()
+                .filter(|entry| entry.package_id == INCOGNITO_PACKAGE)
+                .map(action_packages::default_call);
+            match paste::request(text.as_deref().unwrap_or_default(), calls) {
+                Ok(request) => return self.stage_home(request, cx),
+                Err(reason) => self.home.notice = Some(reason.into()),
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn reload_home(&mut self, cx: &mut Context<Self>) {
         self.finish_trial();
         self.home.scroll.set_offset(point(px(0.), px(0.)));
@@ -749,6 +783,12 @@ impl Workspace {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("我的操作"),
         );
+        if self.can_paste_home() {
+            header = header.child(
+                small(button("home-paste", "粘贴方案", Tone::Secondary, true))
+                    .on_click(cx.listener(|this, _, _, cx| this.paste_home(cx))),
+            );
+        }
         if free && self.home.has_undo {
             header = header.child(
                 button("home-undo", "撤销上次更改", Tone::Ghost, true).on_click(cx.listener(
