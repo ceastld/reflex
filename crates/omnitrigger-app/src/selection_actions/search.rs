@@ -52,21 +52,47 @@ fn document(path: &str) -> bool {
 }
 
 fn looks_local(text: &str) -> bool {
-    // 盘符可能紧贴中文。排除网址中的 ://，但保留混在普通文字中的相对路径、环境变量和 UNC。
+    // 盘符可能紧贴中文。先对整段文字检查，不能因另一处有网址而漏掉路径。
     static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?ix)
               \\ | [a-z] : / (?: [^/] | $ )
-            | (?: ^ | [^a-z0-9_] ) (?: [a-z] : (?: \S | $ ) | file: | %[a-z_][a-z0-9_().\x20-]*% | \$(?:env:|\{|home\b) )
-            | (?: ^ | [^a-z0-9_:/] ) (?: / \S | \.{1,2}/ | ~/ )
-            | (?: ^ | \s ) (?: [^\s/:]+/ )+ [^\s/:]+ \. [a-z0-9]+ \b
+            | (?: ^ | [^a-z0-9_] ) (?: [a-z] : (?: \S | $ ) | file: | \$(?:env:|\{|home\b) )
+            | %[a-z_][a-z0-9_().-]* \x20 [a-z0-9_().\x20-]*%
+            | (?: ^ | [^a-z0-9_] ) (?: \.{1,2}/ | ~/ )
             | ^ (?:cmd|powershell|pwsh|wscript|cscript|mshta|rundll32) (?:\.exe)? \s
             | \. (?:exe|bat|cmd|ps1|vbs|hta|msi|scr|lnk|url) (?: \s | $ )",
         )
         .unwrap()
     });
+    // 仅明确的 HTTP(S) 网址可包含 :// 及多段路径。不能把任意冒号当成网址前缀。
+    static PATH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?ix)
+              (?: ^ | [^\p{L}\p{N}_] ) / \S
+            | [^/:]+ / [^/:]+ /
+            | [^/:]+ / [^/:]* \. [a-z0-9]+ \b
+            | %[a-z_][a-z0-9_().-]*%",
+        )
+        .unwrap()
+    });
     let candidate = text.trim_matches(['"', '\'', '“', '”', '‘', '’', '\x60']);
-    matches!(candidate, "." | ".." | "~" | "/") || LOCAL.is_match(candidate)
+    matches!(candidate, "." | ".." | "~" | "/")
+        || LOCAL.is_match(candidate)
+        || candidate
+            .split(|c: char| c.is_whitespace() || "，。；、：！？（）【】「」《》“”‘’".contains(c))
+            .any(|part| {
+                if !PATH.is_match(part) {
+                    return false;
+                }
+                let Some((scheme, rest)) = part.split_once("://") else {
+                    return true;
+                };
+                !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+                    || rest.starts_with('/')
+                    || rest.contains("://")
+                    || !matches!(url::Url::parse(part), Ok(url) if url.has_host())
+            })
 }
 
 pub(super) fn resolve(text: &str, template: &str) -> Result<Destination, String> {
@@ -135,6 +161,9 @@ mod tests {
         for word in [
             "参考 https://example.test/path?q=1",
             "Node.js https://example.com",
+            "中文/英文",
+            "网址：https://example.test/%E4%B8%AD/section",
+            "HTTP://example.test/one/two",
             "A/B 测试",
         ] {
             assert!(matches!(resolve(word, TEMPLATE), Ok(Destination::Web(_))));
@@ -210,8 +239,15 @@ mod tests {
             r#"路径 "d:\Synthetic\private.txt""#,
             "混合内容 file:///private.txt",
             "来源 //server/share/doc",
+            "来源://server/share/private.txt",
+            "路径:/Users/alex/private.txt",
+            "src/secret/config",
+            "参考 https://example.test/one/two src/secret/config",
+            "https://example.test/page，路径:/Users/alex/private.txt",
+            "https:///private.txt",
             r"\\server\share\private.txt",
             "参考 %USERPROFILE%/a.txt",
+            "参考 %Private Files%/name",
             "参考 $env:LOCALAPPDATA/private",
             "路径 c:relative.txt",
             "路径 ../private",
