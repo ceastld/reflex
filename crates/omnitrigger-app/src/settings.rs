@@ -69,6 +69,7 @@ pub enum ActionSpec {
     Plugin(PluginActionRef),
     Invoke(omnitrigger_actions::ActionCall),
     Browser(crate::browser_actions::BrowserAction),
+    Selection(crate::selection_actions::SelectionAction),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -782,6 +783,9 @@ impl BindingDto {
         if version < 9 && matches!(action, ActionSpec::Browser(_)) {
             return Err("浏览器动作需要版本 9 配置。".into());
         }
+        if version < 25 && matches!(action, ActionSpec::Selection(_)) {
+            return Err("选区操作需要版本 25 配置。".into());
+        }
         if version < 13
             && matches!(&action, ActionSpec::SendShortcut(shortcut) if !shortcut.timing.is_default())
         {
@@ -1210,6 +1214,7 @@ fn validate_actions(bindings: &[Binding]) -> Result<(), String> {
             ActionSpec::Local(action) => action.validate(),
             ActionSpec::Invoke(call) => call.validate().map_err(|error| error.to_string()),
             ActionSpec::Browser(action) => action.validate(),
+            ActionSpec::Selection(action) => action.validate(),
             ActionSpec::ShowWheel(reference) => reference.validate(),
             ActionSpec::Plugin(reference) => {
                 reference.validate().map_err(|error| error.to_string())

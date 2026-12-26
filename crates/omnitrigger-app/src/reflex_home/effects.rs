@@ -98,6 +98,7 @@ fn local(step: &LocalStep, previous: &[LocalStep]) -> String {
 
 pub(super) fn steps(action: &ActionSpec) -> Vec<String> {
     match action {
+        ActionSpec::Selection(action) => vec![action.description()],
         ActionSpec::Local(action) => action
             .steps
             .iter()

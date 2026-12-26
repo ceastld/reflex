@@ -208,6 +208,7 @@ fn validate_slots(slots: &[WheelSlot]) -> Result<(), String> {
                 ActionSpec::Local(action) => action.validate(),
                 ActionSpec::Invoke(call) => call.validate().map_err(|error| error.to_string()),
                 ActionSpec::Browser(action) => action.validate(),
+                ActionSpec::Selection(action) => action.validate(),
                 ActionSpec::SendShortcut(shortcut) => shortcut.validate(),
                 ActionSpec::Plugin(reference) => {
                     reference.validate().map_err(|error| error.to_string())
@@ -531,6 +532,17 @@ impl Wheels {
             })
         {
             return Err("按键时序需要版本 5 轮盘配置。".into());
+        }
+        if file.version < 6
+            && file.wheels.iter().any(|wheel| {
+                wheel
+                    .slots
+                    .iter()
+                    .chain(wheel.app_overrides.iter().flat_map(|app| app.slots.iter()))
+                    .any(|slot| matches!(slot.action, ActionSpec::Selection(_)))
+            })
+        {
+            return Err("选区操作需要版本 6 轮盘配置。".into());
         }
         if file.version < 6
             && file.wheels.iter().any(|wheel| {

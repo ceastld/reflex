@@ -508,6 +508,13 @@ impl SearchIndex {
                     .map(SearchAction::from_chrome_link),
             );
         }
+        actions.extend(
+            [
+                crate::selection_actions::SelectionAction::search(),
+                crate::selection_actions::SelectionAction::OpenLinks {},
+            ]
+            .map(SearchAction::from_selection),
+        );
         let wheels = if workspace.wheels_error.is_none() {
             workspace
                 .wheels

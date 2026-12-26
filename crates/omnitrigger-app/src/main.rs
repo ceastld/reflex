@@ -89,6 +89,7 @@ mod script_projects;
 mod script_runtime;
 mod script_ui;
 mod selected_text_helper;
+mod selection_actions;
 mod service;
 mod settings;
 mod shortcut;
@@ -500,6 +501,7 @@ fn action_detail(action: &ActionSpec) -> String {
         ActionSpec::Local(action) => action.summary(),
         ActionSpec::Invoke(call) => format!("动作包 · {} / {}", call.package_id, call.action_id),
         ActionSpec::Browser(action) => format!("浏览器 · {}", action.label()),
+        ActionSpec::Selection(action) => action.detail(),
         ActionSpec::External(action) => format!("外部动作 · 依赖 {}", action.provider),
         ActionSpec::Command(command) => {
             let program = Path::new(&command.program)
@@ -676,6 +678,7 @@ fn action_look(action: &ActionSpec) -> (Icon, u32) {
         ActionSpec::Local(_) => (Icon::Layers, theme::ACCENT_2),
         ActionSpec::Invoke(_) => (Icon::Terminal, theme::ACCENT_2),
         ActionSpec::Browser(_) => (Icon::Browser, theme::ACCENT_2),
+        ActionSpec::Selection(_) => (Icon::Search, theme::ACCENT),
         ActionSpec::External(_) => (Icon::Terminal, theme::RECORD),
         ActionSpec::Command(_) => (Icon::Terminal, theme::RECORD),
         ActionSpec::Plugin(reference) if reference.plugin_id == plugin_install::INSPECTOR.id => {
@@ -834,6 +837,7 @@ struct Workspace {
     wheel_reset_pending: Option<(String, String)>,
     wheel_slot_label: Entity<MessageInput>,
     wheel_slot_shortcut: Entity<MessageInput>,
+    wheel_search_url: Entity<MessageInput>,
     wheel_slot_selected: Option<usize>,
     /// 轮盘编辑器中选中的格子（圈, 方向）。
     wheel_cell: Option<(u8, u8)>,
@@ -889,6 +893,8 @@ struct Workspace {
     brightness_hud_prepared: bool,
     local_executor: local_executor::LocalExecutor,
     local_invocations: HashMap<u64, u64>,
+    selection_run: Option<selection_actions::Run>,
+    selection_url: Entity<MessageInput>,
     local_editor: local_editor::LocalEditor,
     wheel_local_editor: local_editor::LocalEditor,
     action_status: HashMap<u64, String>,
@@ -1073,6 +1079,7 @@ impl Workspace {
             input.set_text("Ctrl+C", cx);
             input
         });
+        let wheel_search_url = selection_actions::url_input(&ActionSpec::Notification, cx);
         for input in [
             &wheel_name,
             &wheel_copy_target,
@@ -1116,6 +1123,7 @@ impl Workspace {
         });
         let browser_connector_ui = browser_connector_ui::BrowserConnectorUi::new(cx);
         let mut browser_editor = browser_actions_ui::BrowserEditor::new(cx);
+        let selection_url = selection_actions::url_input(&draft_action, cx);
         if let ActionSpec::Browser(action) = &draft_action {
             browser_editor.load(action, cx);
         }
@@ -1372,6 +1380,7 @@ impl Workspace {
             wheel_reset_pending: None,
             wheel_slot_label,
             wheel_slot_shortcut,
+            wheel_search_url,
             wheel_slot_selected: None,
             wheel_cell: None,
             wheel_preview: None,
@@ -1435,6 +1444,8 @@ impl Workspace {
             brightness_hud_prepared: false,
             local_executor: local_executor::LocalExecutor::new(),
             local_invocations: HashMap::new(),
+            selection_run: None,
+            selection_url,
             local_editor,
             wheel_local_editor,
             action_status: HashMap::new(),
@@ -1689,6 +1700,7 @@ impl Workspace {
                 | BackendCommand::Shutdown
         ) {
             self.local_executor.cancel_all();
+            self.cancel_selection(None);
             self.action_service.cancel_all();
         }
         let result = self
@@ -1908,6 +1920,7 @@ impl Workspace {
         changed |= self.poll_packages(cx);
         changed |= self.poll_script_editor();
         changed |= self.poll_browser_actions(cx);
+        changed |= self.poll_selection(cx);
         for _ in 0..64 {
             let Ok(event) = self.local_executor.try_recv() else {
                 break;
@@ -2321,6 +2334,7 @@ impl Workspace {
                     self.close_gesture_choice(cx);
                     self.cancel_owned_mouse_shortcuts();
                     self.local_executor.cancel_all();
+                    self.cancel_selection(None);
                     self.action_service.cancel_all();
                     if let Some(wheel) = self.wheel_window {
                         let _ = wheel.update(cx, |view, window, _| view.dismiss_escape(window));
@@ -2451,6 +2465,7 @@ impl Workspace {
             | ActionSpec::External(_)
             | ActionSpec::Invoke(_)
             | ActionSpec::Browser(_)
+            | ActionSpec::Selection(_)
             | ActionSpec::Plugin(_) => self.action_unavailable_reason(action).is_none(),
             _ => true,
         }
@@ -2466,6 +2481,7 @@ impl Workspace {
         }
         self.action_running(id)
             || match action {
+                ActionSpec::Selection(_) => self.selection_run.is_some(),
                 ActionSpec::Plugin(reference) => self
                     .plugins
                     .concurrency_group(reference)
@@ -2479,12 +2495,14 @@ impl Workspace {
             || self.shortcut_executor.is_running(id)
             || self.system_executor.is_running(id)
             || self.local_executor.is_running(id)
+            || self.selection_run.as_ref().is_some_and(|run| run.id == id)
             || self.action_service.is_running(id)
             || self.browser_executor.is_running(id)
     }
 
     fn action_unavailable_reason(&self, action: &ActionSpec) -> Option<String> {
         match action {
+            ActionSpec::Selection(action) => action.validate().err(),
             ActionSpec::Browser(action) => action.validate().err().or_else(|| {
                 (!self.browser_connector_ui.installed())
                     .then(|| "请先在扩展页安装浏览器连接器。".into())
@@ -3140,7 +3158,7 @@ impl Workspace {
                         if omnitrigger_windows::capture_shortcut_target().ok() == Some(target) =>
                     {
                         if let Some(id) = wheel {
-                            this.open_wheel(&id, cx);
+                            this.open_wheel_for(&id, Some(target), cx);
                         } else {
                             this.open_panel(PanelBehavior::Toggle, None, Some(target), None, cx);
                         }
@@ -3384,6 +3402,22 @@ impl Workspace {
             let caps = caps_for(&binding.spec);
             let message = binding.message.clone();
             let action = binding.action.clone();
+            // 手势候选显示期间原窗口可能已变化。打开二级入口不能改抓新的前台。
+            if source == HitSource::Input
+                && matches!(
+                    action,
+                    ActionSpec::ShowPanel | ActionSpec::ShowWheel(_) | ActionSpec::ShowSearch
+                )
+                && !target.is_some_and(|target| {
+                    omnitrigger_windows::ensure_shortcut_target(target).is_ok()
+                })
+            {
+                let reason = "无法确认触发时的窗口，请回到原窗口重试。".to_owned();
+                self.action_error = Some((id, reason.clone()));
+                self.record_action_status(id, reason);
+                cx.notify();
+                return;
+            }
             let panel_behavior = PanelBehavior::for_activation(binding.spec.activation);
             let is_hold = matches!(binding.spec.activation, Activation::Hold { .. });
             let is_drag_wheel = source == HitSource::Input
@@ -3705,6 +3739,7 @@ impl Workspace {
             return;
         }
         match action {
+            ActionSpec::Selection(action) => self.dispatch_selection(id, action, target, cx),
             ActionSpec::Browser(action) => {
                 match self.browser_executor.submit_to(id, action, target) {
                     Ok(()) => {
@@ -3828,7 +3863,9 @@ impl Workspace {
                     }
                 }
             }
-            ActionSpec::ShowWheel(reference) => self.open_wheel(&reference.wheel_id, cx),
+            ActionSpec::ShowWheel(reference) => {
+                self.open_wheel_for(&reference.wheel_id, target, cx)
+            }
             ActionSpec::SendShortcut(shortcut) => {
                 let result = if self.is_mouse_shortcut_binding(id) {
                     match target {
@@ -3965,6 +4002,9 @@ impl Workspace {
     }
 
     fn draft_action_spec(&self, cx: &App) -> Result<ActionSpec, String> {
+        if let ActionSpec::Selection(action) = &self.draft_action {
+            return self.selection_draft(action, cx).map(ActionSpec::Selection);
+        }
         if let ActionSpec::Browser(action) = &self.draft_action {
             return self
                 .browser_editor
@@ -4173,6 +4213,16 @@ impl Workspace {
     }
 
     fn load_action(&mut self, action: ActionSpec, cx: &mut Context<Self>) {
+        if let ActionSpec::Selection(selection) = &action {
+            let url = match selection {
+                selection_actions::SelectionAction::SearchOrOpenFile { url } => url.as_str(),
+                selection_actions::SelectionAction::OpenLinks {} => {
+                    selection_actions::DEFAULT_SEARCH
+                }
+            };
+            self.selection_url
+                .update(cx, |input, cx| input.set_text(url.to_owned(), cx));
+        }
         if let ActionSpec::Browser(action) = &action {
             self.browser_editor.load(action, cx);
             self.refresh_browser_profiles();
@@ -4840,6 +4890,7 @@ impl Workspace {
                 self.cancel_mouse_shortcut_rule(id);
                 self.applied();
                 self.local_executor.cancel_id(id);
+                self.cancel_selection(Some(id));
                 self.action_service.cancel_id(id);
                 self.action_status.remove(&id);
                 self.confirm_delete = None;

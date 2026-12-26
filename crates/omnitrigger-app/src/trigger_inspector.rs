@@ -82,7 +82,7 @@ impl Workspace {
         let action = show_action.then(|| self.action_fields(message_hint, cx).into_any_element());
         let fields = if matches!(
             self.draft_action,
-            ActionSpec::Browser(_) | ActionSpec::Invoke(_)
+            ActionSpec::Browser(_) | ActionSpec::Invoke(_) | ActionSpec::Selection(_)
         ) {
             [action, trigger]
         } else {

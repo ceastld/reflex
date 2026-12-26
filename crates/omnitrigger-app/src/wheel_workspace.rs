@@ -256,7 +256,7 @@ pub(super) const WHEEL_PRESETS: [(&str, Preset); 14] = [
 ];
 
 pub(super) fn preset_action(preset: &Preset) -> ActionSpec {
-    use crate::local_action::{LocalAction, LocalStep};
+    use crate::selection_actions::SelectionAction;
     match preset {
         Preset::Keys(keys) => {
             ActionSpec::SendShortcut(ShortcutAction::parse(keys).expect("常用快捷键可以解析"))
@@ -264,25 +264,8 @@ pub(super) fn preset_action(preset: &Preset) -> ActionSpec {
         Preset::Window(operation) => ActionSpec::Window(WindowAction {
             operation: *operation,
         }),
-        Preset::SearchSelection | Preset::OpenSelection => {
-            let text = "${selection}".to_owned();
-            let next = match preset {
-                Preset::SearchSelection => LocalStep::WebSearch {
-                    url: "https://www.google.com/search?q=%s".into(),
-                    query: text,
-                },
-                _ => LocalStep::OpenUrls { text },
-            };
-            ActionSpec::Local(LocalAction {
-                version: 1,
-                steps: vec![
-                    LocalStep::CopySelection {
-                        variable: "selection".into(),
-                    },
-                    next,
-                ],
-            })
-        }
+        Preset::SearchSelection => ActionSpec::Selection(SelectionAction::search()),
+        Preset::OpenSelection => ActionSpec::Selection(SelectionAction::OpenLinks {}),
     }
 }
 
@@ -931,6 +914,13 @@ impl Workspace {
             if let ActionSpec::Local(action) = &slot.action {
                 self.wheel_local_editor.load(action, cx);
             }
+            if let ActionSpec::Selection(
+                crate::selection_actions::SelectionAction::SearchOrOpenFile { url },
+            ) = &slot.action
+            {
+                self.wheel_search_url
+                    .update(cx, |input, cx| input.set_text(url.clone(), cx));
+            }
         }
         self.wheel_slot_shortcut
             .update(cx, |input, cx| input.set_text("", cx));
@@ -1173,6 +1163,32 @@ impl Workspace {
             label
         };
         self.put_wheel_action(label, binding.action, cx);
+    }
+
+    pub(super) fn save_wheel_search(&mut self, cx: &mut Context<Self>) {
+        use crate::selection_actions::SelectionAction;
+        let Some((ring, sector)) = self.wheel_cell else {
+            return;
+        };
+        let url = self.wheel_search_url.read(cx).text();
+        let label = self.wheel_slot_label.read(cx).text().trim().to_owned();
+        self.edit_wheel_view("搜索网址已保存。", cx, |view| {
+            let index = slot_at(view, ring, sector).ok_or("这个格子是空的。")?;
+            let slot = &mut view.slots[index];
+            if !matches!(
+                slot.action,
+                ActionSpec::Selection(SelectionAction::SearchOrOpenFile { .. })
+            ) {
+                return Err("格子动作已改变，请重新选择。".into());
+            }
+            let action = SelectionAction::SearchOrOpenFile { url };
+            action.validate()?;
+            if !label.is_empty() {
+                slot.label = label;
+            }
+            slot.action = ActionSpec::Selection(action);
+            Ok(())
+        });
     }
 
     pub(super) fn save_wheel_local(&mut self, cx: &mut Context<Self>) {
@@ -1574,13 +1590,23 @@ impl Workspace {
     }
 
     pub(super) fn open_wheel(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.open_wheel_placed(id, None, cx);
+        self.open_wheel_for(id, None, cx);
+    }
+
+    pub(super) fn open_wheel_for(
+        &mut self,
+        id: &str,
+        original: Option<omnitrigger_windows::ShortcutTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_wheel_placed(id, None, original, cx);
     }
 
     fn open_wheel_placed(
         &mut self,
         id: &str,
         placement: Option<DragPlacement>,
+        original: Option<omnitrigger_windows::ShortcutTarget>,
         cx: &mut Context<Self>,
     ) {
         if self.recording {
@@ -1621,7 +1647,10 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let target = match omnitrigger_windows::capture_shortcut_target() {
+        let target = match original
+            .map_or_else(omnitrigger_windows::capture_shortcut_target, |target| {
+                omnitrigger_windows::ensure_shortcut_target(target).map(|()| target)
+            }) {
             Ok(target) => target,
             Err(error) => {
                 self.error = Some(error);
@@ -1829,7 +1858,14 @@ impl Workspace {
                     cancel_radius_px: (min_distance_px / 2).max(1),
                     scale,
                 };
-                self.open_wheel_placed(&reference.wheel_id, Some(placement), cx);
+                let Ok(target) = omnitrigger_windows::capture_matching_shortcut_target(foreground)
+                else {
+                    self.send(BackendCommand::CancelDrag {
+                        session: event.session,
+                    });
+                    return;
+                };
+                self.open_wheel_placed(&reference.wheel_id, Some(placement), Some(target), cx);
                 if self.wheel_active.as_deref() != Some(reference.wheel_id.as_str()) {
                     self.send(BackendCommand::CancelDrag {
                         session: event.session,
@@ -2635,26 +2671,16 @@ mod tests {
     }
 
     #[test]
-    fn selection_presets_use_only_the_text_copied_from_the_target() {
-        use crate::local_action::LocalStep;
-        for preset in [Preset::SearchSelection, Preset::OpenSelection] {
-            let ActionSpec::Local(action) = preset_action(&preset) else {
-                panic!()
-            };
-            action.validate().unwrap();
-            let [LocalStep::CopySelection { variable }, next] = action.steps.as_slice() else {
-                panic!()
-            };
-            assert_eq!(variable, "selection");
-            match next {
-                LocalStep::WebSearch { url, query } => {
-                    assert_eq!(url, "https://www.google.com/search?q=%s");
-                    assert_eq!(query, "${selection}");
-                }
-                LocalStep::OpenUrls { text } => assert_eq!(text, "${selection}"),
-                _ => panic!(),
-            }
-        }
+    fn selection_presets_read_the_original_target_without_a_clipboard_step() {
+        use crate::selection_actions::SelectionAction;
+        assert_eq!(
+            preset_action(&Preset::SearchSelection),
+            ActionSpec::Selection(SelectionAction::search())
+        );
+        assert_eq!(
+            preset_action(&Preset::OpenSelection),
+            ActionSpec::Selection(SelectionAction::OpenLinks {})
+        );
     }
 
     #[test]

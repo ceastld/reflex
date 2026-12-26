@@ -123,30 +123,6 @@ fn file_menu_request(hwnd: usize, paths: Vec<String>) -> Result<Value, String> {
     ))
 }
 
-fn explorer_selection(target: &ScriptTarget) -> Result<Vec<String>, String> {
-    let info = target.info()?;
-    if !info.is_foreground {
-        return Err("请保持原窗口在前台。".into());
-    }
-    if info.window_role != omnitrigger_core::WindowRole::Application
-        || !info.process_name.eq_ignore_ascii_case("explorer.exe")
-    {
-        return Ok(Vec::new());
-    }
-    let mut result = crate::explorer_context_helper::read(
-        target,
-        &omnitrigger_actions::CancellationToken::new(),
-        None,
-    )
-    .map_err(|e| match e.code.as_str() {
-        "selection_too_large" => "选择过多或路径过长，请减少选择后重试。",
-        "unsupported_item" => "请选择具有文件系统路径的文件或文件夹。",
-        _ => "无法确认资源管理器的选区，请保持原窗口和选区后重试。",
-    })?;
-    serde_json::from_value(result["selectedPaths"].take())
-        .map_err(|_| "无法确认完整的文件选区。".into())
-}
-
 fn draft_line(text: &str) -> Result<String, String> {
     if text.trim().is_empty() || text.contains('\0') {
         return Err("没有可收藏的文本。".into());
@@ -176,28 +152,6 @@ fn with_argument(prefix: &str, text: &str) -> String {
     line.extend(std::iter::repeat_n('\\', slashes * 2));
     line.push('"');
     line
-}
-
-fn selected_text(target: &ScriptTarget) -> Result<String, String> {
-    use crate::selected_text_helper::{read, Overflow, ReadOptions};
-    let result = read(
-        target,
-        ReadOptions {
-            overflow: Overflow::Reject,
-            max_utf16_units: omnitrigger_windows::MAX_SELECTION_UTF16_UNITS as u32,
-        },
-        &omnitrigger_actions::CancellationToken::new(),
-        None,
-    )
-    .map_err(|error| match error.code.as_str() {
-        "selection_too_long" => "选区过长，请缩小选区后再收藏。",
-        _ => "无法从原窗口读取选区，请选中文字并保持窗口在前台。",
-    })?;
-    result["text"]
-        .as_str()
-        .filter(|_| result["truncated"] == false)
-        .map(str::to_owned)
-        .ok_or_else(|| "未获得完整选区，已取消收藏。".into())
 }
 
 fn root() -> Result<PathBuf, String> {
@@ -425,10 +379,17 @@ pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
         }
         target.ensure_foreground()?;
         if verb == Verb::FileMenu {
-            file_menu_request(hwnd, explorer_selection(&target)?)?
+            let paths = crate::selection_actions::read_files(
+                &target,
+                &omnitrigger_actions::CancellationToken::new(),
+            )?;
+            file_menu_request(hwnd, paths.unwrap_or_default())?
         } else {
             let text = if verb == Verb::CollectSelection {
-                selected_text(&target)?
+                crate::selection_actions::read_text(
+                    &target,
+                    &omnitrigger_actions::CancellationToken::new(),
+                )?
             } else {
                 let (title, url) = crate::script_browser::foreground_page(
                     &target,

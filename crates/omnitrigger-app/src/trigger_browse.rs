@@ -367,7 +367,7 @@ pub fn action_kind(action: &ActionSpec) -> ActionKind {
         ActionSpec::SendShortcut(_) => ActionKind::Shortcut,
         ActionSpec::Window(_) => ActionKind::Window,
         ActionSpec::AdjustSystem(_) => ActionKind::System,
-        ActionSpec::Local(_) => ActionKind::Local,
+        ActionSpec::Local(_) | ActionSpec::Selection(_) => ActionKind::Local,
         ActionSpec::Invoke(_) => ActionKind::Package,
         ActionSpec::Browser(_) => ActionKind::Browser,
         ActionSpec::Command(_) => ActionKind::Program,

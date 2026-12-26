@@ -176,13 +176,29 @@ impl Workspace {
     }
 
     pub(super) fn choose_browser_action(&mut self, cx: &mut Context<Self>) {
-        if self.recording {
+        if !self.begin_builtin_draft(cx) {
             return;
+        }
+        let action = BrowserAction {
+            command: BrowserCommand::ReloadTab,
+            profile: None,
+        };
+        self.message.update(cx, |input, cx| {
+            input.set_text(action.label().to_string(), cx)
+        });
+        self.load_action(ActionSpec::Browser(action), cx);
+        self.refresh_browser_profiles();
+        self.finish_builtin_draft("浏览器动作", cx);
+    }
+
+    pub(crate) fn begin_builtin_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.recording {
+            return false;
         }
         if self.pending.is_none() && !(self.package_picker_for_draft && self.selected.is_some()) {
             let Some(id) = self.draft_id(None) else {
                 cx.notify();
-                return;
+                return false;
             };
             let spec = omnitrigger_core::TriggerSpec {
                 pointer_scope: Default::default(),
@@ -201,18 +217,13 @@ impl Workspace {
             self.pending = Some(spec);
             self.edited_spec = None;
         }
-        let action = BrowserAction {
-            command: BrowserCommand::ReloadTab,
-            profile: None,
-        };
-        self.message.update(cx, |input, cx| {
-            input.set_text(action.label().to_string(), cx)
-        });
-        self.load_action(ActionSpec::Browser(action), cx);
-        self.refresh_browser_profiles();
+        true
+    }
+
+    pub(crate) fn finish_builtin_draft(&mut self, name: &str, cx: &mut Context<Self>) {
         self.package_picker_for_draft = false;
         self.open_page(Page::Triggers, cx);
-        self.status = "浏览器动作草稿已就绪，保存触发组合后生效。".into();
+        self.status = format!("{name}草稿已就绪，保存触发组合后生效。");
         self.error = None;
         self.confirm_delete = None;
         cx.notify();

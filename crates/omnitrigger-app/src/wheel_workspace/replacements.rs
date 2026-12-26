@@ -187,6 +187,7 @@ fn can_copy(action: &ActionSpec) -> bool {
     matches!(
         action,
         ActionSpec::Local(_)
+            | ActionSpec::Selection(_)
             | ActionSpec::SendShortcut(_)
             | ActionSpec::Window(_)
             | ActionSpec::AdjustSystem(_)
@@ -243,7 +244,9 @@ fn candidates(wheels: &Wheels, bindings: &[Binding], group: &ExternalGroup) -> V
         }
     }
     for (label, preset) in &WHEEL_PRESETS {
-        if group.labels.contains(*label) {
+        if group.labels.contains(*label)
+            || (matches!(preset, super::Preset::OpenSelection) && group.labels.contains("打开网页"))
+        {
             add(label, &preset_action(preset), "内置预设".into());
         }
     }
@@ -371,7 +374,11 @@ fn candidate_summary(choice: &Candidate, unavailable: Option<&str>) -> Div {
             format!("EaClip · {}", verb.wheel_label())
         }
         Some(verb) => format!("{} · EaClip · {}", choice.title, verb.wheel_label()),
-        None if chrome_links::is_link(&choice.action) => action_detail(&choice.action),
+        None if chrome_links::is_link(&choice.action)
+            || matches!(choice.action, ActionSpec::Selection(_)) =>
+        {
+            action_detail(&choice.action)
+        }
         None => format!("{} · {}", choice.title, action_detail(&choice.action)),
     };
     let mut item = stack()
@@ -382,6 +389,9 @@ fn candidate_summary(choice: &Candidate, unavailable: Option<&str>) -> Div {
     }
     if chrome_links::is_link(&choice.action) {
         item = item.child(caption("读取原 Chrome 普通网页，完整网址会写入剪贴板。").w_full());
+    }
+    if let ActionSpec::Selection(action) = &choice.action {
+        item = item.child(caption(action.description()).w_full());
     }
     if let ActionSpec::Local(local) = &choice.action {
         for (i, step) in local.steps.iter().enumerate() {
@@ -567,6 +577,7 @@ impl Workspace {
         for verb in WHEEL_VERBS {
             names.insert(verb.wheel_label());
         }
+        names.insert("打开网页");
         let matches = |group: &ExternalGroup| {
             group.labels.iter().any(|label| {
                 names.contains(label.as_str())
@@ -904,6 +915,28 @@ mod tests {
         slot.label = label.into();
         slot.action = external("old", None);
         wheels
+    }
+
+    #[test]
+    fn open_webpage_suggests_the_native_picker_and_preserves_the_original_label() {
+        let mut wheels = plugin_wheel("打开网页");
+        let group = ReplacementScope::All
+            .external_groups(&wheels.wheels[0])
+            .remove(0);
+        let mut choices = candidates(&wheels, &[], &group);
+        assert_eq!(choices.len(), 1);
+        let review = Review {
+            wheel: wheels.wheels[0].clone(),
+            group,
+            choice: choices.pop(),
+        };
+        assert_eq!(review.apply(&mut wheels, 0, &[], |_| None), Ok(1));
+        let slot = &wheels.wheels[0].slots[0];
+        assert_eq!(slot.label, "打开网页");
+        assert_eq!(
+            slot.action,
+            ActionSpec::Selection(crate::selection_actions::SelectionAction::OpenLinks {})
+        );
     }
 
     #[test]

@@ -240,6 +240,12 @@ pub(crate) fn search_url(template: &str, query: &str) -> Result<String, String> 
     if query.is_empty() {
         return Err("搜索内容为空。".into());
     }
+    let url = template.replacen("%s", &encode_search_query(&query), 1);
+    omnitrigger_windows::validate_open_target(&url)?;
+    Ok(url)
+}
+
+pub(crate) fn encode_search_query(query: &str) -> String {
     let mut encoded = String::new();
     for byte in query.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
@@ -248,9 +254,7 @@ pub(crate) fn search_url(template: &str, query: &str) -> Result<String, String> 
             encoded.push_str(&format!("%{byte:02X}"));
         }
     }
-    let url = template.replacen("%s", &encoded, 1);
-    omnitrigger_windows::validate_open_target(&url)?;
-    Ok(url)
+    encoded
 }
 
 /// 去掉标题末尾的“ - 应用名”或“ — 应用名”；没有分隔符时原样返回。

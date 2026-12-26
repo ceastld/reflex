@@ -149,6 +149,7 @@ impl Workspace {
             );
         let packages = self.package_catalog(&query, cx);
         let browser = self.browser_catalog(&query, cx);
+        let selection = self.selection_catalog(&query, cx);
         let action_cards: Vec<_> = actions.into_iter().enumerate().map(|(index, action)| {
         let reference = action.reference;
         let inspector = reference.plugin_id == INSPECTOR.id;
@@ -266,6 +267,7 @@ impl Workspace {
         }).collect();
         let has_plugin_actions = !action_cards.is_empty();
         let empty = !local_matches
+            && selection.is_none()
             && packages.is_none()
             && browser.is_none()
             && !has_plugin_actions
@@ -285,9 +287,11 @@ impl Workspace {
             .children(self.render_banner(cx))
             .child(search)
             .child(self.script_tools(cx))
-            .when(local_matches, |el| {
-                el.child(section_title("内置")).child(local)
+            .when(local_matches || selection.is_some(), |el| {
+                el.child(section_title("内置"))
             })
+            .when_some(selection, |el, card| el.child(card))
+            .when(local_matches, |el| el.child(local))
             .when_some(packages, |el, packages| {
                 el.child(section_title("动作包")).child(packages)
             })

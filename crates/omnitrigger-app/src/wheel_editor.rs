@@ -42,6 +42,7 @@ fn action_text(action: &ActionSpec) -> String {
         ActionSpec::Local(action) => action.summary(),
         ActionSpec::Invoke(call) => format!("动作包 · {} / {}", call.package_id, call.action_id),
         ActionSpec::Browser(action) => format!("浏览器 · {}", action.label()),
+        ActionSpec::Selection(action) => action.detail(),
         ActionSpec::External(action) => format!("外部动作 · 依赖 {}", action.provider),
         ActionSpec::Command(_) => "运行程序 / 脚本".into(),
         ActionSpec::Plugin(reference) if reference.plugin_id == crate::eaclip::ID => {
@@ -1232,7 +1233,7 @@ impl Workspace {
                 Preset::Keys(keys) => *keys,
                 Preset::Window(_) => "窗口",
                 Preset::SearchSelection => "Google",
-                Preset::OpenSelection => "选区",
+                Preset::OpenSelection => "多选",
             };
             presets = presets.child(
                 tile()
@@ -1245,6 +1246,17 @@ impl Workspace {
                     .justify_between()
                     .gap(px(8.))
                     .text_size(px(13.))
+                    .when(
+                        matches!(preset, Preset::SearchSelection | Preset::OpenSelection),
+                        |el| {
+                            let ActionSpec::Selection(action) =
+                                crate::wheel_workspace::preset_action(preset)
+                            else {
+                                return el;
+                            };
+                            el.tooltip(theme::text_tooltip(action.description().into()))
+                        },
+                    )
                     .when(can_edit, |el| {
                         el.cursor_pointer().hover(|style| {
                             style
@@ -1497,6 +1509,40 @@ impl Workspace {
                             }
                         })),
                     ),
+            )
+            .when_some(
+                match &slot.action {
+                    ActionSpec::Selection(action) => Some(action),
+                    _ => None,
+                },
+                |el, action| {
+                    el.child(caption(action.description())).when(
+                        matches!(
+                            action,
+                            crate::selection_actions::SelectionAction::SearchOrOpenFile { .. }
+                        ),
+                        |el| {
+                            el.child(Self::input_field(
+                                "搜索网址",
+                                &self.wheel_search_url,
+                                Some("用 %s 表示搜索词，保存后生效。"),
+                            ))
+                            .child(
+                                small(button(
+                                    "save-wheel-search",
+                                    "保存搜索网址",
+                                    Tone::Secondary,
+                                    can_edit,
+                                ))
+                                .when(can_edit, |el| {
+                                    el.on_click(
+                                        cx.listener(|this, _, _, cx| this.save_wheel_search(cx)),
+                                    )
+                                }),
+                            )
+                        },
+                    )
+                },
             )
             .when(local, |el| {
                 el.child(self.local_action_fields(true, cx)).child(

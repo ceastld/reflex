@@ -62,6 +62,20 @@ impl Workspace {
     pub(super) fn action_fields(&self, hint: Option<&'static str>, cx: &mut Context<Self>) -> Div {
         match &self.draft_action {
             ActionSpec::Browser(_) => self.browser_fields(cx),
+            ActionSpec::Selection(action) => div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(section_title("选区操作"))
+                        .child(self.change_action_button("change-selection-kind", cx)),
+                )
+                .child(self.selection_fields(action, cx))
+                .child(self.message_field("动作名称", None)),
             ActionSpec::Invoke(call) => self.package_fields(call, hint, cx),
             _ => self.standard_action_fields(hint, cx),
         }
@@ -300,6 +314,26 @@ impl Workspace {
                 |el| el.child(self.draft_wheel_fields(cx)),
             )
             .child(self.browser_kind(cx))
+            .child(
+                Self::kind_tile(
+                    "selection-action",
+                    Icon::Search,
+                    theme::ACCENT,
+                    "选区操作",
+                    false,
+                )
+                .when(!self.recording, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.load_action(
+                            ActionSpec::Selection(
+                                crate::selection_actions::SelectionAction::search(),
+                            ),
+                            cx,
+                        );
+                        cx.notify();
+                    }))
+                }),
+            )
             .child(self.package_kind(cx))
             .child(self.system_kind(cx))
             .when(

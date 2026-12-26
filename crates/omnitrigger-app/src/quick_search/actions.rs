@@ -13,6 +13,23 @@ pub(super) struct SearchAction {
 }
 
 impl SearchAction {
+    pub(super) fn from_selection(action: crate::selection_actions::SelectionAction) -> Self {
+        let title = action.detail();
+        let keywords = action.keywords();
+        let provider = match action {
+            crate::selection_actions::SelectionAction::OpenLinks {} => "内置选区操作",
+            crate::selection_actions::SelectionAction::SearchOrOpenFile { .. } => {
+                "内置 · 本地文档直接打开"
+            }
+        };
+        Self::new(
+            &title,
+            provider,
+            ActionSpec::Selection(action),
+            keywords.into(),
+        )
+    }
+
     pub(super) fn from_chrome_link(
         link: &crate::wheel_workspace::chrome_links::LinkChoice,
     ) -> Self {
@@ -131,6 +148,25 @@ mod tests {
                 single_instance: true,
                 allow_binding_reentry: false,
             },
+        }
+    }
+
+    #[test]
+    fn selection_actions_show_the_search_destination_and_offer_both_link_names() {
+        use crate::selection_actions::SelectionAction;
+        let actions = [SelectionAction::search(), SelectionAction::OpenLinks {}]
+            .map(SearchAction::from_selection);
+        let found = matching_actions(&actions, "搜索选中");
+        assert!(
+            matches!(found.as_slice(), [Destination::RunAction {title, provider, ..}]
+            if title.contains("www.google.com") && provider.contains("文档直接打开"))
+        );
+        for query in ["打开网页", "打开选中网址"] {
+            let found = matching_actions(&actions, query);
+            assert!(
+                matches!(found.as_slice(), [Destination::RunAction {action, ..}]
+                if matches!(action.as_ref(), ActionSpec::Selection(SelectionAction::OpenLinks {})))
+            );
         }
     }
 
