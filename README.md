@@ -24,6 +24,12 @@
 
 三个内置示例不需要账号。使用 Codex 生成需要另行安装和登录 CLI，可能产生用量。预览版尚未签名。运行库、便携版和摘要核对见[安装说明](docs/INSTALLATION.md)。
 
+## 把交互插件装到桌面
+
+在 [Alinko 插件工坊](https://alinko.cc/reflex?mode=plugin) 用对话制作插件，预览后点「保存到云端」。在 Reflex 侧栏打开 **云端插件库 → 连接 Alinko**，核对连接码并在浏览器允许连接。点「安装」即可添加到动作库，然后可以运行或设置触发。点「继续编辑」能回到原对话，新版保存后在桌面点「更新」。
+
+桌面插件通过 Node.js 运行，能访问本机文件、网络和进程，请只安装可信代码。环境要求、版本更新和撤销授权见[云端插件库](docs/ACTION_PACKAGES.md#云端插件库)。
+
 | [长按右键打开面板](docs/TRIGGER_PANEL.md) | [快拖右键选择轮盘动作](docs/RADIAL_WHEELS.md) |
 | :---: | :---: |
 | <img src="site/public/screenshots/panel.webp" width="470" alt="触发面板中的动作卡片"> | <img src="site/public/screenshots/wheel.webp" width="210" alt="四个方向的轮盘动作"> |

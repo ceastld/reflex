@@ -13,7 +13,7 @@ fn missing(error: &windows::core::Error) -> bool {
     error.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0)
 }
 
-pub(super) fn read(name: &str) -> Result<Option<String>, String> {
+pub(crate) fn read(name: &str) -> Result<Option<String>, String> {
     let target: Vec<_> = name.encode_utf16().chain([0]).collect();
     let mut entry = std::ptr::null_mut();
     // Credential Manager owns the entry through the call to CredFree.
@@ -36,7 +36,7 @@ pub(super) fn read(name: &str) -> Result<Option<String>, String> {
     }
 }
 
-pub(super) fn write(name: &str, token: &str) -> Result<(), String> {
+pub(crate) fn write(name: &str, token: &str) -> Result<(), String> {
     let mut target: Vec<_> = name.encode_utf16().chain([0]).collect();
     let mut token = token.as_bytes().to_vec();
     let entry = CREDENTIALW {
@@ -51,7 +51,7 @@ pub(super) fn write(name: &str, token: &str) -> Result<(), String> {
     unsafe { CredWriteW(&entry, 0) }.map_err(|error| format!("无法保存 Windows 凭据：{error}"))
 }
 
-pub(super) fn remove(name: &str) -> Result<(), String> {
+pub(crate) fn remove(name: &str) -> Result<(), String> {
     let target: Vec<_> = name.encode_utf16().chain([0]).collect();
     match unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) } {
         Ok(()) => Ok(()),

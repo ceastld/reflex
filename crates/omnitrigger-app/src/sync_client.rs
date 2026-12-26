@@ -1,6 +1,6 @@
 //! 账号状态与三方对账。工作线程只读写当前配置档的受支持字段。
 mod api;
-mod credentials;
+pub(super) mod credentials;
 mod loopback;
 mod projection;
 #[cfg(all(test, windows))]

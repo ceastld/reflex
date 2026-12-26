@@ -31,6 +31,8 @@ mod clipboard_history_ui_state;
 mod clipboard_restore;
 #[cfg(all(windows, test))]
 mod clipboard_smoke_protection;
+mod cloud_plugins;
+mod cloud_ui;
 mod definitions;
 mod desktop_host;
 #[cfg(test)]
@@ -185,6 +187,7 @@ const TOAST_MARGIN: f32 = 24.;
 enum Page {
     Home,
     Actions,
+    CloudPlugins,
     Wheels,
     Triggers,
     Presets,
@@ -200,6 +203,7 @@ impl Page {
         match self {
             Self::Home => "我的操作",
             Self::Actions => "动作库",
+            Self::CloudPlugins => "云端插件库",
             Self::Wheels => "轨道轮盘",
             Self::Triggers => "触发器",
             Self::Presets => "触发预设",
@@ -215,6 +219,7 @@ impl Page {
         match self {
             Self::Home => Icon::Bolt,
             Self::Actions => Icon::Grid,
+            Self::CloudPlugins => Icon::Cloud,
             Self::Wheels => Icon::Wheel,
             Self::Triggers => Icon::Keyboard,
             Self::Presets => Icon::Layers,
@@ -759,6 +764,7 @@ struct Workspace {
     preset_catalog_key: Option<&'static str>,
     settings_section: Option<appearance_ui::SettingsSection>,
     account_sync: Option<sync_ui::AccountSyncUi>,
+    cloud: cloud_ui::Library,
     login_startup: appearance_ui::LoginStartupUi,
     excluded_applications: appearance_ui::ExcludedApplicationsUi,
     application_rules: scene_ui::ApplicationRulesUi,
@@ -1290,6 +1296,7 @@ impl Workspace {
                 && !test_data
                 && Self::settings_standard_config())
             .then(|| sync_ui::AccountSyncUi::new(cx)),
+            cloud: Default::default(),
             login_startup: appearance_ui::LoginStartupUi::new(cx.focus_handle()),
             excluded_applications: appearance_ui::ExcludedApplicationsUi::new(
                 excluded_applications,
@@ -1530,6 +1537,9 @@ impl Workspace {
             self.finish_trial();
         }
         self.page = page;
+        if page == Page::CloudPlugins {
+            self.refresh_cloud(cx);
+        }
         if page == Page::Home {
             self.reload_home(cx);
         }
@@ -1888,6 +1898,7 @@ impl Workspace {
         changed |= self.poll_browser_connector(cx);
         changed |= self.poll_update(cx);
         self.poll_account_sync(cx);
+        self.poll_cloud_pairing(cx);
         changed |= self.poll_packages(cx);
         changed |= self.poll_script_editor();
         changed |= self.poll_browser_actions();
@@ -5146,6 +5157,7 @@ impl Workspace {
                 Some(self.triggers.bindings().len()),
             ))
             .child(nav("nav-actions", Page::Actions, None))
+            .child(nav("nav-cloud", Page::CloudPlugins, None))
             .child(nav(
                 "nav-wheels",
                 Page::Wheels,
@@ -5902,6 +5914,7 @@ impl Render for Workspace {
         let page = match visible_page {
             Page::Home => self.render_home(window, cx).into_any_element(),
             Page::Actions => self.render_actions(window, cx).into_any_element(),
+            Page::CloudPlugins => self.render_cloud(cx).into_any_element(),
             Page::Wheels => self
                 .render_wheels(
                     (
@@ -6870,6 +6883,17 @@ fn main() {
                         });
                     }
                     let appearance_view = view.downgrade();
+                    view.update(cx, |_, cx| {
+                        cx.observe_window_activation(window, |view, window, cx| {
+                            if view.page == Page::CloudPlugins
+                                && window.is_window_active()
+                                && view.cloud.connected()
+                            {
+                                view.refresh_cloud(cx);
+                            }
+                        })
+                        .detach();
+                    });
                     if start_in_tray {
                         if let Some(hwnd) =
                             tray_window.filter(|hwnd| omnitrigger_windows::hide_to_tray(*hwnd))

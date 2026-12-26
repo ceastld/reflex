@@ -184,9 +184,10 @@ const VALUE_LINE_HEIGHT: f32 = 18.;
 const TABLE_PAGER_HEIGHT: f32 = 20.;
 const TABLE_FOOTER_ROW_GAP: f32 = 4.;
 
-const PAGES: [(Page, &str); 9] = [
+const PAGES: [(Page, &str); 10] = [
     (Page::Triggers, "热键 快捷键 组合 trigger shortcut hotkey"),
     (Page::Actions, "命令 action command library"),
+    (Page::CloudPlugins, "Alinko 插件工坊 云端 cloud plugin"),
     (Page::TextHistory, "剪贴板 复制 clipboard text history"),
     (Page::Settings, "偏好 配置 settings preferences"),
     (Page::Wheels, "径向 菜单 wheel radial menu"),

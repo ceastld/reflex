@@ -16,6 +16,7 @@ macro_rules! icon {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Logo,
+    Cloud,
     Pause,
     Play,
     Refresh,
@@ -51,6 +52,13 @@ pub enum Icon {
 }
 
 const ICONS: &[(Icon, &str, &str)] = &[
+    (
+        Icon::Cloud,
+        "icons/cloud.svg",
+        icon!(
+            r##"<path d="M5.5 18.5a4.5 4.5 0 0 1-.8-8.93A7 7 0 0 1 18 8.6a5 5 0 0 1 .5 9.9h-13Z" stroke-width="1.8"/>"##
+        ),
+    ),
     (
         Icon::Clipboard,
         "icons/clipboard.svg",

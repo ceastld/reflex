@@ -572,7 +572,7 @@ impl Workspace {
         any.then_some(list)
     }
 
-    fn choose_package(&mut self, call: ActionCall, title: &str, cx: &mut Context<Self>) {
+    pub(super) fn choose_package(&mut self, call: ActionCall, title: &str, cx: &mut Context<Self>) {
         if self.recording {
             return;
         }
