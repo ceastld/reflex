@@ -91,8 +91,12 @@ fn bytes(reader: impl Read) -> Result<Vec<u8>, String> {
         .take(MAX_BYTES + 1)
         .read_to_end(&mut buf)
         .map_err(|e| e.to_string())?;
+    check_size(buf, "方案")
+}
+
+fn check_size(buf: Vec<u8>, kind: &str) -> Result<Vec<u8>, String> {
     if buf.len() as u64 > MAX_BYTES {
-        return Err("方案不能超过 512 KiB。".into());
+        return Err(format!("{kind}不能超过 512 KiB。"));
     }
     Ok(buf)
 }
@@ -108,9 +112,9 @@ fn read_record(path: &Path) -> Result<Option<Record>, String> {
         .map_err(|e| format!("读取方案失败：{e}"))
 }
 
-fn encode(record: &Record) -> Result<Vec<u8>, String> {
+fn encode(record: &Record, kind: &str) -> Result<Vec<u8>, String> {
     let raw = serde_json::to_vec(record).map_err(|e| e.to_string())?;
-    bytes(raw.as_slice())
+    check_size(raw, kind)
 }
 
 pub(crate) fn binding_value(binding: &Binding) -> Value {
@@ -291,13 +295,16 @@ pub(crate) fn stage(config: &Path, request: Request, save: bool) -> Result<Previ
         },
         false,
     )?;
+    // 补入 base 后的方案与原绑定生成的撤销记录各自受限，检查和提交共用预检。
+    let data = encode(&preview.record, "待确认方案")?;
+    encode(&preview.inverse(), "撤销记录")?;
     if save {
         let path = path_for(config, false)?;
         let _lock = lock_config(&path, "定制方案")?;
         if path.try_exists().map_err(|e| e.to_string())? {
             return Err("已有待确认方案，请先在首页确认或放弃。".into());
         }
-        atomic_create_new(&path, &encode(&preview.record)?)?;
+        atomic_create_new(&path, &data)?;
     }
     Ok(preview)
 }
@@ -380,7 +387,7 @@ impl Preview {
         }
         let mut inverse = self.inverse();
         if !self.undo {
-            encode(&inverse)?;
+            encode(&inverse, "撤销记录")?;
         }
         let base = self.record.request.base.as_deref().ok_or(STALE)?;
         let result =
@@ -388,7 +395,9 @@ impl Preview {
                 .map_err(|e| e.message())?;
         if !self.undo {
             inverse.request.base = Some(result);
-            if let Err(e) = encode(&inverse).and_then(|data| atomic_write(&checkpoint, &data)) {
+            if let Err(e) =
+                encode(&inverse, "撤销记录").and_then(|data| atomic_write(&checkpoint, &data))
+            {
                 let _ = fs::remove_file(active);
                 return Ok(Some(format!("已保存，无法创建撤销记录：{e}")));
             }

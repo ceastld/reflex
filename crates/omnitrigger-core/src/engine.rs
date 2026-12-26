@@ -557,8 +557,7 @@ impl Engine {
         self.hold = None;
         self.drag = None;
         self.gesture = None;
-        self.wheel = [0; 4];
-        self.wheel_owner = [None; 4];
+        self.reset_wheel();
         for state in self.pressed.values_mut() {
             if matches!(
                 *state,
@@ -671,14 +670,12 @@ impl Engine {
         };
         if interrupts_press
             && matches!(event.kind, InputKind::Down(_))
-            && self.has_observed_wheel_tail()
+            && matches!(self.pending.first(), Some(InputKind::Wheel { .. }))
         {
-            // 先归还上一条观察规则的不足一格输入，再让新按压选择动作或捕获层。
+            // 独立的滚轮余量不能被新动作吞掉。以 Down 开头的缓冲仍可扩展为更长的组合。
             decision.replay.extend(self.flush_pending());
         }
-        if interrupts_press
-            && (self.hold.is_some() || self.drag.is_some() || self.gesture_pending())
-        {
+        if interrupts_press && self.has_pending_activation() {
             decision.replay.extend(self.flush_pending());
         }
         if interrupts_press {
@@ -791,6 +788,10 @@ impl Engine {
     /// 由外层在 Hook 之外询问用户；取走后清空。
     pub fn take_gesture_choice(&mut self) -> Option<crate::GestureChoice> {
         self.gesture_choice.take()
+    }
+
+    fn has_pending_activation(&self) -> bool {
+        self.hold.is_some() || self.drag.is_some() || self.gesture_pending()
     }
 
     fn gesture_pending(&self) -> bool {
@@ -1137,8 +1138,7 @@ impl Engine {
         let gesture = gesture_candidates.is_active();
         if hold.is_some() || drag.is_some() || gesture {
             self.terminal_presses.insert(button);
-            self.wheel = [0; 4];
-            self.wheel_owner = [None; 4];
+            self.reset_wheel();
             let suppressed = self.dedicated_leader.is_some() && matches!(button, Button::Key(_));
             self.pressed.insert(
                 button,
@@ -1204,15 +1204,16 @@ impl Engine {
                 })
         };
         if extends_prefix && button == PRIMARY {
-            // 只记录为前缀，按下照常交给应用；其他等待中的前缀保持不变。
-            self.wheel = [0; 4];
-            self.wheel_owner = [None; 4];
+            // 左键本身放行，按住集合改变前归还旧余量，保留其他仍在等待的前缀。
+            self.reset_wheel();
             self.pressed.insert(button, PressState::Observed);
-            return Decision::default();
+            return Decision {
+                replay: self.take_wheel_tail(),
+                ..Decision::default()
+            };
         }
         if extends_prefix {
-            self.wheel = [0; 4];
-            self.wheel_owner = [None; 4];
+            self.reset_wheel();
             if matches!(button, Button::Mouse(_)) && self.prefix_origin.is_none() {
                 self.prefix_origin = self.pointer_position;
             }
@@ -1333,7 +1334,6 @@ impl Engine {
         let Some(state) = self.pressed.remove(&button) else {
             return Decision::default();
         };
-        let released_pending_drag = self.drag.is_some() || self.gesture_pending();
         if leaving_layer {
             for state in self.pressed.values_mut() {
                 if matches!(*state, PressState::Consumed | PressState::PendingSuppressed) {
@@ -1341,9 +1341,7 @@ impl Engine {
                 }
             }
         }
-        let observed_wheel = self.has_observed_wheel_tail();
-        self.wheel = [0; 4];
-        self.wheel_owner = [None; 4];
+        self.reset_wheel();
         let mut decision = match state {
             PressState::Pending => {
                 let mut replay = self.flush_pending();
@@ -1368,10 +1366,11 @@ impl Engine {
                 ..Decision::default()
             },
             PressState::Passed | PressState::Observed => Decision {
-                replay: if observed_wheel || released_pending_drag {
+                // 左键前缀本身放行，依赖它的等待和滚轮尾量仍须在本次释放时收尾。
+                replay: if self.has_pending_activation() {
                     self.flush_pending()
                 } else {
-                    Vec::new()
+                    self.take_wheel_tail()
                 },
                 ..Decision::default()
             },
@@ -1384,6 +1383,23 @@ impl Engine {
         decision.drags.extend(drag);
         decision.triggered.extend(recognized);
         decision
+    }
+
+    fn reset_wheel(&mut self) {
+        self.wheel = [0; 4];
+        self.wheel_owner = [None; 4];
+    }
+
+    // 只取最后一次按压之后的滚轮包，保留更早的按压和回退次序。
+    fn take_wheel_tail(&mut self) -> Vec<InputKind> {
+        match self
+            .pending
+            .iter()
+            .rposition(|kind| !matches!(kind, InputKind::Wheel { .. }))
+        {
+            Some(last_press) => self.pending.split_off(last_press + 1),
+            None => std::mem::take(&mut self.pending),
+        }
     }
 
     fn scroll(&mut self, axis: Axis, delta: i32) -> Decision {
@@ -1637,17 +1653,6 @@ impl Engine {
         })
     }
 
-    fn has_observed_wheel_tail(&self) -> bool {
-        self.wheel_owner.iter().enumerate().any(|(index, owner)| {
-            self.wheel[index] != 0
-                && owner.is_some_and(|id| {
-                    self.bindings.iter().any(|binding| {
-                        binding.id == id && binding.keyboard.matching.is_mouse_rule()
-                    })
-                })
-        })
-    }
-
     fn binding_conditions_match(&self, id: u64) -> bool {
         self.candidates()
             .find(|binding| binding.id == id)
@@ -1660,17 +1665,6 @@ impl Engine {
                 && self.binding_held_matches(binding)
                 && self.conditions_match(binding)
         })
-    }
-
-    fn observed_wheel_owner_changed(&self, id: u64) -> bool {
-        let Some(binding) = self.candidates().find(|binding| binding.id == id) else {
-            return false;
-        };
-        let Activation::Wheel(direction) = binding.activation else {
-            return false;
-        };
-        binding.keyboard.matching.is_mouse_rule()
-            && self.selected_wheel(direction).map(|candidate| candidate.id) != Some(id)
     }
 
     fn reconcile_conditions(&mut self) -> Decision {
@@ -1734,11 +1728,19 @@ impl Engine {
                 .drags
                 .extend(self.finish_drag(DragPhase::Cancelled));
         }
-        let lost_wheel = self.wheel_owner.iter().enumerate().any(|(index, owner)| {
+        // 指针进入更具体的应用范围时，原回退规则可能仍满足条件，但已不再优先。
+        let lost_wheel = [
+            WheelDirection::Up,
+            WheelDirection::Down,
+            WheelDirection::Left,
+            WheelDirection::Right,
+        ]
+        .into_iter()
+        .any(|direction| {
+            let index = wheel_index(direction);
             self.wheel[index] != 0
-                && owner.is_some_and(|id| {
-                    !self.binding_conditions_match(id) || self.observed_wheel_owner_changed(id)
-                })
+                && self.selected_wheel(direction).map(|binding| binding.id)
+                    != self.wheel_owner[index]
         });
         let lost_prefix = self.hold.is_none()
             && self.drag.is_none()
@@ -1807,8 +1809,7 @@ impl Engine {
         self.hold = None;
         self.drag = None;
         self.gesture = None;
-        self.wheel = [0; 4];
-        self.wheel_owner = [None; 4];
+        self.reset_wheel();
         for state in self.pressed.values_mut() {
             if *state == PressState::Pending {
                 *state = PressState::Passed;

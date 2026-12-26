@@ -606,6 +606,73 @@ fn wheel_conditions_keep_raw_partial_recovery_and_do_not_borrow_across_edges() {
 }
 
 #[test]
+fn observed_primary_release_returns_each_regional_wheel_tail_once() {
+    let left = Button::Mouse(MouseButton::Left);
+    let mut engine = engine(vec![left_wheel(1, &[left], WheelDirection::Up)], (0, 100));
+    for delta in [60, 60, 180] {
+        assert_eq!(
+            engine.process(event(InputKind::Down(left))),
+            Decision::default()
+        );
+        let turn = engine.process(scroll(delta));
+        assert!(turn.consume);
+        assert_eq!(turn.triggered.len(), usize::from(delta >= 120));
+        assert_eq!(
+            engine.process(event(InputKind::Up(left))),
+            Decision {
+                replay: vec![scroll(60).kind],
+                ..Default::default()
+            }
+        );
+    }
+    assert_eq!(engine.process(scroll(-120)), Decision::default());
+}
+
+#[test]
+fn new_action_cannot_discard_a_standalone_regional_wheel_tail() {
+    let mut engine = engine(
+        vec![
+            left_wheel(1, &[], WheelDirection::Up),
+            binding(2, &[], Activation::Press(W), edge(ScreenEdge::Left)),
+        ],
+        (0, 100),
+    );
+    assert!(engine.process(scroll(60)).consume);
+    assert_eq!(
+        engine.process(event(InputKind::Down(W))),
+        Decision {
+            consume: true,
+            triggered: vec![2],
+            replay: vec![scroll(60).kind],
+            ..Default::default()
+        }
+    );
+    assert!(engine.process(event(InputKind::Up(W))).consume);
+    assert_eq!(engine.pointer_moved((500, 100), 1), Decision::default());
+}
+
+#[test]
+fn pointer_scope_winner_change_returns_the_regional_wheel_tail() {
+    let fallback = left_wheel(1, &[], WheelDirection::Up);
+    let mut specific = left_wheel(2, &[], WheelDirection::Up);
+    specific.pointer_scope.allow = vec!["reader".into()];
+    let mut engine = engine(vec![fallback, specific], (0, 100));
+    engine
+        .set_pointer_context(Some("other"), WindowRole::Application)
+        .unwrap();
+    assert!(engine.process(scroll(60)).consume);
+    assert_eq!(
+        engine
+            .set_pointer_context(Some("reader"), WindowRole::Application)
+            .unwrap()
+            .replay,
+        [scroll(60).kind]
+    );
+    assert!(engine.process(scroll(60)).triggered.is_empty());
+    assert_eq!(engine.process(scroll(60)).triggered, [2]);
+}
+
+#[test]
 fn opposite_regional_wheel_tails_survive_another_direction_firing() {
     let mut engine = engine(
         vec![

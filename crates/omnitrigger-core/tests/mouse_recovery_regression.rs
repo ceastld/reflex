@@ -95,6 +95,23 @@ fn mouse_restored_leader_release_passes_without_a_second_tap() {
 }
 
 #[test]
+fn release_check_clears_a_restored_leader_and_its_mouse_identity() {
+    let mut e = engine();
+    restored(&mut e);
+    assert!(!e.recover_released_buttons(&[LEFT].into()));
+    assert!(e.recover_released_buttons(&[SPACE, LEFT].into()));
+    assert_eq!(
+        input(&mut e, InputKind::Down(X2), 1600),
+        Decision::default()
+    );
+    assert_eq!(input(&mut e, InputKind::Up(X2), 1601), Decision::default());
+    assert_eq!(input(&mut e, InputKind::Down(SPACE), 1700), consumed());
+    assert_eq!(input(&mut e, InputKind::Down(H), 1760).triggered, [1]);
+    assert_eq!(input(&mut e, InputKind::Up(H), 1761), consumed());
+    assert_eq!(input(&mut e, InputKind::Up(SPACE), 1762), consumed());
+}
+
+#[test]
 fn mouse_restored_leader_repeat_passes_to_the_application() {
     let mut e = engine();
     restored(&mut e);

@@ -390,8 +390,7 @@ impl Engine {
                 *state = PressState::Draining;
             }
         }
-        self.wheel = [0; 4];
-        self.wheel_owner = [None; 4];
+        self.reset_wheel();
     }
 
     fn retained_fallback(&mut self, session: RetainedSession, button: Button) -> Decision {

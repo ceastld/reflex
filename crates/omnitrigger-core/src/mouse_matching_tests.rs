@@ -591,6 +591,35 @@ fn partial_notches_replay_on_modifier_release_or_extra_input_without_leaking_mod
 }
 
 #[test]
+fn release_check_preserves_an_observed_wheel_remainder_until_modifier_release() {
+    for (delta, expected) in [(60, consumed()), (180, hit(1))] {
+        let mut binding = scroll_spec(Some(CTRL));
+        binding.wheel = WheelPolicy::Notch;
+        let mut engine = Engine::new(vec![binding]).unwrap();
+        assert_eq!(
+            engine.process(event(InputKind::Down(LEFT_CTRL))),
+            Decision::default()
+        );
+        assert_eq!(engine.process(event(wheel(delta))), expected);
+        assert!(!engine.recover_released_buttons(&[LEFT_CTRL].into()));
+        assert_eq!(
+            engine.process(event(InputKind::Up(LEFT_CTRL))),
+            Decision {
+                replay: vec![wheel(60)],
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            engine.process(event(InputKind::Down(LEFT_CTRL))),
+            Decision::default()
+        );
+        assert_eq!(engine.process(event(wheel(60))), consumed());
+        assert_eq!(engine.process(event(wheel(60))), hit(1));
+        assert!(engine.recover_released_buttons(&[LEFT_CTRL].into()));
+    }
+}
+
+#[test]
 fn leaving_region_replays_partial_notch_and_reentry_starts_fresh() {
     let mut binding = scroll_spec(Some(CTRL));
     binding.wheel = WheelPolicy::Notch;

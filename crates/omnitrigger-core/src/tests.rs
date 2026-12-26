@@ -219,6 +219,59 @@ fn partial_wheel_is_replayed_on_unused_prefix_release() {
 }
 
 #[test]
+fn releasing_the_observed_primary_returns_wheels_without_ending_a_keyboard_prefix() {
+    let left = Button::Mouse(MouseButton::Left);
+    let mut engine = Engine::new(vec![
+        press(1, &[CAPS], W),
+        wheel(2, &[CAPS, left], WheelDirection::Up),
+        wheel(3, &[CAPS], WheelDirection::Up),
+    ])
+    .unwrap();
+    assert!(engine.process(event(InputKind::Down(CAPS))).consume);
+    for _ in 0..2 {
+        assert!(engine.process(scroll(50)).consume);
+        assert_eq!(
+            engine.process(event(InputKind::Down(left))),
+            Decision {
+                replay: vec![scroll(50).kind],
+                ..Default::default()
+            }
+        );
+        assert!(engine.process(scroll(20)).consume);
+        assert!(engine.process(scroll(40)).consume);
+        assert_eq!(
+            engine.process(event(InputKind::Up(left))),
+            Decision {
+                replay: vec![scroll(20).kind, scroll(40).kind],
+                ..Default::default()
+            }
+        );
+    }
+    assert_eq!(engine.process(event(InputKind::Down(W))).triggered, [1]);
+    assert!(engine.process(event(InputKind::Up(W))).consume);
+    assert!(engine.process(event(InputKind::Up(CAPS))).consume);
+
+    // 已经归还的滚轮包不随键盘前缀再次补发。
+    assert!(engine.process(event(InputKind::Down(CAPS))).consume);
+    assert!(engine.process(scroll(50)).consume);
+    assert_eq!(
+        engine.process(event(InputKind::Down(left))),
+        Decision {
+            replay: vec![scroll(50).kind],
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        engine.process(event(InputKind::Up(left))),
+        Decision::default()
+    );
+    assert_eq!(
+        engine.process(event(InputKind::Up(CAPS))).replay,
+        [InputKind::Down(CAPS), InputKind::Up(CAPS)]
+    );
+}
+
+#[test]
 fn opposite_directions_have_independent_accumulators() {
     let mut engine = Engine::new(vec![
         wheel(9, &[SIDE], WheelDirection::Up),
@@ -665,6 +718,60 @@ fn hold_prefixes_use_the_exact_set_and_release_fallback_stays_paired() {
     assert_eq!(engine.advance_time(1000).triggered, vec![1]);
     assert!(engine.process_at(event(InputKind::Up(CAPS)), 1001).consume);
     assert!(engine.process_at(event(InputKind::Up(W)), 1002).consume);
+}
+
+#[test]
+fn releasing_the_observed_primary_prefix_ends_a_pending_hold() {
+    let left = Button::Mouse(MouseButton::Left);
+    let mut engine = Engine::new(vec![hold(1, &[left], RIGHT, 300)]).unwrap();
+    assert_eq!(
+        engine.process_at(event(InputKind::Down(left)), 0),
+        Decision::default()
+    );
+    assert!(engine.process_at(event(InputKind::Down(RIGHT)), 1).consume);
+    assert_eq!(engine.next_deadline_ms(), Some(301));
+    assert_eq!(
+        engine.process_at(
+            InputEvent {
+                kind: InputKind::Up(left),
+                injected: true
+            },
+            299
+        ),
+        Decision::default()
+    );
+    assert_eq!(
+        engine.process_at(event(InputKind::Up(left)), 300),
+        Decision {
+            replay: vec![InputKind::Down(RIGHT)],
+            ..Default::default()
+        }
+    );
+    assert_eq!(engine.next_deadline_ms(), None);
+    assert_eq!(engine.advance_time(301), Decision::default());
+    assert_eq!(
+        engine.process_at(event(InputKind::Up(RIGHT)), 302),
+        Decision::default()
+    );
+
+    // 同一组合再次按下，恰好到期时先结算长按，再放行左键释放。
+    assert_eq!(
+        engine.process_at(event(InputKind::Down(left)), 400),
+        Decision::default()
+    );
+    assert!(
+        engine
+            .process_at(event(InputKind::Down(RIGHT)), 401)
+            .consume
+    );
+    assert_eq!(
+        engine.process_at(event(InputKind::Up(left)), 701),
+        Decision {
+            triggered: vec![1],
+            ..Default::default()
+        }
+    );
+    assert!(engine.process_at(event(InputKind::Up(RIGHT)), 702).consume);
 }
 
 #[test]
