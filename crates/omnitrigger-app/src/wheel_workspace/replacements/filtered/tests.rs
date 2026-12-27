@@ -1407,3 +1407,133 @@ fn remaining_details_separate_scene_slots_from_identical_shared_slots() {
         .iter()
         .any(|row| row.label == inside[0].label && row.location == "通用 · 内圈 4/5"));
 }
+
+#[test]
+fn app_only_copy_filters_the_original_layout_before_extracting_its_scene_slots() {
+    let (mut wheels, bindings) = fixture();
+    let wheel = &mut wheels.wheels[0];
+    wheel.app_overrides.swap(0, 1);
+    let package = ActionSpec::Invoke(omnitrigger_actions::ActionCall {
+        package_id: "example".into(),
+        action_id: "run".into(),
+        action_version: 1,
+        input: serde_json::json!({}),
+    });
+    wheel.slots[4].action = package.clone();
+    let slots = &mut wheel.app_overrides[1].slots;
+    slots[4].action = package;
+    crate::wheel_workspace::position_slots(slots);
+    // 场景格和同方位的普通格一起替换、省去或保留，动作包仍按两格计数。
+    for index in [0, 2, 3, 4] {
+        slots.push(WheelSlot {
+            scene: Some("web".into()),
+            ..slots[index].clone()
+        });
+    }
+    let scenes = crate::scenes::compile(
+        &serde_json::from_value(serde_json::json!({
+            "web": {"process_scope": {"allow": ["chrome"]}}
+        }))
+        .unwrap(),
+        &crate::app_sets::AppSets::new(),
+    )
+    .unwrap();
+    let original = wheels.clone();
+    let mut draft = Draft::new(&wheels, 0, chrome(), &bindings).unwrap();
+    draft.set_app_only(true, &wheels, &bindings).unwrap();
+    draft
+        .open_choices(0, &Catalog::new(&wheels, &bindings))
+        .unwrap();
+    draft.choose(0);
+    draft.set_omitted(Some(1), true);
+    draft.set_omitted(Some(2), false);
+    assert!(draft.app_only);
+    assert_eq!(draft.other_external_count(), 8);
+    assert_eq!(draft.package_count(), 2);
+    assert_eq!(
+        draft.counts(),
+        Counts {
+            kept: 2,
+            omitted: 2,
+            replaced: 3,
+            outside: 0
+        }
+    );
+
+    let copy = draft
+        .build(&wheels, 0, &chrome(), &bindings, &scenes, |_| None)
+        .unwrap();
+    let mut expected = original.wheels[0].app_overrides[1].clone();
+    for index in [0, 1, 5] {
+        expected.slots[index].action = ActionSpec::ShowSearch;
+    }
+    expected.slots.remove(6);
+    expected.slots.remove(2);
+    assert_ne!(copy.id, original.wheels[0].id);
+    assert_eq!(copy.slots, Wheels::default().wheels[0].slots);
+    assert_eq!(copy.app_overrides, [expected]);
+    draft.start_review(&copy);
+    let inside = draft.remaining.rows(Area::Inside);
+    assert_eq!(inside.len(), draft.counts().remaining());
+    assert_eq!(inside[0].location, "chrome.exe · 内圈 4/5");
+    assert_eq!(inside[1].location, "chrome.exe · 内圈 4/5 · 场景 web");
+    assert!(draft.remaining.rows(Area::Outside).is_empty());
+    assert_eq!(wheels, original);
+}
+
+#[test]
+fn toggling_app_only_preserves_per_cell_choices_and_restores_outside_layouts() {
+    let (wheels, bindings) = fixture();
+    let catalog = Catalog::new(&wheels, &bindings);
+    let mut draft = Draft::new(&wheels, 0, chrome(), &bindings).unwrap();
+    draft.open_cells(0, &catalog).unwrap();
+    draft.open_choices(0, &catalog).unwrap();
+    draft.choose(0);
+    draft.set_omitted(Some(1), true);
+    draft.back();
+    let full = build(&draft, &wheels, &bindings).unwrap();
+    draft.set_app_only(true, &wheels, &bindings).unwrap();
+    let compact = build(&draft, &wheels, &bindings).unwrap();
+    assert_eq!(compact.app_overrides, full.app_overrides[..1]);
+    draft.set_app_only(false, &wheels, &bindings).unwrap();
+    assert!(!draft.app_only);
+    assert_eq!(draft.counts().outside, 8);
+    assert_eq!(build(&draft, &wheels, &bindings).unwrap(), full);
+}
+
+#[test]
+fn extracting_only_an_application_can_keep_every_matching_slot() {
+    let (wheels, bindings) = fixture();
+    let mut draft = Draft::new(&wheels, 0, chrome(), &bindings).unwrap();
+    assert!(build(&draft, &wheels, &bindings).is_err());
+    draft.set_app_only(true, &wheels, &bindings).unwrap();
+    let copy = build(&draft, &wheels, &bindings).unwrap();
+    assert_eq!(copy.app_overrides, wheels.wheels[0].app_overrides[..1]);
+    assert_eq!(copy.slots, Wheels::default().wheels[0].slots);
+    draft.start_review(&copy);
+    assert!(draft.set_app_only(false, &wheels, &bindings).is_err());
+    draft.back();
+    draft.set_app_only(false, &wheels, &bindings).unwrap();
+    assert!(build(&draft, &wheels, &bindings).is_err());
+}
+
+#[test]
+fn app_only_requires_a_whole_application_scope() {
+    let (mut wheels, bindings) = fixture();
+    let slots = &mut wheels.wheels[0].app_overrides[0].slots;
+    crate::wheel_workspace::position_slots(slots);
+    slots[0].scene = Some("web".into());
+    let scene = WheelScope::AppScene {
+        process: "chrome.exe".into(),
+        name: "web".into(),
+    };
+    for scope in [
+        ReplacementScope::All,
+        ReplacementScope::Current(None),
+        ReplacementScope::Current(Some(scene)),
+    ] {
+        let mut draft = Draft::new(&wheels, 0, scope, &bindings).unwrap();
+        assert!(draft.set_app_only(true, &wheels, &bindings).is_err());
+        assert!(!draft.app_only);
+    }
+}

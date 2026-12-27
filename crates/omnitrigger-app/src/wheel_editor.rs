@@ -152,7 +152,12 @@ impl Workspace {
             .wheel_selected
             .as_deref()
             .and_then(|id| self.wheels.wheels.iter().find(|wheel| wheel.id == id));
-        let banner = self.render_banner(cx);
+        // 筛选时只提示配置变动，退出后再重新载入绑定和场景。
+        let filtering = self.filtering_wheel();
+        let banner = match (&self.binding_reload_notice, filtering) {
+            (Some(notice), true) => Some(alert(self.error.as_ref().unwrap_or(notice).clone())),
+            _ => self.render_banner(cx),
+        };
         // 舞台以外的固定高度：页边距、顶栏、移动提示与状态栏，另加横幅、错误和应用范围行；
         // 宽度扣除侧栏、页边距与右侧面板。
         let overhead = 200.
@@ -166,6 +171,42 @@ impl Workspace {
         let stage = (height - overhead)
             .min(width - PANEL_WIDTH - 262.)
             .clamp(STAGE_RANGE.0, STAGE_RANGE.1);
+        // 筛选草稿只由右侧面板控制。切盘、切范围或点格子都会重载编辑器并清空草稿。
+        if filtering {
+            let Some(wheel) = wheel else {
+                return div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(caption("原轮盘已不存在，请取消后重新选择。"))
+                    .child(
+                        button("cancel-stale-copy", "取消另存", Tone::Secondary, true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if this.filtering_wheel() {
+                                    this.wheel_replacements = None;
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    );
+            };
+            let preview = self.filtered_wheel_stage(wheel, stage, cx);
+            let panel = self.wheel_external_panel(wheel, cx);
+            return div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .p(px(20.))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .children(banner)
+                .when_some(self.wheels_error.clone(), |el, error| {
+                    el.child(alert(error))
+                })
+                .child(self.wheel_editor_columns(preview, panel, cx));
+        }
         if let Some(picker) = &self.chrome_picker {
             return self.render_chrome_picker(picker, stage, cx);
         }
@@ -729,6 +770,56 @@ impl Workspace {
                 None => self.wheel_home_panel(wheel, &view, can_edit, cx),
             }
         };
+        self.wheel_editor_columns(stage_column, panel, cx)
+    }
+
+    fn filtered_wheel_stage(
+        &self,
+        wheel: &WheelDefinition,
+        stage: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let original;
+        let (title, view) = if let Some(copy) = self.filtered_preview() {
+            ("副本预览", copy)
+        } else {
+            original = self.wheel_view();
+            ("原轮盘", original.as_ref().unwrap_or(wheel))
+        };
+        let scope = self.wheel_scope.as_ref();
+        let name = scope.map_or_else(|| "通用布局".into(), WheelScope::label);
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .child(panel_title(title).flex_none())
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .max_w(px(stage))
+                    .gap(px(6.))
+                    .child(
+                        label(name.clone())
+                            .id("filtered-scope")
+                            .min_w_0()
+                            .truncate()
+                            .tooltip(theme::text_tooltip(name.into())),
+                    )
+                    .when(matches!(scope, Some(WheelScope::App(_))), |el| {
+                        el.child(caption("· 仅展示普通格").flex_none())
+                    }),
+            )
+            .child(self.wheel_cell_stage(view, &view_geometry(view), stage, false, cx))
+    }
+
+    fn wheel_editor_columns(&self, stage_column: Div, panel: Div, cx: &mut Context<Self>) -> Div {
         let footer = div()
             .flex_none()
             .pl(px(28.))
@@ -749,7 +840,9 @@ impl Workspace {
                     "改动自动保存"
                 },
             ))
-            .child(self.wheel_file_actions(cx));
+            .when(!self.filtering_wheel(), |el| {
+                el.child(self.wheel_file_actions(cx))
+            });
         let scroll_id = if self.wheel_history_change.is_some() {
             "wheel-history-confirm"
         } else if self.wheel_layout_copy.is_some() {
@@ -790,7 +883,7 @@ impl Workspace {
             .child(aside)
     }
 
-    /// 三圈全部格子都可点击；空格显示“＋”，移动中点目标格完成移动。
+    /// 只读图不监听点击和悬停。编辑时空格显示“＋”，移动中点目标格完成移动。
     pub(crate) fn wheel_cell_stage(
         &self,
         view: &WheelDefinition,
@@ -800,15 +893,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let bounds = Rc::new(Cell::new(None));
+        let read_only = self.chrome_picker.is_some() || self.filtering_wheel();
+        let selected = self
+            .wheel_preview
+            .as_ref()
+            .map_or(self.wheel_cell, |preview| preview.selected);
         let stage = crate::radial_wheel::editor_stage(
             view,
             geometry,
-            self.wheel_preview
-                .as_ref()
-                .map_or(self.wheel_cell, |preview| preview.selected),
-            self.wheel_hover,
-            self.wheel_preview.is_none() && self.wheel_moving,
-            self.chrome_picker.is_some(),
+            if read_only { None } else { selected },
+            if read_only { None } else { self.wheel_hover },
+            !read_only && self.wheel_preview.is_none() && self.wheel_moving,
+            read_only,
             |index| {
                 view.slots.get(index).is_some_and(|slot| {
                     if self.chrome_picker.is_some() {
@@ -821,8 +917,8 @@ impl Workspace {
             size,
             bounds.clone(),
         );
-        if self.chrome_picker.is_some() {
-            return div().id("chrome-picker-stage").flex_none().child(stage);
+        if read_only {
+            return div().id("wheel-read-only-stage").flex_none().child(stage);
         }
         let geometry = *geometry;
         let hover_bounds = bounds.clone();
@@ -1241,10 +1337,40 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, _, cx| this.begin_chrome_picker(cx))),
             )
         });
-        if input.is_empty() || !can_edit {
-            return panel.when(
-                can_edit && self.wheel_reset_pending.is_none() && self.has_layout_targets(),
-                |panel| {
+        if !can_edit {
+            return panel;
+        }
+        if input.is_empty() {
+            if self.wheel_reset_pending.is_some() {
+                return panel;
+            }
+            // 场景格也属于此应用的筛选范围，按原布局计数，不按左侧可见格计数。
+            let application = match &self.wheel_scope {
+                Some(WheelScope::App(process)) => wheel.override_for_process(Some(process)),
+                _ => None,
+            };
+            let count = application
+                .into_iter()
+                .flat_map(|app| &app.slots)
+                .filter(|slot| matches!(slot.action, ActionSpec::External(_)))
+                .count();
+            return panel
+                .when(count > 0, |panel| {
+                    panel.child(
+                        small(button(
+                            "filter-application-copy",
+                            format!("精简此应用… · {count} 格"),
+                            Tone::Secondary,
+                            true,
+                        ))
+                        .tooltip(theme::text_tooltip(
+                            "按格名预选可用内置动作。默认只带入此应用，核对后另存，原轮盘不变。"
+                                .into(),
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| this.start_application_copy(cx))),
+                    )
+                })
+                .when(self.has_layout_targets(), |panel| {
                     panel.child(
                         small(button(
                             "layout-copy",
@@ -1254,8 +1380,7 @@ impl Workspace {
                         ))
                         .on_click(cx.listener(|this, _, _, cx| this.begin_layout_copy(cx))),
                     )
-                },
-            );
+                });
         }
         let target = match crate::wheels::application_target(input) {
             Ok(target) => target,

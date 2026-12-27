@@ -1550,7 +1550,10 @@ impl Workspace {
         }
         self.wheel_preview = None;
         self.wheel_reset_pending = None;
-        self.wheel_replacements = None;
+        // 到扩展页核对候选依赖再返回时，保留未提交的筛选取舍。保存仍会重新核对来源。
+        if !self.filtering_wheel() {
+            self.wheel_replacements = None;
+        }
         self.wheel_layout_copy = None;
         self.chrome_picker = None;
         self.wheel_history_change = None;

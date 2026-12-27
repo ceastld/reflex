@@ -1,4 +1,5 @@
-//! 按完整外部调用筛选，始终另存整个轮盘。核对和提交都从原始快照重新生成副本。
+//! 按完整外部调用筛选，另存完整轮盘或当前应用。核对和提交都从原始快照重新生成副本。
+mod application;
 mod omit;
 mod preselect;
 mod remaining;
@@ -139,6 +140,10 @@ pub(super) struct Draft {
     // 核对按逐格决定分页，不能从核对页序号反推进入前的组页。
     selection_page: usize,
     remaining: Remaining,
+    app_only: bool,
+    direct: bool,
+    reviewed: Option<WheelDefinition>,
+    preview: Option<WheelDefinition>,
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -200,6 +205,10 @@ impl Draft {
             page: 0,
             selection_page: 0,
             remaining: Remaining::default(),
+            app_only: false,
+            direct: false,
+            reviewed: None,
+            preview: None,
         })
     }
 
@@ -219,18 +228,8 @@ impl Draft {
 
     fn counts(&self) -> Counts {
         let mut result = Counts::from_rows(&self.rows);
-        if self.scope != ReplacementScope::All {
-            result.outside = layouts(&self.source)
-                .map(|(layout, slots)| {
-                    slots
-                        .iter()
-                        .filter(|s| {
-                            matches!(s.action, ActionSpec::External(_))
-                                && !self.scope.includes(layout, s)
-                        })
-                        .count()
-                })
-                .sum();
+        if !self.app_only {
+            result.outside = self.other_external_count();
         }
         result
     }
@@ -293,6 +292,8 @@ impl Draft {
             }
             Step::Review => {
                 self.remaining = Remaining::default();
+                self.reviewed = None;
+                self.preview = None;
                 self.step = Step::Select;
                 self.page = self.selection_page;
             }
@@ -491,13 +492,13 @@ impl Draft {
         if self.scope != *scope || wheels.wheels.get(index) != Some(&self.source) {
             return Err("原轮盘或范围已改变，请返回列表重新筛选。".into());
         }
-        let (id, name) = filtered_identity(wheels, bindings, &self.source.name)?;
+        let (id, name) = self.identity(self.app_only, wheels, bindings)?;
         if self.id != id || self.name != name {
             return Err("副本名称或标识已变化，请重新筛选。".into());
         }
         self.verify_groups()?;
         let counts = self.counts();
-        if counts.changed() == 0 {
+        if counts.changed() == 0 && !self.app_only {
             return Err("请先省去或替换至少一项外部动作。".into());
         }
         let catalog = Catalog::new(wheels, bindings);
@@ -552,6 +553,10 @@ impl Draft {
         if omit::omit(&mut copy, scope, &omissions, scenes)? != counts.omitted {
             return Err("可省去的格子数有变化，请重新核对。".into());
         }
+        if self.app_only {
+            // 换完和删完才能提取应用，所有原始 Cell 仍按原轮盘的布局序号索引。
+            self.retain_application(&mut copy)?;
+        }
         copy.validate()?;
         crate::wheel_scenes::check_wheel(&copy, scenes)?;
         Ok(copy)
@@ -589,7 +594,11 @@ impl Workspace {
     }
 
     fn check_filtered_copy(&mut self, save: bool, cx: &mut Context<Self>) {
-        if self.recording || self.wheel_cell.is_some() || self.wheels_error.is_some() {
+        if self.page != crate::Page::Wheels
+            || self.recording
+            || self.wheel_cell.is_some()
+            || self.wheels_error.is_some()
+        {
             return;
         }
         let Some(index) = self.selected_wheel_index() else {
@@ -617,15 +626,29 @@ impl Workspace {
             Err(error) => self.error = Some(error),
             Ok(copy) if !save => {
                 self.error = None;
+                let view = crate::wheel_workspace::scope_view(
+                    &copy,
+                    self.wheel_scope.as_ref(),
+                    &self.wheel_scenes,
+                );
                 if let Some(draft) = self.filtered_mut() {
                     draft.start_review(&copy);
+                    draft.preview = Some(view);
+                    draft.reviewed = Some(copy);
                     self.reset_external_scroll();
                 }
             }
             Ok(copy) => {
+                if draft.reviewed.as_ref() != Some(&copy) {
+                    self.error = Some("副本内容已变化，请返回筛选页重新核对。".into());
+                    cx.notify();
+                    return;
+                }
                 let remaining = draft.counts().remaining();
                 let id = copy.id.clone();
                 let name = copy.name.clone();
+                let switch = self.wheel_name.read(cx).text_ref() == draft.source.name.as_str()
+                    && self.wheel_copy_target.read(cx).text_ref().is_empty();
                 let destination = self
                     .wheel_scope
                     .clone()
@@ -634,10 +657,13 @@ impl Workspace {
                 proposed.wheels.push(copy);
                 // 即使未使用触发器候选，写盘前也要核对是否出现指向新 ID 的绑定。
                 if self.commit_replacements(proposed, true, cx) {
-                    self.select_wheel(id, cx);
-                    self.set_wheel_scope(destination, cx);
+                    self.wheel_replacements = None;
+                    if switch {
+                        self.select_wheel(id, cx);
+                        self.set_wheel_scope(destination, cx);
+                    }
                     self.status = format!(
-                        "已另存“{name}”，未绑定呼出组合。副本还有 {remaining} 个外部动作格。"
+                        "已另存“{name}”，未绑定呼出组合。副本有 {remaining} 个直接外部动作格。"
                     );
                 }
             }

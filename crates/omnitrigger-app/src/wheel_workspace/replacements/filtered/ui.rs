@@ -35,7 +35,8 @@ impl Workspace {
         }
     }
 
-    fn filtered_header(&self, step: &Step, cx: &mut Context<Self>) -> Div {
+    fn filtered_header(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        let step = &draft.step;
         let title = match step {
             Step::Select => "筛选另存",
             Step::Cells(_) => "逐格选择",
@@ -49,28 +50,38 @@ impl Workspace {
             Step::Remaining { .. } => "返回核对",
             _ => "返回",
         };
+        let direct_root = draft.direct && matches!(step, Step::Select);
+        let position = draft.page_position();
+        let back = small(button("filtered-back", back, Tone::Ghost, true)).on_click(cx.listener(
+            move |this, _, _, cx| {
+                let Some(panel) = &mut this.wheel_replacements else {
+                    return;
+                };
+                let Some(draft) = panel
+                    .filtered
+                    .as_mut()
+                    .filter(|d| d.page_position() == position)
+                else {
+                    return;
+                };
+                if matches!(draft.step, Step::Select) {
+                    if draft.direct {
+                        return;
+                    }
+                    panel.filtered = None;
+                    this.status = DISCARDED.into();
+                } else {
+                    draft.back();
+                }
+                this.error = None;
+                cx.notify();
+            },
+        ));
         div()
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(
-                small(button("filtered-back", back, Tone::Ghost, true)).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        if let Some(panel) = &mut this.wheel_replacements {
-                            if let Some(draft) = &mut panel.filtered {
-                                if matches!(draft.step, Step::Select) {
-                                    panel.filtered = None;
-                                    this.status = DISCARDED.into();
-                                } else {
-                                    draft.back();
-                                }
-                                this.error = None;
-                                cx.notify();
-                            }
-                        }
-                    },
-                )),
-            )
+            .when(!direct_root, |header| header.child(back))
             .child(
                 div()
                     .flex_1()
@@ -89,6 +100,61 @@ impl Workspace {
                     ),
                 )
             })
+    }
+
+    fn filtered_application(&self, draft: &Draft, process: &str, cx: &mut Context<Self>) -> Div {
+        let mut block = stack().gap(px(6.));
+        let select = matches!(draft.step, Step::Select);
+        if select {
+            let enabled = !self.recording && self.wheels_error.is_none();
+            let mut tabs = theme::segments();
+            for (id, label, app_only) in [
+                ("filtered-full-copy", "完整副本", false),
+                ("filtered-app-only", "仅此应用", true),
+            ] {
+                let active = draft.app_only == app_only;
+                tabs = tabs.child(
+                    theme::segment(id, label, active)
+                        .flex_1()
+                        .when(!enabled, |el| {
+                            el.opacity(0.5).cursor(gpui::CursorStyle::Arrow)
+                        })
+                        .when(enabled && !active, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_filtered_app_only(app_only, cx);
+                            }))
+                        }),
+                );
+            }
+            block = block.child(tabs);
+        }
+        let description = if draft.app_only {
+            let mut text = format!(
+                "只带入 {process} 布局，含场景格。通用布局使用默认的复制、粘贴、全选和撤销。"
+            );
+            let other = draft.other_external_count();
+            if other > 0 {
+                text.push_str(&format!("范围外的 {other} 个外部动作格不带入。"));
+            }
+            text
+        } else {
+            format!("完整副本保留所有布局。只筛选 {process} 的外部动作，含场景格。")
+        };
+        block = block.child(caption(description).w_full());
+        let packages = draft.package_count();
+        if packages > 0 {
+            block = block.child(
+                caption(format!(
+                    "此应用仍有 {packages} 格调用动作包，请在“动作清单”中核对依赖。"
+                ))
+                .w_full()
+                .text_color(rgb(theme::ACCENT_2)),
+            );
+        }
+        if select {
+            block = block.child(caption("原轮盘不变，副本需另设呼出组合。").w_full());
+        }
+        block
     }
 
     fn filtered_candidates(
@@ -586,9 +652,7 @@ impl Workspace {
         draft: &Draft,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut panel = stack()
-            .gap(px(12.))
-            .child(self.filtered_header(&draft.step, cx));
+        let mut panel = stack().gap(px(12.)).child(self.filtered_header(draft, cx));
         if let Step::Remaining { area, .. } = draft.step {
             return panel.child(self.filtered_remaining(draft, area, cx));
         }
@@ -602,19 +666,20 @@ impl Workspace {
         }
         let review = matches!(draft.step, Step::Review);
         let individual = matches!(draft.step, Step::Cells(_));
-        let (scope, counts) = match draft.step {
-            Step::Cells(parent) => {
-                let group = &draft.rows[parent].group;
-                (
-                    format!("{} · {} 格", group.label, group.count),
-                    Counts::from_rows(draft.selection()),
-                )
-            }
-            _ => (draft.scope.description(), draft.counts()),
+        let counts = if let Step::Cells(parent) = draft.step {
+            let group = &draft.rows[parent].group;
+            panel = panel.child(caption(format!("{} · {} 格", group.label, group.count)).w_full());
+            Counts::from_rows(draft.selection())
+        } else {
+            panel = panel.child(match draft.application() {
+                Some(process) => self.filtered_application(draft, process, cx),
+                None => caption(draft.scope.description()).w_full(),
+            });
+            draft.counts()
         };
-        panel = panel.child(caption(scope).w_full()).child(lines(
+        panel = panel.child(lines(
             format!(
-                "保留 {} 格 · 替换 {} 格 · 省去 {} 格",
+                "外部动作 · 保留 {} 格 · 替换 {} 格 · 省去 {} 格",
                 counts.kept, counts.replaced, counts.omitted
             ),
             if individual {
@@ -626,7 +691,7 @@ impl Workspace {
                     counts.remaining()
                 )
             } else if counts.remaining() == 0 {
-                "副本已无直接外部调用。脚本和插件仍可能依赖其他程序。".into()
+                "副本不含“外部动作”格。程序、脚本和插件仍可能有其他依赖。".into()
             } else {
                 format!("副本还会保留 {} 格外部调用。", counts.remaining())
             },
@@ -652,7 +717,7 @@ impl Workspace {
                         .child(format!("将另存为“{}”", draft.name)),
                 )
                 .child(
-                    caption("原轮盘保持不变，副本不绑定呼出组合。省去格子后，数字键顺序可能变化。")
+                    caption("原轮盘不变，副本需另设呼出组合。省去格子后，数字键顺序可能变化。")
                         .w_full(),
                 );
         } else {
@@ -660,7 +725,9 @@ impl Workspace {
                 .child(caption("待选格默认保留。点“保留”或“省去”锁定，再点恢复默认。按格名预选和批量省去只处理各页待选格。").w_full())
                 .child(self.filtered_bulk_actions(draft, cx));
         }
-        let enabled = counts.changed() > 0 && !self.recording && self.wheels_error.is_none();
+        let enabled = (counts.changed() > 0 || draft.app_only)
+            && !self.recording
+            && self.wheels_error.is_none();
         if matches!(draft.step, Step::Select) && draft.rows.len() > 3 {
             panel = panel.child(
                 button("filtered-check", "核对副本", Tone::Primary, enabled).when(enabled, |el| {
