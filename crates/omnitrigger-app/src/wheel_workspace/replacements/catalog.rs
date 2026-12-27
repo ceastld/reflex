@@ -156,6 +156,10 @@ fn builtins(group: &ExternalGroup, mut add: impl FnMut(&str, &ActionSpec, &'stat
             add(link.label, &link.action(), "Chrome · 内置网页复制");
         }
     }
+    let blank = chrome_links::BLANK;
+    if group.labels.iter().any(|label| blank.matches(label)) {
+        add(blank.label, &blank.action(), "Chrome · 内置空白页");
+    }
 }
 
 fn push(
@@ -266,5 +270,51 @@ mod tests {
                 .map(|choice| choice.action)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn blank_page_is_distinct_from_new_tab_incognito_and_configured_commands() {
+        use crate::browser_actions::{BrowserAction, BrowserCommand};
+        let mut wheels = Wheels::default();
+        let commands = [
+            BrowserCommand::NewTab { url: None },
+            BrowserCommand::NewTab {
+                url: Some("https://example.com/".into()),
+            },
+            BrowserCommand::OpenIncognito,
+            BrowserCommand::OpenBlank,
+        ];
+        for (slot, command) in wheels.wheels[0].slots.iter_mut().zip(commands) {
+            slot.label = "空白页".into();
+            slot.action = ActionSpec::Browser(BrowserAction {
+                profile: (command == BrowserCommand::OpenBlank).then(|| "work".into()),
+                command,
+            });
+            assert!(!can_copy(&slot.action));
+        }
+        let catalog = Catalog::new(&wheels, &[]);
+        let blank = chrome_links::BLANK.action();
+        for label in ["空白页", " 打开空白页 "] {
+            let item = group(&[label]);
+            let choices = catalog.choices(&item);
+            assert_eq!(choices.len(), 1);
+            assert_eq!(choices[0].action, blank);
+            assert_eq!(choices[0].origin, "Chrome · 内置空白页");
+            let hint = Offer::for_group(&catalog, &item, &CompiledScenes::default(), |_| false);
+            assert_eq!(hint.hint(false), "需浏览器连接器");
+        }
+        for label in ["新标签", "新建标签页", "无痕打开", "空白页设置"] {
+            assert!(catalog
+                .choices(&group(&[label]))
+                .iter()
+                .all(|c| c.action != blank));
+        }
+
+        // 明确保存过同一动作时只展示一次，保留最早的来源。
+        wheels.wheels[0].slots[0].action = blank.clone();
+        let choices = Catalog::new(&wheels, &[]).choices(&group(&["空白页"]));
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].action, blank);
+        assert!(choices[0].origin.starts_with("轮盘 1"));
     }
 }

@@ -42,7 +42,7 @@ async fn connect_extension(pipe: &str) -> platform::Client {
         &json!({
             "v":1, "type":"hello", "role":"extension", "name":"合成浏览器",
             "browser_instance_id":"work", "session_id":"session-work",
-            "capabilities":{"methods":["windows.getAll","windows.get","tabs.query","windows.create"]}
+            "capabilities":{"methods":["windows.getAll","windows.get","tabs.query","windows.create","tabs.create"]}
         }),
     )
     .await
@@ -53,15 +53,22 @@ async fn connect_extension(pipe: &str) -> platform::Client {
 
 #[test]
 fn creates_incognito_window_through_bound_bridge_without_returning_url() {
-    check_bound_bridge(false);
+    check_bound_bridge(Mode::Incognito(None), false);
 }
 
 #[test]
 fn original_window_lost_after_final_query_blocks_creation_before_dispatch() {
-    check_bound_bridge(true);
+    check_bound_bridge(Mode::Incognito(None), true);
 }
 
-fn check_bound_bridge(lose_foreground: bool) {
+#[test]
+fn blank_creates_one_tab_without_querying_pages_and_stops_if_focus_changes() {
+    for lost in [false, true] {
+        check_bound_bridge(Mode::Blank, lost);
+    }
+}
+
+fn check_bound_bridge(mode: Mode<'static>, lose_foreground: bool) {
     let temp = tempfile::tempdir().unwrap();
     let config = temp.path().join("bindings.json");
     let pipe = format!(r"\\.\pipe\omnitrigger-incognito-{}", uuid::Uuid::new_v4());
@@ -78,7 +85,7 @@ fn check_bound_bridge(lose_foreground: bool) {
             let foreground = std::sync::Arc::new(AtomicBool::new(true));
             let ready = foreground.clone();
             let mut work = tokio::task::spawn_blocking(move || {
-                open_with(&config, None, || ready.load(Ordering::Acquire))
+                open_with(&config, mode, || ready.load(Ordering::Acquire))
             });
             let url = "https://example.test/article?q=synthetic#section";
             let window = json!({"id":3,"type":"normal","incognito":false,"focused":true});
@@ -86,19 +93,29 @@ fn check_bound_bridge(lose_foreground: bool) {
             let query = json!([{"windowId":3,"active":true}]);
             let create = json!([{"url":url,"incognito":true,"focused":true,"type":"normal"}]);
             let created = json!({"id":11,"type":"normal","incognito":true,"focused":true});
-            let mut reads = 0;
-            for (method, args, value) in [
+            let mut calls = vec![
                 (
                     "windows.getAll",
                     json!([{"windowTypes":["normal"]}]),
                     json!([window]),
                 ),
+            ];
+            match mode {
+                Mode::Blank => calls.extend([
+                    ("windows.get", json!([3]), window),
+                    ("tabs.create", json!([{"windowId":3,"url":"about:blank","active":true}]),
+                        json!({"id":10,"windowId":3,"active":true,"incognito":false})),
+                ]),
+                Mode::Incognito(_) => calls.extend([
                 ("tabs.query", query.clone(), tabs.clone()),
                 ("windows.get", json!([3]), window),
                 ("tabs.query", query, tabs),
                 ("windows.create", create, created),
-            ] {
-                if lose_foreground && method == "windows.create" {
+                ]),
+            }
+            let write = calls.len() - 1;
+            for (index, (method, args, value)) in calls.into_iter().enumerate() {
+                if lose_foreground && index == write {
                     let outcome = tokio::select! {
                         result = &mut work => result.unwrap(),
                         unexpected = framing::read(&mut extension) => panic!("不应有写请求 {unexpected:?}"),
@@ -114,11 +131,8 @@ fn check_bound_bridge(lose_foreground: bool) {
                 assert_eq!(call["session_id"], "session-work");
                 assert_eq!(call["method"], method);
                 assert_eq!(call["args"], args);
-                if method == "tabs.query" {
-                    reads += 1;
-                    if lose_foreground && reads == 2 {
-                        foreground.store(false, Ordering::Release);
-                    }
+                if lose_foreground && index + 1 == write {
+                    foreground.store(false, Ordering::Release);
                 }
                 framing::write(
                     &mut extension,
@@ -140,6 +154,6 @@ fn check_bound_bridge(lose_foreground: bool) {
         .await;
         bridge.abort();
         let _ = bridge.await;
-        result.expect("无痕窗口桥接测试超时");
+        result.expect("浏览器打开动作桥接测试超时");
     });
 }

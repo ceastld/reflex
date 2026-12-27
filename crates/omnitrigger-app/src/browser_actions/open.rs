@@ -1,4 +1,4 @@
-//! 从原 Chrome 窗口重新打开当前网址。只读阶段可取消，创建请求一旦发出就不会重试。
+//! 在原 Chrome 窗口新建空白页，或用无痕窗口打开当前网页。创建请求只发送一次。
 use super::{Fault, ScriptTarget};
 use crate::script_browser::page::{foreground, identity, web_address, PageClient, Window};
 use omnitrigger_actions::ActionError;
@@ -19,6 +19,12 @@ mod tests;
 type Receipt = (Value, &'static str);
 type Rpc<'a> = dyn FnMut(&str, Value) -> Result<Value, ActionError> + 'a;
 
+#[derive(Clone, Copy)]
+pub(super) enum Mode<'a> {
+    Blank,
+    Incognito(Option<&'a str>),
+}
+
 fn changed() -> Fault {
     Fault::before(
         "target_changed",
@@ -37,39 +43,43 @@ fn before_creation(error: ActionError) -> Fault {
 fn unavailable() -> Fault {
     Fault::before(
         "browser_unavailable",
-        "请检查 Chrome 扩展、浏览器连接器和读取标签页的权限。",
+        "请检查 Chrome 扩展与浏览器连接器的连接状态。",
     )
 }
 
 fn unknown() -> Fault {
     Fault {
         code: "open_unconfirmed".into(),
-        message: "浏览器未确认打开结果，请先检查无痕窗口。".into(),
+        message: "浏览器未确认打开结果，请先在 Chrome 中检查。".into(),
         effect_state: Some("unknown".into()),
     }
 }
 
 pub(super) fn execute(
     config: &Path,
-    requested: Option<&str>,
+    mode: Mode<'_>,
     target: &ScriptTarget,
     stopping: &AtomicBool,
 ) -> Result<Receipt, Fault> {
+    if matches!(mode, Mode::Blank) {
+        // 入队时已检查进程与窗口角色。这里只需验证原窗口身份和焦点，标题变化不影响新建。
+        let ready = || !stopping.load(Ordering::Acquire) && target.ensure_foreground().is_ok();
+        if !ready() {
+            return Err(changed());
+        }
+        return open_with(config, mode, ready);
+    }
     let original = foreground(target.info().ok()).ok_or_else(changed)?;
-    open_with(config, requested, || {
+    open_with(config, mode, || {
         !stopping.load(Ordering::Acquire)
             && foreground(target.info().ok()).as_ref() == Some(&original)
     })
 }
 
-fn open_with(
-    config: &Path,
-    requested: Option<&str>,
-    ready: impl Fn() -> bool,
-) -> Result<Receipt, Fault> {
+fn open_with(config: &Path, mode: Mode<'_>, ready: impl Fn() -> bool) -> Result<Receipt, Fault> {
     let client = PageClient::new(config, Instant::now() + Duration::from_secs(10));
     // 避免在动作排队、连接器握手或打开标签页期间切换窗口后继续操作。
-    perform(requested, &mut |method, params| {
+    perform(mode, &mut |method, params| {
         client.call(method, params, &ready)
     })
 }
@@ -143,7 +153,7 @@ fn select(requested: Option<&str>, rpc: &mut Rpc<'_>) -> Result<Source, Fault> {
             if selected.is_some() {
                 return Err(Fault::before(
                     "ambiguous_window",
-                    "有多个前台窗口，请指定 Chrome 配置。",
+                    "有多个前台窗口，无法唯一确定目标 Chrome 窗口。",
                 ));
             }
             selected = Some(Source {
@@ -203,8 +213,50 @@ impl Source {
     }
 }
 
-fn perform(requested: Option<&str>, rpc: &mut Rpc<'_>) -> Result<Receipt, Fault> {
-    let source = select(requested, rpc)?;
+fn perform(mode: Mode<'_>, rpc: &mut Rpc<'_>) -> Result<Receipt, Fault> {
+    match mode {
+        Mode::Blank => open_blank(select(None, rpc)?, rpc),
+        Mode::Incognito(requested) => open_incognito(select(requested, rpc)?, rpc),
+    }
+}
+
+fn open_blank(source: Source, rpc: &mut Rpc<'_>) -> Result<Receipt, Fault> {
+    const URL: &str = "about:blank";
+    if !source.window.usable() {
+        return Err(Fault::before(
+            "ordinary_window_required",
+            "请在 Chrome 普通窗口中打开空白页。",
+        ));
+    }
+    // 只复核窗口，不查询原标签页。即使当前是浏览器起始页，也可以新开空白页。
+    let id = source.window.id;
+    source.check_window(id, rpc)?;
+    let reply = call(
+        rpc,
+        &source.options,
+        "tabs.create",
+        json!([{"windowId":id,"url":URL,"active":true}]),
+    )?;
+    let opened: Tab = serde_json::from_value(reply).map_err(|_| unknown())?;
+    // 扩展可能省略网址。若确实返回了地址，必须与请求一致。
+    if opened.id < 0
+        || opened.window_id != id
+        || opened.incognito
+        || !opened.active
+        || [opened.url, opened.pending_url]
+            .iter()
+            .flatten()
+            .any(|url| !url.is_empty() && url != URL)
+    {
+        return Err(unknown());
+    }
+    Ok((
+        json!({"status":"completed","disposition":"created"}),
+        "已在原 Chrome 窗口新建空白页。",
+    ))
+}
+
+fn open_incognito(source: Source, rpc: &mut Rpc<'_>) -> Result<Receipt, Fault> {
     if source.window.incognito {
         return Ok((
             json!({"status":"completed","disposition":"already_incognito"}),

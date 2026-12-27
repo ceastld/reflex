@@ -221,6 +221,24 @@ mod tests {
     }
 
     #[test]
+    fn blank_queries_find_only_the_foreground_blank_action() {
+        use crate::wheel_workspace::chrome_links::{BLANK, INCOGNITO, LINKS};
+        let actions = LINKS
+            .into_iter()
+            .chain([INCOGNITO, BLANK])
+            .map(SearchAction::from_chrome_page)
+            .collect::<Vec<_>>();
+        for query in ["Chrome 空白页", "新建空白页", "about:blank", "open_blank"] {
+            let results = matching_actions(&actions, query);
+            assert!(
+                matches!(results.as_slice(), [Destination::RunAction { action, provider, .. }]
+                if provider == "Chrome" && action.as_ref() == &BLANK.action())
+            );
+        }
+        assert!(matching_actions(&actions, "新标签页").is_empty());
+    }
+
+    #[test]
     fn incognito_opens_the_native_action_without_hiding_a_same_named_package() {
         use crate::wheel_workspace::chrome_links::{INCOGNITO, LINKS};
         let mut actions = Vec::from(LINKS.map(SearchAction::from_chrome_page));

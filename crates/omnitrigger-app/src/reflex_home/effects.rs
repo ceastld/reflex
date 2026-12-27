@@ -106,6 +106,12 @@ pub(super) fn steps(action: &ActionSpec) -> Vec<String> {
             .map(|(i, step)| local(step, &action.steps[..i]))
             .collect(),
         ActionSpec::Browser(action) => {
+            if action.command == BrowserCommand::OpenBlank {
+                return vec![
+                    action.description().into(),
+                    "需启用浏览器连接器，自动查找唯一获得焦点的 Chrome 普通窗口。".into(),
+                ];
+            }
             if action.command == BrowserCommand::OpenIncognito {
                 let source = match &action.profile {
                     Some(profile) => format!(

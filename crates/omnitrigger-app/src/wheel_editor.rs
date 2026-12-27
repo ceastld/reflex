@@ -1152,7 +1152,7 @@ impl Workspace {
     }
 
     fn wheel_chrome_actions(&self, can_edit: bool, cx: &mut Context<Self>) -> Div {
-        use crate::wheel_workspace::chrome_links::{INCOGNITO, LINKS};
+        use crate::wheel_workspace::chrome_links::{BLANK, INCOGNITO, LINKS};
         let mut buttons = div().flex().flex_wrap().gap(px(6.));
         for (index, link) in LINKS.into_iter().enumerate() {
             buttons = buttons.child(
@@ -1171,7 +1171,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(label("Chrome · 复制当前网页"))
+            .child(label("Chrome · 当前窗口"))
             .child(buttons)
             .child(caption(if self.browser_connector_ui.installed() {
                 "在普通网页中触发，复制结果会替换剪贴板。"
@@ -1180,6 +1180,26 @@ impl Workspace {
             }))
             .when_some(self.inline_browser_setup(cx), |el, setup| el.child(setup))
             .child(divider())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        small(button(
+                            "wheel-chrome-blank",
+                            BLANK.label,
+                            Tone::Secondary,
+                            can_edit,
+                        ))
+                        .when(can_edit, |el| {
+                            el.on_click(
+                                cx.listener(|this, _, _, cx| this.put_chrome_page(&BLANK, cx)),
+                            )
+                        }),
+                    )
+                    .child(caption("在原窗口新建 about:blank，保留原标签页。").flex_1()),
+            )
             .child(
                 div()
                     .flex()

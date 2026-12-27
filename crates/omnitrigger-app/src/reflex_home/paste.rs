@@ -47,15 +47,18 @@ pub(super) fn request(text: &str) -> Result<Request, &'static str> {
         _ => return Err(INVALID),
     };
     let (title, action) = match plan.action {
-        "incognito" | "duplicate_tab" | "toggle_mute" | "toggle_pin" if plan.scope != "chrome" => {
+        "incognito" | "open_blank" | "duplicate_tab" | "toggle_mute" | "toggle_pin"
+            if plan.scope != "chrome" =>
+        {
             return Err("这个操作只能在 Chrome 中使用。");
         }
         "incognito" => (
             "无痕打开当前页",
             json!({"kind":"browser","command":{"operation":"open_incognito"}}),
         ),
-        "duplicate_tab" | "toggle_mute" | "toggle_pin" => {
+        "open_blank" | "duplicate_tab" | "toggle_mute" | "toggle_pin" => {
             let name = match plan.action {
+                "open_blank" => "打开空白页",
                 "duplicate_tab" => "复制标签页",
                 "toggle_mute" => "切换标签页静音",
                 _ => "切换标签页固定",
@@ -147,6 +150,7 @@ mod tests {
         let path = dir.path().join("bindings.json");
         for (action, scope, hold, press) in [
             ("duplicate_tab", "chrome", "Ctrl", "9"),
+            ("open_blank", "chrome", "Ctrl", "B"),
             ("toggle_mute", "chrome", "Alt", "M"),
             ("toggle_pin", "chrome", "Shift", "P"),
             ("next_tab", "browsers", "X1", "WheelDown"),

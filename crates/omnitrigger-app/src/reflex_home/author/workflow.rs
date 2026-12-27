@@ -26,7 +26,7 @@ pub(super) fn validate(
         ActionSpec::Browser(browser) => {
             browser.validate()?;
             match &browser.command {
-                BrowserCommand::OpenIncognito => {
+                BrowserCommand::OpenBlank | BrowserCommand::OpenIncognito => {
                     let allow = process_scope["allow"].as_array().map(Vec::as_slice);
                     let process = match allow {
                         Some([name]) => name
@@ -37,7 +37,7 @@ pub(super) fn validate(
                     if process.as_deref() == Some("chrome") {
                         Ok(())
                     } else {
-                        Err("无痕打开当前网页需要将触发范围限定为 Chrome。".into())
+                        Err(format!("{}需要将触发范围限定为 Chrome。", browser.label()))
                     }
                 }
                 BrowserCommand::NewTab { url: Some(url) } => web_address(url),

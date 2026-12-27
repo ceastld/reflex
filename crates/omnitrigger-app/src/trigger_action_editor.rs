@@ -107,6 +107,8 @@ impl Workspace {
 
     fn browser_fields(&self, cx: &mut Context<Self>) -> Div {
         let target_hint = match &self.draft_action {
+            ActionSpec::Browser(action) if action.command == browser_actions::BrowserCommand::OpenBlank =>
+                Some("保存后，请在 Chrome 普通窗口中触发。将在同一窗口打开空白页。"),
             ActionSpec::Browser(action) if action.command == browser_actions::BrowserCommand::OpenIncognito =>
                 Some("保存后，请在 Chrome 普通网页中触发。会在无痕窗口重新加载完整网址，保留原标签页。"),
             ActionSpec::Browser(action) if action.command.needs_target() =>

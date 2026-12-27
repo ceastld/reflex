@@ -1,6 +1,6 @@
 //! 浏览器动作的紧凑编辑入口；编辑与保存不会执行 Chrome API。
 use crate::browser_actions::{BrowserAction, BrowserCommand, BrowserOutcome};
-use crate::wheel_workspace::chrome_links::INCOGNITO;
+use crate::wheel_workspace::chrome_links::{BLANK, INCOGNITO};
 use crate::{
     caption, card, icon_button, icon_tile, settings, theme, ActionSpec, Context, Div, Icon,
     MessageInput, Page, Tone, Workspace,
@@ -86,6 +86,7 @@ impl BrowserEditor {
 fn commands() -> Vec<BrowserCommand> {
     vec![
         BrowserCommand::NewTab { url: None },
+        BrowserCommand::OpenBlank,
         BrowserCommand::CloseTab,
         BrowserCommand::ReloadTab,
         BrowserCommand::DuplicateTab,
@@ -111,6 +112,7 @@ fn commands() -> Vec<BrowserCommand> {
 fn short_label(command: &BrowserCommand) -> &'static str {
     match command {
         BrowserCommand::NewTab { .. } => "新建标签",
+        BrowserCommand::OpenBlank => BLANK.label,
         BrowserCommand::CloseTab => "关闭标签",
         BrowserCommand::ReloadTab => "刷新标签",
         BrowserCommand::DuplicateTab => "复制标签",
@@ -131,17 +133,20 @@ fn short_label(command: &BrowserCommand) -> &'static str {
 }
 
 fn catalog_command(query: &str) -> Option<BrowserCommand> {
-    if query.contains("无痕") || query.contains("隐身") || query.contains("incognito") {
-        let terms = format!(
-            "{} {}",
-            INCOGNITO.keywords(),
-            INCOGNITO.command.description()
-        )
-        .to_lowercase();
+    let specific = if query.contains("空白") || query.contains("blank") {
+        Some(BLANK)
+    } else if query.contains("无痕") || query.contains("隐身") || query.contains("incognito") {
+        Some(INCOGNITO)
+    } else {
+        None
+    };
+    if let Some(choice) = specific {
+        let terms =
+            format!("{} {}", choice.keywords(), choice.command.description()).to_lowercase();
         return query
             .split_whitespace()
             .all(|term| terms.contains(term))
-            .then_some(INCOGNITO.command);
+            .then_some(choice.command);
     }
     let mut search = String::from("浏览器 Chrome 标签页 书签 窗口 browser tabs bookmarks api URL");
     for command in commands() {
@@ -157,7 +162,7 @@ fn catalog_command(query: &str) -> Option<BrowserCommand> {
 impl Workspace {
     pub(super) fn browser_catalog(&self, query: &str, cx: &mut Context<Self>) -> Option<Div> {
         let command = catalog_command(query)?;
-        let (title, description) = if command == BrowserCommand::OpenIncognito {
+        let (title, description) = if command.needs_target() {
             (command.label(), command.description())
         } else {
             (
@@ -329,6 +334,11 @@ impl Workspace {
             );
         }
         body = body.child(options).child(caption(action.description()));
+        if action.command == BrowserCommand::OpenBlank {
+            return body.child(caption(
+                "自动查找唯一获得焦点的 Chrome 普通窗口，无需读取当前标签页。",
+            ));
+        }
         if !action.command.allows_profile() {
             return body.child(caption(
                 "请只连接一个 Chrome 配置，并允许扩展读取标签页。无痕窗口不参与复制。",
@@ -416,8 +426,8 @@ impl Workspace {
         if incognito || show_profiles {
             body = body.child(caption(match (incognito, action.profile.is_some()) {
                 (true, false) => "自动模式会在已连接的配置中查找唯一获得焦点的 Chrome 窗口。已在无痕窗口时不会重复打开。",
-                (true, true) => "请在指定配置中触发。已在无痕窗口时不会重复打开。复制网页链接需先切换到自动模式。",
-                (false, true) => "复制网页链接前，请先切换到自动模式。",
+                (true, true) => "请在指定配置中触发。已在无痕窗口时不会重复打开。复制网页链接或新建空白页前请切换到自动模式。",
+                (false, true) => "复制网页链接或新建空白页前，请先切换到自动模式。",
                 (false, false) => "自动模式仅在一个浏览器配置连接时执行，存在多个连接时请选择目标。",
             }));
         }
@@ -510,6 +520,17 @@ pub(super) fn cli(arguments: &[String]) -> Option<Result<String, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_search_selects_the_fixed_action_without_a_profile() {
+        for query in ["空白页", "chrome 空白", "about:blank", "open_blank"] {
+            assert_eq!(catalog_command(query), Some(BrowserCommand::OpenBlank));
+        }
+        assert_eq!(catalog_command("空白页 无痕"), None);
+        assert!(commands().iter().any(|cmd| short_label(cmd) == "空白页"
+            && cmd.needs_target()
+            && !cmd.allows_profile()));
+    }
 
     #[test]
     fn incognito_search_opens_the_matching_draft_and_accepts_an_explicit_profile() {

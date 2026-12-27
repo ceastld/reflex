@@ -1,6 +1,6 @@
 //! 浏览器动作的应用层模型与有界后台执行。原生客户端连接由后台线程持有。
 mod copy_page;
-mod incognito;
+mod open;
 
 use omnitrigger_windows::{ScriptTarget, ShortcutTarget};
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,7 @@ pub enum BrowserCommand {
     RestoreTab,
     NewWindow,
     OpenIncognito,
+    OpenBlank,
     CopyUrl,
     CopyMarkdown,
     CopyTitleUrl,
@@ -84,20 +85,25 @@ impl BrowserCommand {
     pub(crate) fn needs_target(&self) -> bool {
         matches!(
             self,
-            Self::CopyUrl | Self::CopyMarkdown | Self::CopyTitleUrl | Self::OpenIncognito
+            Self::CopyUrl
+                | Self::CopyMarkdown
+                | Self::CopyTitleUrl
+                | Self::OpenIncognito
+                | Self::OpenBlank
         )
     }
 
     pub(crate) fn allows_profile(&self) -> bool {
         !matches!(
             self,
-            Self::CopyUrl | Self::CopyMarkdown | Self::CopyTitleUrl
+            Self::CopyUrl | Self::CopyMarkdown | Self::CopyTitleUrl | Self::OpenBlank
         )
     }
 
     pub fn label(&self) -> &'static str {
         match self {
             Self::NewTab { .. } => "新建标签页",
+            Self::OpenBlank => "打开空白页",
             Self::CloseTab => "关闭当前标签页",
             Self::ReloadTab => "刷新当前标签页",
             Self::DuplicateTab => "复制当前标签页",
@@ -120,6 +126,7 @@ impl BrowserCommand {
     pub fn description(&self) -> &'static str {
         match self {
             Self::NewTab { .. } => "在 Chrome 中新建标签页，可指定要打开的网址。",
+            Self::OpenBlank => "在原 Chrome 普通窗口新建并切换到 about:blank，保留原标签页。",
             Self::CloseTab => "关闭 Chrome 最近使用窗口中的活动标签页。",
             Self::ReloadTab => "重新载入 Chrome 最近使用窗口中的活动标签页。",
             Self::DuplicateTab => "复制当前网页及其标签页。",
@@ -151,7 +158,7 @@ impl BrowserAction {
 
     pub fn validate(&self) -> Result<(), String> {
         if !self.command.allows_profile() && self.profile.is_some() {
-            return Err("复制网页信息只支持自动模式，请清除指定的浏览器配置。".into());
+            return Err("此浏览器操作只支持自动模式，请清除指定的浏览器配置。".into());
         }
         if self.profile.as_ref().is_some_and(|profile| {
             profile.trim().is_empty()
@@ -247,15 +254,18 @@ struct Request {
 #[derive(Default)]
 struct Reservations {
     ids: HashSet<u64>,
-    incognito: Option<u64>,
+    opening: Option<u64>,
 }
 
 impl Reservations {
     fn reserve(&mut self, id: u64, command: &BrowserCommand) -> Result<(), String> {
         // 同一动作可能来自轮盘、触发器或快搜，各入口使用不同的运行编号。
-        let private = matches!(command, BrowserCommand::OpenIncognito);
+        let opening = matches!(
+            command,
+            BrowserCommand::OpenIncognito | BrowserCommand::OpenBlank
+        );
         // 不在可能切换标签的请求后排队，也不要在改变焦点时接纳针对最近窗口的新请求。
-        if self.incognito.is_some() || (private && !self.ids.is_empty()) {
+        if self.opening.is_some() || (opening && !self.ids.is_empty()) {
             return Err("其他浏览器操作还未结束，请稍候再触发。".into());
         }
         if self.ids.len() >= CAPACITY {
@@ -264,16 +274,16 @@ impl Reservations {
         if !self.ids.insert(id) {
             return Err("此浏览器动作尚未完成。".into());
         }
-        if private {
-            self.incognito = Some(id);
+        if opening {
+            self.opening = Some(id);
         }
         Ok(())
     }
 
     fn release(&mut self, id: u64) {
         self.ids.remove(&id);
-        if self.incognito == Some(id) {
-            self.incognito = None;
+        if self.opening == Some(id) {
+            self.opening = None;
         }
     }
 }
@@ -337,7 +347,14 @@ impl BrowserExecutor {
         // 排队前固定原窗口身份，拒绝在工作线程中改抓当前前台。
         let target = if action.command.needs_target() {
             let target = target.ok_or(copy_page::TARGET_REQUIRED)?;
-            Some(ScriptTarget::capture(target).map_err(|_| copy_page::TARGET_REQUIRED)?)
+            let captured = ScriptTarget::capture(target).map_err(|_| copy_page::TARGET_REQUIRED)?;
+            if action.command == BrowserCommand::OpenBlank
+                && !matches!(omnitrigger_windows::shortcut_target_scene_context(target),
+                    Ok((name, omnitrigger_core::WindowRole::Application)) if name.eq_ignore_ascii_case("chrome.exe"))
+            {
+                return Err(copy_page::TARGET_REQUIRED.into());
+            }
+            Some(captured)
         } else {
             None
         };
@@ -410,9 +427,17 @@ fn worker(
         }
         #[cfg(windows)]
         let result = match (&request.target, &runtime) {
-            // 读取前台页复用带会话绑定的同步客户端，它自行驱动运行时。
+            // 前台操作复用带会话绑定的同步客户端，它自行驱动运行时。
+            (Some(target), _) if request.action.command == BrowserCommand::OpenBlank => {
+                open::execute(&config, open::Mode::Blank, target, stopping)
+            }
             (Some(target), _) if request.action.command == BrowserCommand::OpenIncognito => {
-                incognito::execute(&config, request.action.profile.as_deref(), target, stopping)
+                open::execute(
+                    &config,
+                    open::Mode::Incognito(request.action.profile.as_deref()),
+                    target,
+                    stopping,
+                )
             }
             (Some(target), _) => copy_page::execute(&request.action.command, target, stopping)
                 .map(|output| (output, "浏览器动作已完成")),
@@ -871,9 +896,9 @@ mod tests {
     }
 
     #[test]
-    fn copying_needs_the_original_window_and_never_uses_the_last_focused_tab() {
+    fn profile_free_actions_need_the_original_window_and_never_use_the_last_focused_tab() {
         let executor = BrowserExecutor::new(PathBuf::new());
-        for name in ["copy_url", "copy_markdown", "copy_title_url"] {
+        for name in ["copy_url", "copy_markdown", "copy_title_url", "open_blank"] {
             let mut raw = json!({"command":{"operation":name}});
             let mut action: BrowserAction = serde_json::from_value(raw.clone()).unwrap();
             assert_eq!(serde_json::to_value(&action).unwrap(), raw);

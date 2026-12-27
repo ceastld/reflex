@@ -82,6 +82,12 @@ pub(crate) const LINKS: [PageChoice; 3] = [
     },
 ];
 
+pub(crate) const BLANK: PageChoice = PageChoice {
+    label: "空白页",
+    aliases: &["打开空白页", "新建空白页", "about:blank", "open_blank"],
+    command: BrowserCommand::OpenBlank,
+};
+
 pub(crate) const INCOGNITO: PageChoice = PageChoice {
     label: "无痕打开",
     aliases: &[
@@ -115,6 +121,11 @@ impl PageChoice {
             .chain(self.aliases)
             .any(|name| name.eq_ignore_ascii_case(label.trim()))
     }
+}
+
+pub(super) fn is_blank(action: &ActionSpec) -> bool {
+    matches!(action, ActionSpec::Browser(browser)
+        if browser.profile.is_none() && browser.command == BLANK.command)
 }
 
 pub(super) fn is_link(action: &ActionSpec) -> bool {
@@ -160,7 +171,7 @@ mod tests {
         let plugin = |verb| ActionSpec::Plugin(PluginActionRef::eaclip(verb));
         for action in LINKS
             .iter()
-            .chain([&INCOGNITO])
+            .chain([&INCOGNITO, &BLANK])
             .map(PageChoice::action)
             .chain([plugin(Verb::CollectPage)])
         {
@@ -244,6 +255,35 @@ mod tests {
             browser.profile = Some("other".into());
             assert!(!is_link(&ActionSpec::Browser(browser)));
         }
+    }
+
+    #[test]
+    fn blank_is_distinct_from_normal_tabs_and_clipboard_actions() {
+        let action = BLANK.action();
+        assert!(is_blank(&action));
+        assert!(!is_link(&action));
+        for name in ["空白页", "打开空白页", " about:blank "] {
+            assert!(BLANK.matches(name));
+        }
+        for name in ["新标签页", "空白页搜索", "新建标签页", INCOGNITO.label] {
+            assert!(!BLANK.matches(name));
+        }
+        for command in [
+            BrowserCommand::NewTab { url: None },
+            BrowserCommand::NewTab {
+                url: Some("about:blank".into()),
+            },
+            INCOGNITO.command,
+        ] {
+            assert!(!is_blank(&ActionSpec::Browser(BrowserAction {
+                command,
+                profile: None
+            })));
+        }
+        assert!(!is_blank(&ActionSpec::Browser(BrowserAction {
+            command: BLANK.command,
+            profile: Some("work".into())
+        })));
     }
 
     #[test]

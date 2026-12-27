@@ -394,6 +394,57 @@ fn only_the_chrome_cell_can_be_replaced_after_splitting_a_mixed_group() {
 }
 
 #[test]
+fn blank_page_rechecks_the_selected_scene_and_connector_when_copying() {
+    let (mut wheels, bindings) = fixture();
+    let wheel = &mut wheels.wheels[0];
+    wheel.slots[2].label = "打开空白页".into();
+    for app in &mut wheel.app_overrides {
+        app.slots[2].label.clone_from(&wheel.slots[2].label);
+    }
+    let chrome_slots = &mut wheel.app_overrides[0].slots;
+    crate::wheel_workspace::position_slots(chrome_slots);
+    chrome_slots[2].scene = Some("browser".into());
+    let scenes = |process| {
+        let definitions = serde_json::from_value(serde_json::json!({
+            "browser": {"process_scope": {"allow": [process]}}
+        }))
+        .unwrap();
+        crate::scenes::compile(&definitions, &crate::app_sets::AppSets::new()).unwrap()
+    };
+    let allowed = scenes("chrome");
+    let all = ReplacementScope::All;
+    let catalog = Catalog::new(&wheels, &bindings);
+    let mut draft = Draft::new(&wheels, 0, all.clone(), &bindings).unwrap();
+    draft.open_choices(1, &catalog).unwrap();
+    draft.choose(0);
+    let preview = |draft: &Draft, scenes: &CompiledScenes| {
+        draft.build(&wheels, 0, &all, &bindings, scenes, |_| None)
+    };
+    assert!(preview(&draft, &allowed)
+        .unwrap_err()
+        .contains(chrome_links::PAGE_ONLY));
+    draft.open_cells(1, &catalog).unwrap();
+    draft.set_omitted(Some(0), false);
+    draft.set_omitted(Some(2), false);
+    draft.back();
+    draft.step = Step::Review;
+    assert!(preview(&draft, &scenes("code"))
+        .unwrap_err()
+        .contains(chrome_links::PAGE_ONLY));
+    let error = draft
+        .build(&wheels, 0, &all, &bindings, &allowed, |action| {
+            chrome_links::uses_connector(action).then(|| "连接器已停用".into())
+        })
+        .unwrap_err();
+    assert!(error.contains("连接器已停用"));
+    let mut expected = wheels.wheels[0].clone();
+    expected.id.clone_from(&draft.id);
+    expected.name.clone_from(&draft.name);
+    expected.app_overrides[0].slots[2].action = chrome_links::BLANK.action();
+    assert_eq!(preview(&draft, &allowed).unwrap(), expected);
+}
+
+#[test]
 fn identical_labels_and_calls_can_keep_omit_and_replace_in_one_application() {
     let (mut wheels, bindings) = fixture();
     let slots = &mut wheels.wheels[0].app_overrides[0].slots;

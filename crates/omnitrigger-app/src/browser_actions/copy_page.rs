@@ -7,7 +7,7 @@ use std::sync::{
     LazyLock,
 };
 
-pub(super) const TARGET_REQUIRED: &str = "请从 Chrome 普通窗口触发，无法从这里确定原网页。";
+pub(super) const TARGET_REQUIRED: &str = "请从 Chrome 普通窗口触发，无法从这里确定原窗口。";
 
 pub(super) fn execute(
     command: &BrowserCommand,

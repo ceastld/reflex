@@ -441,6 +441,15 @@ mod tests {
         for i in 0..8 {
             batch.toggle(i, 0);
         }
+        // 同名触发器优先列出。明确选第二项，才能改成内置空白页。
+        let blank = &batch.rows[3];
+        assert_eq!(blank.choices.len(), 2);
+        assert_eq!(blank.choice().unwrap().action, ActionSpec::ShowSearch);
+        batch.toggle(3, 1);
+        assert_eq!(
+            batch.rows[3].choice().unwrap().action,
+            chrome_links::BLANK.action()
+        );
         assert_eq!(batch.counts(), (7, 7));
         batch.toggle(2, 0);
         assert_eq!(batch.counts(), (6, 6));

@@ -308,7 +308,7 @@ impl ReplacementScope {
             .iter()
             .any(|(_, replacement)| !can_copy(replacement))
         {
-            return Err("请选择本地动作、内置操作、网页复制或支持的 EaClip 动作。".into());
+            return Err("请选择本地动作、内置操作、支持的 Chrome 或 EaClip 动作。".into());
         }
         let mut next = wheel.clone();
         let mut counts = vec![0; changes.len()];
@@ -377,6 +377,7 @@ fn can_copy(action: &ActionSpec) -> bool {
             | ActionSpec::ShowSearch
     ) || eaclip_choice(action).is_some()
         || chrome_links::is_link(action)
+        || chrome_links::is_blank(action)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -563,8 +564,10 @@ fn candidate_summary(choice: &Candidate, unavailable: Option<&str>) -> Div {
             format!("EaClip · {}", verb.wheel_label())
         }
         Some(verb) => format!("{} · EaClip · {}", choice.title, verb.wheel_label()),
-        None if chrome_links::is_link(&choice.action)
-            || matches!(choice.action, ActionSpec::Selection(_)) =>
+        None if matches!(
+            choice.action,
+            ActionSpec::Browser(_) | ActionSpec::Selection(_)
+        ) =>
         {
             action_detail(&choice.action)
         }
@@ -578,6 +581,8 @@ fn candidate_summary(choice: &Candidate, unavailable: Option<&str>) -> Div {
     }
     if chrome_links::is_link(&choice.action) {
         item = item.child(caption("读取原 Chrome 普通网页，完整网址会写入剪贴板。").w_full());
+    } else if let ActionSpec::Browser(browser) = &choice.action {
+        item = item.child(caption(browser.command.description()).w_full());
     }
     if let ActionSpec::Selection(action) = &choice.action {
         item = item.child(caption(action.description()).w_full());
@@ -901,6 +906,8 @@ impl Workspace {
                         "保存插件引用，运行时需要 EaClip。确认后不会执行。"
                     } else if chrome_links::is_link(&choice.action) {
                         "使用浏览器连接器。确认后不会读取网页或写入剪贴板。"
+                    } else if chrome_links::is_blank(&choice.action) {
+                        "运行时需要浏览器连接器。确认替换不会打开标签页。"
                     } else {
                         "复制的动作独立保存，确认后不会执行。"
                     },
@@ -1237,7 +1244,8 @@ mod tests {
     fn an_incompatible_layout_blocks_the_whole_group_but_keeps_its_preview() {
         let scenes = CompiledScenes::default();
         for process in ["msedge.exe", "@desktop"] {
-            for name in ["网页收藏", "获取网址", "超链接md", "超链接两行"] {
+            for name in ["网页收藏", "获取网址", "超链接md", "超链接两行", "空白页"]
+            {
                 let mut wheels = plugin_wheel(name);
                 let wheel = &mut wheels.wheels[0];
                 wheel

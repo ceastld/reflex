@@ -42,9 +42,17 @@ impl Fixture {
     fn run(
         &mut self,
         requested: Option<&str>,
+        alter: impl FnMut(&str, &mut Value) -> Result<(), ActionError>,
+    ) -> Result<Receipt, Fault> {
+        self.run_mode(Mode::Incognito(requested), alter)
+    }
+
+    fn run_mode(
+        &mut self,
+        mode: Mode<'_>,
         mut alter: impl FnMut(&str, &mut Value) -> Result<(), ActionError>,
     ) -> Result<Receipt, Fault> {
-        let result = perform(requested, &mut |operation, params| {
+        let result = perform(mode, &mut |operation, params| {
             if operation == "browser.profiles" {
                 return Ok(self.profiles.clone());
             }
@@ -85,6 +93,13 @@ impl Fixture {
                 "windows.create" | "windows.update" => {
                     json!({"id":2,"incognito":true,"focused":true,"type":"normal","tabs":[{"url":URL}]})
                 }
+                "tabs.create" if matches!(mode, Mode::Blank) => {
+                    assert_eq!(
+                        args,
+                        &json!([{"windowId":1, "url":"about:blank","active":true}])
+                    );
+                    json!({"id":4,"windowId":1,"active":true,"incognito":false})
+                }
                 "tabs.create" => {
                     json!({"id":4,"windowId":2,"active":true,"incognito":true,"url":URL})
                 }
@@ -97,6 +112,116 @@ impl Fixture {
         assert!(!format!("{result:?}").contains(PRIVATE));
         result
     }
+}
+
+#[test]
+fn blank_reuses_only_the_focused_normal_session_even_without_tab_read_permission() {
+    let mut fixture = Fixture::new(json!([source(), destination()]));
+    fixture
+        .profiles
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"browser_instance_id":"other","session_id":"idle"}));
+    let (receipt, label) = fixture.run_mode(Mode::Blank, |_, _| Ok(())).unwrap();
+    assert_eq!(
+        receipt,
+        json!({"status":"completed","disposition":"created"})
+    );
+    assert!(label.contains("空白页"));
+    let methods = fixture
+        .calls
+        .iter()
+        .map(|call| call["method"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        methods,
+        [
+            "windows.getAll",
+            "windows.getAll",
+            "windows.get",
+            "tabs.create"
+        ]
+    );
+    assert_eq!(fixture.writes().len(), 1);
+}
+
+#[test]
+fn blank_rejects_unusable_or_changed_windows_before_dispatch() {
+    for windows in [
+        json!([]),
+        json!([{"id":3,"type":"normal","incognito":true,"focused":true}]),
+        json!([source(),{"id":8,"type":"normal","incognito":false,"focused":true}]),
+        json!([{"id":4,"type":"popup","incognito":false,"focused":true}]),
+    ] {
+        let mut f = Fixture::new(windows);
+        let error = f.run_mode(Mode::Blank, |_, _| Ok(())).unwrap_err();
+        assert_eq!(error.effect_state.as_deref(), Some("not_started"));
+        assert!(f.writes().is_empty());
+    }
+    for (key, value) in [
+        ("id", json!(0)),
+        ("focused", json!(false)),
+        ("state", json!("minimized")),
+        ("incognito", json!(true)),
+    ] {
+        let mut f = Fixture::new(json!([source()]));
+        let error = f
+            .run_mode(Mode::Blank, |name, r| {
+                if name == "windows.get" {
+                    r["value"][key] = value.clone();
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "target_changed");
+        assert!(f.writes().is_empty());
+    }
+}
+
+#[test]
+fn blank_does_not_retry_or_report_success_for_ambiguous_creation() {
+    for (key, value) in [
+        ("windowId", json!(2)),
+        ("id", json!(-1)),
+        ("active", json!(false)),
+        ("incognito", json!(true)),
+        ("url", json!(URL)),
+        ("pendingUrl", json!(URL)),
+        ("missing", Value::Null),
+        ("timeout", Value::Null),
+    ] {
+        let mut f = Fixture::new(json!([source()]));
+        let error = f
+            .run_mode(Mode::Blank, |name, reply| {
+                if name == "tabs.create" {
+                    match key {
+                        "timeout" => return Err(ActionError::new("timeout", URL)),
+                        "missing" => *reply = json!({"has_value":false}),
+                        _ => reply["value"][key] = value.clone(),
+                    }
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(error.effect_state.as_deref(), Some("unknown"));
+        assert_eq!(f.writes().len(), 1);
+    }
+}
+
+#[test]
+fn blank_reserves_the_worker_until_the_creation_reply() {
+    let mut reserved = Reservations::default();
+    reserved.reserve(1, &BrowserCommand::OpenBlank).unwrap();
+    for command in [
+        BrowserCommand::OpenBlank,
+        BrowserCommand::OpenIncognito,
+        BrowserCommand::NextTab,
+    ] {
+        assert!(reserved.reserve(2, &command).is_err());
+    }
+    reserved.release(1);
+    reserved.reserve(2, &BrowserCommand::NewWindow).unwrap();
+    assert!(reserved.reserve(3, &BrowserCommand::OpenBlank).is_err());
 }
 
 #[test]
@@ -308,7 +433,7 @@ fn first_connection_failure_does_not_expose_rpc_text_or_misreport_focus_loss() {
         ("timeout", "timeout"),
         ("unexpected_message", "browser_unavailable"),
     ] {
-        let failure = perform(None, &mut |op, _| {
+        let failure = perform(Mode::Incognito(None), &mut |op, _| {
             assert_eq!(op, "browser.profiles");
             Err(ActionError::new(input, URL))
         })
