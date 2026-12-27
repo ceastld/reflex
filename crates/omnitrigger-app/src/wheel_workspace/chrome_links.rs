@@ -50,12 +50,11 @@ pub(super) fn scope_mismatch(
     scenes: &CompiledScenes,
     action: &ActionSpec,
 ) -> Option<&'static str> {
-    match scope? {
-        WheelScope::App(process) => layout_mismatch(Some(process), action),
-        WheelScope::Scene(name) => {
-            (needs_chrome_page(action) && scene_excludes_chrome(scenes, name)).then_some(PAGE_ONLY)
-        }
-    }
+    let scope = scope?;
+    layout_mismatch(scope.process(), action).or_else(|| {
+        let name = scope.scene()?;
+        (needs_chrome_page(action) && scene_excludes_chrome(scenes, name)).then_some(PAGE_ONLY)
+    })
 }
 
 pub(crate) struct PageChoice {
@@ -135,7 +134,7 @@ pub(super) fn is_link(action: &ActionSpec) -> bool {
 
 impl WheelScope {
     pub(crate) fn is_chrome(&self) -> bool {
-        matches!(self, Self::App(name) if !is_other_app(name))
+        self.process().is_some_and(|name| !is_other_app(name))
     }
 }
 
@@ -157,7 +156,13 @@ impl Workspace {
         {
             return;
         }
-        self.put_wheel_action(choice.label.into(), choice.action(), cx);
+        let action = choice.action();
+        if let Some(reason) = self.wheel_page_mismatch(&action) {
+            self.error = Some(reason.into());
+            cx.notify();
+            return;
+        }
+        self.put_wheel_action(choice.label.into(), action, cx);
     }
 }
 
@@ -228,6 +233,44 @@ mod tests {
             );
             let bookmark = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::Bookmarks));
             assert_eq!(scope_mismatch(Some(&scope), &scenes, &bookmark), None);
+        }
+    }
+
+    #[test]
+    fn application_scene_page_actions_require_both_the_chrome_layout_and_a_matching_scene() {
+        let scenes = crate::scenes::compile(
+            &serde_json::from_value(serde_json::json!({
+                "work": {"process_scope":{"allow":["chrome", "code"]}},
+                "other": {"process_scope":{"deny":["chrome.exe"]}}
+            }))
+            .unwrap(),
+            &crate::app_sets::AppSets::new(),
+        )
+        .unwrap();
+        for (process, name, chrome, allowed) in [
+            ("Chrome.EXE", "work", true, true),
+            ("chrome.exe", "other", true, false),
+            ("code.exe", "work", false, false),
+            ("@desktop", "other", false, false),
+        ] {
+            let scope = WheelScope::AppScene {
+                process: process.into(),
+                name: name.into(),
+            };
+            assert_eq!(scope.is_chrome(), chrome);
+            for action in [
+                LINKS[0].action(),
+                BLANK.action(),
+                INCOGNITO.action(),
+                ActionSpec::Plugin(PluginActionRef::eaclip(Verb::CollectPage)),
+            ] {
+                assert_eq!(
+                    scope_mismatch(Some(&scope), &scenes, &action),
+                    (!allowed).then_some(PAGE_ONLY)
+                );
+            }
+            let bookmarks = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::Bookmarks));
+            assert_eq!(scope_mismatch(Some(&scope), &scenes, &bookmarks), None);
         }
     }
 

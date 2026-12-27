@@ -49,6 +49,12 @@ fn scopes_preserve_original_indices_and_count_each_slot_once_across_kinds() {
     ))));
     assert_eq!(list.visible(), [cell(1, 0), cell(1, 1), cell(1, 2)]);
     assert!(list.cells(Kind::External).is_empty());
+    list.set_scope(ReplacementScope::Current(Some(WheelScope::AppScene {
+        process: "Chrome.exe".into(),
+        name: "work".into(),
+    })));
+    assert_eq!(list.visible(), [cell(1, 0)]);
+    assert!(list.cells(Kind::EaClip).is_empty());
     list.set_scope(ReplacementScope::All);
     assert_eq!(list.cells(Kind::EaClip), [cell(1, 1)]);
     assert_eq!(list.cells(Kind::Connector), [cell(1, 1)]);
@@ -66,7 +72,7 @@ fn scopes_preserve_original_indices_and_count_each_slot_once_across_kinds() {
 }
 
 #[test]
-fn location_distinguishes_same_named_cells_and_rejects_hidden_or_stale_targets() {
+fn location_distinguishes_same_named_cells_across_scenes_and_rejects_stale_targets() {
     let wheel = wheel_with_scenes();
     let list = Inventory::new(&wheel, ReplacementScope::All);
     let scenes = CompiledScenes::default();
@@ -76,7 +82,16 @@ fn location_distinguishes_same_named_cells_and_rejects_hidden_or_stale_targets()
         Some((Some(WheelScope::Scene("work".into())), (0, 9)))
     );
     assert_eq!(locate(cell(0, 2)), Some((None, (0, 9))));
-    assert_eq!(locate(cell(1, 0)), None);
+    assert_eq!(
+        locate(cell(1, 0)),
+        Some((
+            Some(WheelScope::AppScene {
+                process: "Chrome.exe".into(),
+                name: "work".into()
+            }),
+            (0, 9)
+        ))
+    );
     assert_eq!(
         locate(cell(1, 2)),
         Some((Some(WheelScope::App("Chrome.exe".into())), (0, 9)))

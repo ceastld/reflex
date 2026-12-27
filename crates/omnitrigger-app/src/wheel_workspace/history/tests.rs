@@ -30,7 +30,7 @@ fn command_wheel() -> WheelDefinition {
         }),
         scene: None,
     };
-    // 隐藏的场景格与可见格同名、同方位、同命令，且排在它前面。
+    // 场景格与普通格同名、同方位、同命令，且排在它前面。
     wheel.slots = vec![
         WheelSlot {
             scene: Some("work".into()),
@@ -52,6 +52,10 @@ fn only_the_reviewed_command_changes_in_place() {
         None,
         Some(WheelScope::App("Chrome.exe".into())),
         Some(WheelScope::Scene("work".into())),
+        Some(WheelScope::AppScene {
+            process: "Chrome.exe".into(),
+            name: "work".into(),
+        }),
     ] {
         let mut wheel = command_wheel();
         let source = scope_view(&wheel, scope.as_ref(), &scenes).slots.remove(0);
@@ -63,12 +67,103 @@ fn only_the_reviewed_command_changes_in_place() {
             None => &mut expected.slots[1],
             Some(WheelScope::App(_)) => &mut expected.app_overrides[0].slots[1],
             Some(WheelScope::Scene(_)) => &mut expected.slots[0],
+            Some(WheelScope::AppScene { .. }) => &mut expected.app_overrides[0].slots[0],
         };
         target.action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::ClipToggle));
         change
             .apply(&mut wheel, scope.as_ref(), Some((1, 3)), &scenes, false)
             .unwrap();
         assert_eq!(wheel, expected);
+    }
+}
+
+#[test]
+fn app_scene_and_same_named_ordinary_cell_are_separate_history_choices() {
+    let scenes = scenes(json!({"work": {"process_scope": {"allow": ["chrome"]}}}));
+    let mut wheel = command_wheel();
+    let scope = WheelScope::AppScene {
+        process: "Chrome.exe".into(),
+        name: "work".into(),
+    };
+    let source = wheel.app_overrides[0].slots[0].clone();
+    let mut change = Change::new(&wheel, Some(scope.clone()), source, Verb::ClipToggle, false);
+    let key = |index| WheelSlotKey::new(&wheel, Some("Chrome.exe"), index);
+    assert_eq!(change.selected_keys().collect::<Vec<_>>(), [key(0)]);
+    // 前两项属于通用布局，最后一项才是 Chrome 的同方位普通格。
+    change.toggle(2);
+    assert_eq!(change.selected_keys().collect::<Vec<_>>(), [key(0), key(1)]);
+    let mut expected = wheel.clone();
+    for stale in [
+        WheelScope::App("Chrome.exe".into()),
+        WheelScope::Scene("work".into()),
+    ] {
+        assert!(change
+            .apply(&mut wheel, Some(&stale), Some((1, 3)), &scenes, false)
+            .is_err());
+        assert_eq!(wheel, expected);
+    }
+    for slot in &mut expected.app_overrides[0].slots {
+        slot.action = change.action();
+    }
+    change
+        .apply(&mut wheel, Some(&scope), Some((1, 3)), &scenes, false)
+        .unwrap();
+    assert_eq!(wheel, expected);
+}
+
+#[test]
+fn inherited_app_cells_create_only_an_override_in_the_reviewed_application_scene() {
+    let scenes = scenes(json!({
+        "work": {"process_scope": {"allow": ["chrome", "code"]}},
+        "window": {"process_scope": {"identity": "shell_context", "deny": ["desktop"]}}
+    }));
+    let mut original = command_wheel();
+    let slots = &mut original.app_overrides[0].slots;
+    slots[1].position.as_mut().unwrap().sector = 4;
+    let mut broad = slots[1].clone();
+    broad.scene = Some("window".into());
+    broad.position.as_mut().unwrap().sector = 5;
+    slots.push(broad);
+    original
+        .copy_layout_to_application(Some("Chrome.exe"), "code.exe")
+        .unwrap();
+    crate::wheel_scenes::check_wheel(&original, &scenes).unwrap();
+    let scope = WheelScope::AppScene {
+        process: "Chrome.exe".into(),
+        name: "work".into(),
+    };
+    // 分别沿用应用普通格、同应用内更宽的场景格，均不改动已有格子及其顺序。
+    for source in &original.app_overrides[0].slots[1..] {
+        let mut wheel = original.clone();
+        let mut change = Change::new(
+            &wheel,
+            Some(scope.clone()),
+            source.clone(),
+            Verb::SearchToggle,
+            false,
+        );
+        assert!(change.inherited() && change.others.is_empty());
+        change.select_all(true);
+        assert_eq!(change.count(), 1);
+        assert!(change.selected_keys().next().is_none());
+        let mut expected = original.clone();
+        expected.app_overrides[0].slots.push(WheelSlot {
+            scene: Some("work".into()),
+            action: change.action(),
+            ..source.clone()
+        });
+        let p = source.position.unwrap();
+        change
+            .apply(
+                &mut wheel,
+                Some(&scope),
+                Some((p.ring, p.sector)),
+                &scenes,
+                false,
+            )
+            .unwrap();
+        assert_eq!(wheel, expected);
+        crate::wheel_scenes::check_wheel(&wheel, &scenes).unwrap();
     }
 }
 

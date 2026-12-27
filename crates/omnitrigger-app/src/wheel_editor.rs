@@ -363,7 +363,11 @@ impl Workspace {
             );
         }
         let binding = self.displayed_wheel_binding(wheel);
-        let app = matches!(self.wheel_scope_for(wheel), Some(WheelScope::App(_)));
+        let app = self
+            .wheel_scope_for(wheel)
+            .as_ref()
+            .and_then(WheelScope::process)
+            .is_some();
         let trigger = binding.map_or_else(
             || "未设置".to_string(),
             |binding| {
@@ -448,8 +452,9 @@ impl Workspace {
                 .map(str::to_owned);
         let target = application.as_ref().map_or_else(
             || "在“用于”中选择应用布局".to_owned(),
-            |name| format!("编辑 {name} 布局"),
+            |name| format!("编辑 {name} 中的此场景"),
         );
+        let scene = scene.to_owned();
         div()
             .flex()
             .flex_col()
@@ -463,7 +468,13 @@ impl Workspace {
                     .tooltip(theme::text_tooltip(target.into()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(process) = &application {
-                            this.choose_editor_scope(Some(WheelScope::App(process.clone())), cx);
+                            this.choose_editor_scope(
+                                Some(WheelScope::AppScene {
+                                    process: process.clone(),
+                                    name: scene.clone(),
+                                }),
+                                cx,
+                            );
                         } else {
                             this.wheel_scope_open = true;
                             this.wheel_scope_scroll.scroll_to_item(1);
@@ -503,7 +514,7 @@ impl Workspace {
             let open = self.wheel_scope_open;
             let mut options = div()
                 .id("wheel-scope-options")
-                .w(px(200.))
+                .w(px(254.))
                 .max_h(px(280.))
                 .overflow_y_scroll()
                 .track_scroll(&self.wheel_scope_scroll)
@@ -539,6 +550,7 @@ impl Workspace {
                         .cursor_pointer()
                         .when(active, |el| el.bg(rgb(theme::SURFACE_HI)))
                         .hover(|style| style.bg(rgb(theme::SURFACE)))
+                        .tooltip(theme::text_tooltip(name.clone().into()))
                         .child(name)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.choose_editor_scope(choice.clone(), cx);
@@ -557,7 +569,8 @@ impl Workspace {
                             .child(
                                 div()
                                     .id("wheel-scope-toggle")
-                                    .w(px(200.))
+                                    .w(px(254.))
+                                    .tooltip(theme::text_tooltip(current.clone().into()))
                                     .px(px(10.))
                                     .py(px(7.))
                                     .rounded(px(10.))
@@ -612,6 +625,31 @@ impl Workspace {
             .when(!self.wheel_moving, |el| match &scope {
                 Some(WheelScope::Scene(name)) => {
                     el.child(self.wheel_scene_hint(wheel, name, stage, cx))
+                }
+                Some(WheelScope::AppScene { process, name }) => {
+                    let text = if crate::wheel_workspace::application_scene_matches(
+                        &self.wheel_scenes,
+                        process,
+                        name,
+                    ) {
+                        "只编辑此应用的场景格，其余格子沿用原布局"
+                    } else {
+                        "此场景未匹配该应用，请核对场景范围"
+                    };
+                    let parent = WheelScope::App(process.clone());
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .max_w(px(stage))
+                            .child(label(text).text_size(px(12.)))
+                            .child(link("wheel-scene-parent", "返回应用布局").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.choose_editor_scope(Some(parent.clone()), cx);
+                                }),
+                            )),
+                    )
                 }
                 Some(WheelScope::App(process)) => {
                     let name = omnitrigger_core::canonical_process_name(process);
@@ -938,10 +976,12 @@ impl Workspace {
             matches!(&binding.action, ActionSpec::ShowWheel(reference) if reference.wheel_id == wheel.id)
         ).count();
         let can_remove = can_edit && references == 0;
-        let application = match self.wheel_scope_for(wheel) {
-            Some(WheelScope::App(process)) => wheel.override_for_process(Some(&process)),
-            _ => None,
-        };
+        let scope = self.wheel_scope_for(wheel);
+        let application = scope
+            .as_ref()
+            .and_then(WheelScope::process)
+            .and_then(|process| wheel.override_for_process(Some(process)));
+        let inside_scene = matches!(scope, Some(WheelScope::AppScene { .. }));
         let copy_label = application.map_or_else(
             || "复制通用布局".into(),
             |app| format!("复制 {} 布局", app.process),
@@ -952,22 +992,24 @@ impl Workspace {
             .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
             .filter(|slot| matches!(slot.action, ActionSpec::External(_)))
             .count();
-        div()
+        let panel = div()
             .flex()
             .flex_col()
             .gap(px(22.))
-            .child(
-                self.application_layout_panel(wheel, copy_label, can_edit, cx)
-                    .children(application.map(|app| {
-                        self.wheel_reset_control(
-                            &wheel.id,
-                            &app.process,
-                            app.slots.len(),
-                            can_edit,
-                            cx,
-                        )
-                    })),
-            )
+            .when(!inside_scene, |el| {
+                el.child(
+                    self.application_layout_panel(wheel, copy_label, can_edit, cx)
+                        .children(application.map(|app| {
+                            self.wheel_reset_control(
+                                &wheel.id,
+                                &app.process,
+                                app.slots.len(),
+                                can_edit,
+                                cx,
+                            )
+                        })),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -1007,7 +1049,81 @@ impl Workspace {
                         )
                     }),
             )
-            .child(divider())
+            .child(divider());
+        if let Some(WheelScope::AppScene { name, .. }) = &scope {
+            let owned = view
+                .slots
+                .iter()
+                .filter(|s| s.scene.as_ref() == Some(name))
+                .count();
+            let mut panel = panel
+                .child(panel_title(format!(
+                    "专属 {owned} 格 · 沿用 {} 格",
+                    view.slots.len() - owned
+                )))
+                .child(caption(
+                    "点空格添加动作。给沿用格改名或更换动作，只会新增本场景的专属格。",
+                ));
+            for (index, slot) in view.slots.iter().enumerate() {
+                let Some(pos) = slot.position.filter(|_| slot.scene.as_ref() == Some(name)) else {
+                    continue;
+                };
+                let cell = (pos.ring, pos.sector);
+                let place = format!(
+                    "{} · 第 {} 格",
+                    RING_NAMES[usize::from(pos.ring)],
+                    pos.sector + 1
+                );
+                let shown = scope.clone();
+                let id = wheel.id.clone();
+                panel = panel.child(
+                    tile()
+                        .flex_none()
+                        .p(px(10.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .truncate()
+                                        .child(slot.label.clone()),
+                                )
+                                .child(caption(place)),
+                        )
+                        .child(
+                            small(button(
+                                ("wheel-edit-scene-cell", index),
+                                "编辑",
+                                Tone::Secondary,
+                                can_edit,
+                            ))
+                            .when(can_edit, |el| {
+                                el.on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.wheel_scope == shown
+                                        && this.wheel_selected.as_ref() == Some(&id)
+                                        && this.wheel_cell.is_none()
+                                        && !this.recording
+                                        && this.wheels_error.is_none()
+                                    {
+                                        this.select_wheel_cell(cell, cx);
+                                        this.smooth_scroll.reset("wheel-editor-content");
+                                    }
+                                }))
+                            }),
+                        ),
+                );
+            }
+            return panel;
+        }
+        panel
             .child(
                 div()
                     .flex()
@@ -1568,7 +1684,10 @@ impl Workspace {
                     })),
             );
         }
-        let chrome = self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome);
+        let chrome = self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome)
+            && self
+                .wheel_page_mismatch(&chrome_links::BLANK.action())
+                .is_none();
         div()
             .flex()
             .flex_col()
@@ -1698,7 +1817,10 @@ impl Workspace {
             direction_name(sector, geometry[usize::from(ring)])
         );
         let local = matches!(slot.action, ActionSpec::Local(_));
-        let can_remove = can_edit && view.slots.len() > 1;
+        let scene = self.wheel_scope.as_ref().and_then(WheelScope::scene);
+        let inherited = scene.is_some_and(|name| Some(name) != slot.scene.as_deref());
+        let can_move = can_edit && !inherited;
+        let can_remove = can_move && (view.slots.len() > 1 || scene.is_some());
         let setup = if self.wheel_page_mismatch(&slot.action).is_none() {
             self.wheel_action_setup(&slot.action, cx)
         } else {
@@ -1709,6 +1831,8 @@ impl Workspace {
             .flex_col()
             .gap(px(18.))
             .child(label(place))
+            .when(inherited, |el| el.child(caption("沿用格。改名或更换会新增当前场景的专属格。")))
+            .when(!inherited && scene.is_some(), |el| el.child(caption("场景专属格。移除后恢复原布局。")))
             .child(
                 div()
                     .flex()
@@ -1835,10 +1959,10 @@ impl Workspace {
                     .flex()
                     .gap(px(8.))
                     .child(
-                        button("move-wheel-cell", "移动", Tone::Secondary, can_edit)
+                        button("move-wheel-cell", "移动", Tone::Secondary, can_move)
                             .flex_1()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if can_edit {
+                                if can_move {
                                     this.set_wheel_moving(true, cx);
                                 }
                             })),

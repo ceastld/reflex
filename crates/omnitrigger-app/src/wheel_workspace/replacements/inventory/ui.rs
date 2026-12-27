@@ -75,18 +75,21 @@ impl Workspace {
         let Some((layout, slot)) = cell.get(&inventory.source) else {
             return div();
         };
-        let mut title = div().flex().items_center().gap(px(6.)).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(slot.label.clone()),
-        );
-        if location::location_key(&inventory.source, layout, cell.slot, slot).is_some() {
-            let enabled = !self.recording && self.wheels_error.is_none();
-            let source = Rc::clone(&inventory.source);
-            let cursor = inventory.cursor;
-            title = title.child(
+        let enabled = !self.recording && self.wheels_error.is_none();
+        let source = Rc::clone(&inventory.source);
+        let cursor = inventory.cursor;
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(slot.label.clone()),
+            )
+            .child(
                 small(button(
                     ("inventory-locate", index),
                     "定位",
@@ -100,9 +103,6 @@ impl Workspace {
                     }))
                 }),
             );
-        } else {
-            title = title.child(caption("应用内场景格").flex_none());
-        }
         let description = kind::summary(&slot.action);
         let place = location::slot_location(layout, cell.slot, slot);
         let body = stack()

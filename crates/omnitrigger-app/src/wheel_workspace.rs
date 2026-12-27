@@ -1,4 +1,6 @@
 //! 轮盘管理与执行协调；浮窗只提交选择，不在输入 Hook 内执行动作。
+#[cfg(test)]
+mod app_scene_tests;
 mod application;
 pub(super) mod chrome_links;
 pub(super) mod history;
@@ -358,20 +360,64 @@ pub(super) fn slot_at(wheel: &WheelDefinition, ring: u8, sector: u8) -> Option<u
     })
 }
 
-/// 编辑器中除“通用”外的范围：旧版整组应用覆盖，或引用场景的专属槽位。
+/// 运行时先确定应用布局，再解析该布局里的场景。编辑器保留相同的两级身份。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum WheelScope {
     App(String),
     Scene(String),
+    AppScene { process: String, name: String },
 }
 
 impl WheelScope {
+    pub(super) fn process(&self) -> Option<&str> {
+        match self {
+            Self::App(process) | Self::AppScene { process, .. } => Some(process),
+            Self::Scene(_) => None,
+        }
+    }
+
+    pub(super) fn scene(&self) -> Option<&str> {
+        match self {
+            Self::Scene(name) | Self::AppScene { name, .. } => Some(name),
+            Self::App(_) => None,
+        }
+    }
+
     pub(super) fn label(&self) -> String {
         match self {
             Self::App(process) => process.clone(),
             Self::Scene(name) => format!("场景 {name}"),
+            Self::AppScene { process, name } => format!("{process} · 场景 {name}"),
         }
     }
+}
+
+/// 标准 Windows 外壳里，桌面走独立布局，任务栏与资源管理器可共用一套布局。
+fn application_contexts(
+    process: &str,
+) -> impl Iterator<Item = (&str, omnitrigger_core::WindowRole)> {
+    use omnitrigger_core::WindowRole;
+    let primary = if process.eq_ignore_ascii_case("@desktop") {
+        ("explorer.exe", WindowRole::Desktop)
+    } else {
+        (process, WindowRole::Application)
+    };
+    std::iter::once(primary).chain(
+        process
+            .eq_ignore_ascii_case("explorer.exe")
+            .then_some((process, WindowRole::Taskbar)),
+    )
+}
+
+/// 编辑器只为可能命中此应用的前台场景提供新增入口。已保存的场景格仍可打开修复。
+pub(super) fn application_scene_matches(
+    scenes: &CompiledScenes,
+    process: &str,
+    name: &str,
+) -> bool {
+    scene_scope(scenes, name).is_ok_and(|scene| {
+        application_contexts(process).any(|(app, role)| scene.matches(Some(app), role))
+    })
 }
 
 fn shared(slots: &[WheelSlot]) -> Vec<WheelSlot> {
@@ -394,9 +440,9 @@ fn editor_slot_key(
     scope: Option<&WheelScope>,
     slot: &WheelSlot,
 ) -> Option<crate::wheel_scenes::WheelSlotKey> {
-    let application = match scope {
-        Some(WheelScope::App(process)) => wheel.override_for_process(Some(process)),
-        _ => None,
+    let application = match scope.and_then(WheelScope::process) {
+        Some(process) => Some(wheel.override_for_process(Some(process))?),
+        None => None,
     };
     let slots = application.map_or(wheel.slots.as_slice(), |app| app.slots.as_slice());
     let position = slot.position?;
@@ -425,7 +471,15 @@ fn wheel_slot_view_location(
     let (slot, scope) = if let Some(process) = key.application.as_deref() {
         let application = wheel.override_for_process(Some(process))?;
         let slot = application.slots.get(key.source_index)?;
-        (slot, Some(WheelScope::App(application.process.clone())))
+        let process = application.process.clone();
+        let scope = match &slot.scene {
+            Some(name) => WheelScope::AppScene {
+                process,
+                name: name.clone(),
+            },
+            None => WheelScope::App(process),
+        };
+        (slot, Some(scope))
     } else {
         let slot = wheel.slots.get(key.source_index)?;
         (slot, slot.scene.clone().map(WheelScope::Scene))
@@ -446,9 +500,7 @@ fn wheel_slot_view_location(
 }
 
 /// 编辑时取出一组槽位，均分布局转为方位布局：
-/// “通用”与应用覆盖只含通用槽位；场景视图显示通用布局中的场景槽位——
-/// 该场景的槽位，加上未被覆盖的通用槽位和必然同时命中的其他场景槽位（沿用的槽位），
-/// 写回时按 `scene` 区分沿用与专属。
+/// 先取出所属布局，再叠加本场景的槽位和必然同时命中的沿用格。
 pub(super) fn scope_view(
     wheel: &WheelDefinition,
     scope: Option<&WheelScope>,
@@ -456,55 +508,62 @@ pub(super) fn scope_view(
 ) -> WheelDefinition {
     let mut view = wheel.clone();
     view.app_overrides.clear();
-    match scope {
-        Some(WheelScope::App(process)) => {
-            let slots = wheel
-                .app_overrides
-                .iter()
-                .find(|application| &application.process == process)
-                .map_or(&wheel.slots, |application| &application.slots);
-            view.slots = shared(slots);
-        }
-        Some(WheelScope::Scene(name)) => {
-            view.slots = shared(&wheel.slots);
-            convert_to_positions(&mut view);
-            let this = scene_scope(scenes, name).ok();
-            let mut inherited: Vec<(u8, WheelSlot)> =
-                view.slots.drain(..).map(|slot| (0, slot)).collect();
-            for slot in &wheel.slots {
-                let Some(other) = slot.scene.as_deref().filter(|other| *other != name) else {
-                    continue;
-                };
-                if let (Some(this), Ok(scope)) = (&this, scene_scope(scenes, other)) {
-                    if this.implies(&scope) {
-                        inherited.push((scope.specificity(), slot.clone()));
-                    }
-                }
-            }
-            let own: Vec<WheelSlot> = wheel
-                .slots
-                .iter()
-                .filter(|slot| slot.scene.as_deref() == Some(name.as_str()))
-                .cloned()
-                .collect();
-            for (index, (specificity, slot)) in inherited.iter().enumerate() {
-                let covered = own.iter().any(|scene| same_cell(scene, slot))
-                    || inherited
+    let slots: &[WheelSlot] = match scope.and_then(WheelScope::process) {
+        Some(process) => wheel
+            .override_for_process(Some(process))
+            .map_or(&[], |app| &app.slots),
+        None => &wheel.slots,
+    };
+    view.slots = shared(slots);
+    if let Some(name) = scope.and_then(WheelScope::scene) {
+        convert_to_positions(&mut view);
+        let this = scene_scope(scenes, name).ok();
+        // 例如“浏览器”场景本身不包含“仅 Chrome”这一限制，但在 Chrome 布局内两者必然同时生效。
+        let contexts: Vec<_> = scope
+            .and_then(WheelScope::process)
+            .into_iter()
+            .flat_map(application_contexts)
+            .filter(|&(app, role)| this.as_ref().is_some_and(|s| s.matches(Some(app), role)))
+            .collect();
+        let mut inherited: Vec<(u8, WheelSlot)> =
+            view.slots.drain(..).map(|slot| (0, slot)).collect();
+        for slot in slots {
+            let Some(other) = slot.scene.as_deref().filter(|other| *other != name) else {
+                continue;
+            };
+            if let (Some(this), Ok(scope)) = (&this, scene_scope(scenes, other)) {
+                let applies = if contexts.is_empty() {
+                    this.implies(&scope)
+                } else {
+                    contexts
                         .iter()
-                        .enumerate()
-                        .any(|(other, (better, rival))| {
-                            other != index
-                                && same_cell(rival, slot)
-                                && (better > specificity
-                                    || (better == specificity && other < index))
-                        });
-                if !covered {
-                    view.slots.push(slot.clone());
+                        .all(|&(app, role)| scope.matches(Some(app), role))
+                };
+                if applies {
+                    inherited.push((scope.specificity(), slot.clone()));
                 }
             }
-            view.slots.extend(own);
         }
-        None => view.slots = shared(&wheel.slots),
+        let own: Vec<WheelSlot> = slots
+            .iter()
+            .filter(|slot| slot.scene.as_deref() == Some(name))
+            .cloned()
+            .collect();
+        for (index, (specificity, slot)) in inherited.iter().enumerate() {
+            let covered = own.iter().any(|scene| same_cell(scene, slot))
+                || inherited
+                    .iter()
+                    .enumerate()
+                    .any(|(other, (better, rival))| {
+                        other != index
+                            && same_cell(rival, slot)
+                            && (better > specificity || (better == specificity && other < index))
+                    });
+            if !covered {
+                view.slots.push(slot.clone());
+            }
+        }
+        view.slots.extend(own);
     }
     convert_to_positions(&mut view);
     view
@@ -542,59 +601,74 @@ fn merge_shared(view: Vec<WheelSlot>, previous: &[WheelSlot]) -> Result<Vec<Whee
 }
 
 /// 把编辑后的槽位写回对应的布局。场景视图中改动通用槽位时复制为场景专属槽位；
-/// 删除或移走通用槽位、调整格数只能在“通用”中进行，否则拒绝而不替用户改动通用布局。
+/// 删除或移走沿用格、调整格数需回到所属布局。
 pub(super) fn store_view(
     wheel: &mut WheelDefinition,
     scope: Option<&WheelScope>,
     view: WheelDefinition,
     scenes: &CompiledScenes,
 ) -> Result<(), String> {
-    match scope {
-        Some(WheelScope::App(process)) => {
-            let application = wheel
+    let scene = scope.and_then(WheelScope::scene);
+    let before = scene.map(|_| scope_view(wheel, scope, scenes));
+    let slots = match scope.and_then(WheelScope::process) {
+        Some(process) => {
+            &mut wheel
                 .app_overrides
                 .iter_mut()
-                .find(|application| &application.process == process)
-                .ok_or("这个应用的专用布局已不存在。")?;
-            application.slots = merge_shared(view.slots, &application.slots)?;
+                .find(|app| app.process == process)
+                .ok_or("这个应用的专用布局已不存在。")?
+                .slots
         }
-        Some(WheelScope::Scene(name)) => {
-            let before = scope_view(wheel, scope, scenes);
-            for ring in 0..3 {
-                if let (Some(old), Some(new)) =
-                    (ring_geometry(&before, ring), ring_geometry(&view, ring))
-                {
-                    if old != new {
-                        return Err("格数与半格偏移请在“通用”中调整。".into());
-                    }
+        None => &mut wheel.slots,
+    };
+    if let (Some(name), Some(before)) = (scene, before) {
+        for ring in 0..3 {
+            if let (Some(old), Some(new)) =
+                (ring_geometry(&before, ring), ring_geometry(&view, ring))
+            {
+                if old != new {
+                    return Err("格数与半格偏移请在所属布局中调整。".into());
                 }
             }
-            let mine = |slot: &WheelSlot| slot.scene.as_deref() == Some(name.as_str());
-            let inherited: Vec<&WheelSlot> =
-                before.slots.iter().filter(|slot| !mine(slot)).collect();
-            if inherited
-                .iter()
-                .any(|slot| !view.slots.iter().any(|other| same_cell(slot, other)))
-            {
-                return Err(
+        }
+        let mine = |slot: &WheelSlot| slot.scene.as_deref() == Some(name);
+        let inherited: Vec<&WheelSlot> = before.slots.iter().filter(|slot| !mine(slot)).collect();
+        if inherited
+            .iter()
+            .any(|slot| !view.slots.iter().any(|other| same_cell(slot, other)))
+        {
+            return Err(
                     "沿用的动作（通用或其他场景）只能在其所属范围中删除或移动；在此场景中可以替换为专属动作。"
                         .into(),
                 );
-            }
-            let own = view.slots.into_iter().filter_map(|slot| {
+        }
+        let mut own: Vec<_> = view
+            .slots
+            .into_iter()
+            .filter_map(|slot| {
                 let unchanged = !mine(&slot) && inherited.iter().any(|original| **original == slot);
                 (!unchanged).then(|| WheelSlot {
-                    scene: Some(name.clone()),
+                    scene: Some(name.to_owned()),
                     ..slot
                 })
-            });
-            convert_to_positions(wheel);
-            wheel
-                .slots
-                .retain(|slot| slot.scene.as_deref() != Some(name.as_str()));
-            wheel.slots.extend(own);
-        }
-        None => wheel.slots = merge_shared(view.slots, &wheel.slots)?,
+            })
+            .collect();
+        position_slots(slots);
+        // 保留交错存放的其他场景格，新增覆盖追加在末尾。
+        slots.retain_mut(|slot| {
+            if !mine(slot) {
+                return true;
+            }
+            if let Some(index) = own.iter().position(|next| same_cell(slot, next)) {
+                *slot = own.remove(index);
+                true
+            } else {
+                false
+            }
+        });
+        slots.extend(own);
+    } else {
+        *slots = merge_shared(view.slots, slots)?;
     }
     Ok(())
 }
@@ -638,7 +712,7 @@ pub(super) fn remove_at(
     (ring, sector): (u8, u8),
 ) -> Result<(), String> {
     let slot = slot_at(view, ring, sector).ok_or("这个格子是空的。")?;
-    if view.slots.len() <= 1 {
+    if view.slots.len() <= 1 && view.slots[slot].scene.is_none() {
         return Err("轮盘至少保留一个动作。".into());
     }
     view.slots.remove(slot);
@@ -985,12 +1059,28 @@ impl Workspace {
                 scenes.push(name.clone());
             }
         }
-        wheel
-            .app_overrides
-            .iter()
-            .map(|application| WheelScope::App(application.process.clone()))
-            .chain(scenes.into_iter().map(WheelScope::Scene))
-            .collect()
+        let mut choices = Vec::new();
+        let selected = self.wheel_scope.as_ref().and_then(WheelScope::process);
+        for app in &wheel.app_overrides {
+            choices.push(WheelScope::App(app.process.clone()));
+            // 已有格始终可定位。只为当前应用列出可新建覆盖的场景，避免展开全部组合。
+            let mut names: std::collections::BTreeSet<_> = app
+                .slots
+                .iter()
+                .filter_map(|slot| slot.scene.as_deref())
+                .collect();
+            if selected == Some(app.process.as_str()) {
+                names.extend(scenes.iter().map(String::as_str).filter(|name| {
+                    application_scene_matches(&self.wheel_scenes, &app.process, name)
+                }));
+            }
+            choices.extend(names.into_iter().map(|name| WheelScope::AppScene {
+                process: app.process.clone(),
+                name: name.to_owned(),
+            }));
+        }
+        choices.extend(scenes.into_iter().map(WheelScope::Scene));
+        choices
     }
 
     /// 当前编辑的范围；所选应用或场景已不可选时回到通用布局。
@@ -1023,6 +1113,11 @@ impl Workspace {
         let mut proposed = self.wheels.clone();
         let wheel = &mut proposed.wheels[index];
         let scope = self.wheel_scope_for(wheel);
+        if scope != self.wheel_scope {
+            self.error = Some("轮盘的应用或场景已变化，请重新选择范围。".into());
+            cx.notify();
+            return false;
+        }
         let mut view = scope_view(wheel, scope.as_ref(), &self.wheel_scenes);
         if let Err(error) = edit(&mut view)
             .and_then(|()| store_view(wheel, scope.as_ref(), view, &self.wheel_scenes))
@@ -1199,10 +1294,7 @@ impl Workspace {
         }
         let mut proposed = self.wheels.clone();
         let source = self.wheel_scope_for(&proposed.wheels[index]);
-        let source_process = match &source {
-            Some(WheelScope::App(process)) => Some(process.as_str()),
-            _ => None,
-        };
+        let source_process = source.as_ref().and_then(WheelScope::process);
         if let Err(error) =
             proposed.wheels[index].copy_layout_to_application(source_process, &target)
         {
@@ -1386,7 +1478,32 @@ impl Workspace {
 
     pub(super) fn remove_wheel_cell(&mut self, cx: &mut Context<Self>) {
         if let Some(cell) = self.wheel_cell {
-            self.edit_wheel_view("已移除。", cx, |view| remove_at(view, cell));
+            let scope = self.wheel_scope.clone();
+            if !self.edit_wheel_view("已移除。", cx, |view| remove_at(view, cell)) {
+                return;
+            }
+            if let Some(WheelScope::AppScene { process, name }) = scope {
+                let remains = self
+                    .selected_wheel_index()
+                    .and_then(|index| {
+                        self.wheels.wheels[index].override_for_process(Some(&process))
+                    })
+                    .is_some_and(|app| {
+                        app.slots
+                            .iter()
+                            .any(|slot| slot.scene.as_ref() == Some(&name))
+                    });
+                if !remains {
+                    self.wheel_scope = Some(WheelScope::App(process));
+                    self.status = "已移除最后一个场景格，返回所属应用布局。".into();
+                }
+                self.wheel_cell = None;
+                self.wheel_hover = None;
+                self.wheel_moving = false;
+                self.wheel_replacing = false;
+                self.load_wheel_cell(cx);
+                cx.notify();
+            }
         }
     }
 
@@ -1540,7 +1657,7 @@ impl Workspace {
         wheel: &WheelDefinition,
     ) -> Option<&crate::settings::Binding> {
         match self.wheel_scope_for(wheel) {
-            Some(WheelScope::App(process)) => {
+            Some(WheelScope::App(process) | WheelScope::AppScene { process, .. }) => {
                 application_binding(self.triggers.bindings(), &wheel.id, &process)
             }
             _ => wheel_binding(self.triggers.bindings(), &wheel.id),
@@ -1577,14 +1694,16 @@ impl Workspace {
             return;
         }
         let scope = match self.wheel_scope_for(wheel) {
-            Some(WheelScope::App(process)) => match application_scope(&process) {
-                Ok(scope) => scope,
-                Err(error) => {
-                    self.error = Some(error);
-                    cx.notify();
-                    return;
+            Some(WheelScope::App(process) | WheelScope::AppScene { process, .. }) => {
+                match application_scope(&process) {
+                    Ok(scope) => scope,
+                    Err(error) => {
+                        self.error = Some(error);
+                        cx.notify();
+                        return;
+                    }
                 }
-            },
+            }
             _ => Default::default(),
         };
         let wheel_id = wheel.id.clone();

@@ -45,19 +45,6 @@ impl Source {
     }
 }
 
-pub(super) fn location_key(
-    wheel: &WheelDefinition,
-    layout: Option<&str>,
-    index: usize,
-    slot: &WheelSlot,
-) -> Option<WheelSlotKey> {
-    // scope_view 在应用布局只展示不带场景的格子。不能跳到同方向的其他动作。
-    if layout.is_some() && slot.scene.is_some() {
-        return None;
-    }
-    Some(WheelSlotKey::new(wheel, layout, index))
-}
-
 impl Workspace {
     fn can_locate_external(&self, source: &Source) -> bool {
         // open_wheel_slot 会先保存当前格子的名称。只允许从未选中格子的详情页进入。
@@ -85,54 +72,41 @@ impl Workspace {
         });
         let can_locate = self.can_locate_external(&source);
         let mut panel = stack().child(section_title("涉及的布局与格子"));
-        let mut row = 0u64;
-        for (layout, slots) in layouts(&review.wheel) {
-            for (index, slot) in slots.iter().enumerate() {
-                if !review.group.scope.includes(layout, slot) || slot.action != review.group.action
-                {
-                    continue;
+        for (row, &cell) in review.group.cells.iter().enumerate() {
+            let Some((layout, slot)) = review.group.source_cell(&review.wheel, cell) else {
+                continue;
+            };
+            let info = caption(format!(
+                "{} · {}",
+                slot_location(layout, cell.slot, slot),
+                slot.label
+            ));
+            let Some(key) = cell.runtime_key(&review.wheel).filter(|_| can_locate) else {
+                panel = panel.child(info.w_full().overflow_hidden());
+                continue;
+            };
+            let source = Rc::clone(&source);
+            let label = slot.label.clone();
+            let locate = small(button(
+                ("external-locate", row),
+                "定位",
+                Tone::Secondary,
+                true,
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.can_locate_external(&source) {
+                    this.open_wheel_slot(key.clone(), &label, cx);
                 }
-                let scene = slot
-                    .scene
-                    .as_ref()
-                    .map(|name| format!(" · 场景 {name}"))
-                    .unwrap_or_default();
-                let info = caption(format!(
-                    "{} · {} · {}{scene}",
-                    layout.unwrap_or("通用"),
-                    slot_position(index, slot),
-                    slot.label
-                ));
-                let Some(key) =
-                    location_key(&review.wheel, layout, index, slot).filter(|_| can_locate)
-                else {
-                    panel = panel.child(info.w_full().overflow_hidden());
-                    continue;
-                };
-                let source = Rc::clone(&source);
-                let label = slot.label.clone();
-                let locate = small(button(
-                    ("external-locate", row),
-                    "定位",
-                    Tone::Secondary,
-                    true,
-                ))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.can_locate_external(&source) {
-                        this.open_wheel_slot(key.clone(), &label, cx);
-                    }
-                }));
-                panel = panel.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(info.flex_1().min_w_0())
-                        .child(locate.flex_none()),
-                );
-                row += 1;
-            }
+            }));
+            panel = panel.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(info.flex_1().min_w_0())
+                    .child(locate.flex_none()),
+            );
         }
         panel
     }
@@ -219,22 +193,34 @@ mod tests {
     }
 
     #[test]
-    fn preserves_original_indices_and_never_exposes_hidden_application_scenes() {
+    fn original_indices_locate_overlapping_scenes_in_their_own_layouts() {
         let wheel = wheel();
         let app = &wheel.app_overrides[0];
-        let resolve = |layout, index, slot: &WheelSlot| {
-            let key = location_key(&wheel, layout, index, slot)?;
+        let group = ReplacementScope::All.external_groups(&wheel).remove(0);
+        let resolve = |layout, slot| {
+            let cell = Cell { layout, slot };
+            let (_, slot) = group.source_cell(&wheel, cell)?;
+            let key = cell.runtime_key(&wheel)?;
             wheel_slot_view_location(&wheel, &key, &slot.label, &Default::default())
         };
-        assert_eq!(resolve(None, 0, &wheel.slots[0]), Some((None, (0, 0))));
+        assert_eq!(resolve(0, 0), Some((None, (0, 0))));
         assert_eq!(
-            resolve(Some(&app.process), 1, &app.slots[1]),
+            resolve(1, 1),
             Some((Some(WheelScope::App(app.process.clone())), (0, 1)))
         );
         let scene = app.slots.len() - 1;
-        assert!(location_key(&wheel, Some(&app.process), scene, &app.slots[scene]).is_none());
         assert_eq!(
-            resolve(None, scene, &wheel.slots[scene]),
+            resolve(1, scene),
+            Some((
+                Some(WheelScope::AppScene {
+                    process: app.process.clone(),
+                    name: "浏览".into()
+                }),
+                (0, 0)
+            ))
+        );
+        assert_eq!(
+            resolve(0, scene),
             Some((Some(WheelScope::Scene("浏览".into())), (0, 0)))
         );
     }

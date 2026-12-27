@@ -90,7 +90,10 @@ impl Change {
     }
 
     pub(crate) fn inherited(&self) -> bool {
-        matches!(&self.scope, Some(WheelScope::Scene(name)) if self.source.scene.as_ref() != Some(name))
+        self.scope
+            .as_ref()
+            .and_then(WheelScope::scene)
+            .is_some_and(|name| self.source.scene.as_deref() != Some(name))
     }
 
     pub(crate) fn action(&self) -> ActionSpec {
@@ -134,16 +137,16 @@ impl Change {
                 return Err(CHANGED.into());
             }
         }
-        let slots = match scope {
-            Some(WheelScope::App(process)) => {
+        let slots = match scope.and_then(WheelScope::process) {
+            Some(process) => {
                 &mut wheel
                     .app_overrides
                     .iter_mut()
-                    .find(|app| app.process == *process)
+                    .find(|app| app.process == process)
                     .ok_or(CHANGED)?
                     .slots
             }
-            _ => &mut wheel.slots,
+            None => &mut wheel.slots,
         };
         let slot = slots.get_mut(key.source_index).ok_or(CHANGED)?;
         if slot.action != self.source.action

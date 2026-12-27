@@ -96,7 +96,6 @@ impl Cell {
             .get_mut(self.slot)
     }
 
-    // 应用布局中的场景格不能从编辑视图定位，但仍有独立的运行标识。
     pub(super) fn runtime_key(self, wheel: &WheelDefinition) -> Option<WheelSlotKey> {
         let (layout, _) = self.get(wheel)?;
         Some(WheelSlotKey::new(wheel, layout, self.slot))
@@ -205,7 +204,7 @@ impl ExternalGroup {
         self == &actual
     }
 
-    // 同一项会替换范围内的全部格子，包括应用专用布局里未单独展示的场景格。
+    // 同一项会替换范围内的全部格子，须逐个核对场景限制。
     fn excludes_chrome(&self, scenes: &CompiledScenes) -> bool {
         self.other_app
             || self
@@ -244,7 +243,7 @@ fn layouts(wheel: &WheelDefinition) -> impl Iterator<Item = (Option<&str>, &[Whe
     )
 }
 
-/// 按原始配置顺序列出完全相同的动作，包括隐藏场景格。名称不参与匹配。
+/// 按原始配置顺序列出完全相同的动作，包括应用中的场景格。名称不参与匹配。
 pub(super) fn matching_cells<'a>(
     wheel: &'a WheelDefinition,
     source: &'a ActionSpec,
@@ -265,7 +264,7 @@ enum ReplacementScope {
 }
 
 impl ReplacementScope {
-    /// 应用覆盖是整组布局。场景编辑只拥有通用布局中明确引用该场景的格子。
+    /// 应用覆盖是整组布局。场景范围只包含所属布局中明确引用该场景的格子。
     fn includes(&self, layout: Option<&str>, slot: &WheelSlot) -> bool {
         match self {
             Self::All => true,
@@ -273,6 +272,9 @@ impl ReplacementScope {
             Self::Current(Some(WheelScope::App(process))) => layout == Some(process.as_str()),
             Self::Current(Some(WheelScope::Scene(scene))) => {
                 layout.is_none() && slot.scene.as_ref() == Some(scene)
+            }
+            Self::Current(Some(WheelScope::AppScene { process, name })) => {
+                layout == Some(process.as_str()) && slot.scene.as_ref() == Some(name)
             }
         }
     }
@@ -285,7 +287,10 @@ impl ReplacementScope {
                 format!("仅 {process} 布局，含其中的场景格")
             }
             Self::Current(Some(WheelScope::Scene(scene))) => {
-                format!("仅场景“{scene}”的专属格，沿用的格子保持不变")
+                format!("仅通用布局中场景“{scene}”的专属格，沿用的格子保持不变")
+            }
+            Self::Current(Some(WheelScope::AppScene { process, name })) => {
+                format!("仅 {process} 布局中场景“{name}”的专属格，沿用的格子保持不变")
             }
         }
     }
@@ -778,7 +783,7 @@ impl Workspace {
         let filter = state.filter;
         let current = match &self.wheel_scope {
             Some(WheelScope::App(_)) => "仅当前应用",
-            Some(WheelScope::Scene(_)) => "仅当前场景",
+            Some(WheelScope::Scene(_) | WheelScope::AppScene { .. }) => "仅当前场景",
             None => "仅通用",
         };
         let mut ranges = theme::segments();
@@ -1234,6 +1239,36 @@ mod tests {
     }
 
     #[test]
+    fn application_scene_changes_only_its_explicit_slots_in_one_layout() {
+        let mut wheel = wheel();
+        wheel
+            .copy_layout_to_application(None, "firefox.exe")
+            .unwrap();
+        let slots = &mut wheel.app_overrides[0].slots;
+        slots[1].label = "专用场景".into();
+        slots[2].scene = Some("another".into());
+        slots[2].action = external("back", None);
+        let editor = WheelScope::AppScene {
+            process: "chrome.exe".into(),
+            name: "browser".into(),
+        };
+        let scope = ReplacementPanel::default().scope(Some(&editor));
+        let groups = scope.external_groups(&wheel);
+        assert_eq!(groups.len(), 1);
+        let group = &groups[0];
+        assert_eq!(group.cells, [Cell { layout: 1, slot: 1 }]);
+        assert_eq!(group.labels, HashSet::from(["专用场景".into()]));
+        assert!(group.matches_source(&wheel, &scope));
+        let mut expected = wheel.clone();
+        expected.app_overrides[0].slots[1].action = ActionSpec::ShowSearch;
+        assert_eq!(
+            scope.replace_external(&mut wheel, &group.action, &ActionSpec::ShowSearch),
+            Ok(1)
+        );
+        assert_eq!(wheel, expected);
+    }
+
+    #[test]
     fn shared_and_scene_replacements_do_not_change_inherited_or_overridden_slots() {
         for (editor, index) in [(None, 0), (Some(WheelScope::Scene("browser".into())), 1)] {
             let mut wheel = wheel();
@@ -1262,6 +1297,14 @@ mod tests {
         for editor in [
             WheelScope::App("missing.exe".into()),
             WheelScope::Scene("missing".into()),
+            WheelScope::AppScene {
+                process: "missing.exe".into(),
+                name: "browser".into(),
+            },
+            WheelScope::AppScene {
+                process: "chrome.exe".into(),
+                name: "missing".into(),
+            },
         ] {
             let scope = ReplacementPanel::default().scope(Some(&editor));
             assert!(scope.external_groups(&wheels.wheels[0]).is_empty());

@@ -1,4 +1,4 @@
-//! 当前布局内逐项选择，一次核对并保存。草稿独立于活动轮盘，关闭即丢弃。
+//! 当前范围内逐项选择，一次核对并保存。草稿独立于活动轮盘，关闭即丢弃。
 use super::*;
 
 // 页面同时展开的候选卡片不超过一份布局允许的槽位总数。
@@ -165,7 +165,7 @@ impl Workspace {
                 if self.commit_replacements(proposed, from_binding, cx) {
                     self.wheel_replacements = Some(ReplacementPanel::default());
                     self.reset_external_scroll();
-                    self.status = format!("已替换当前布局的 {count} 格，保留名称、位置和场景。");
+                    self.status = format!("已替换当前范围内的 {count} 格，保留名称、位置和场景。");
                 }
             }
             Err(error) => self.error = Some(error),

@@ -101,8 +101,8 @@ impl Inventory {
         {
             return None;
         }
-        let (layout, slot) = cell.get(wheel)?;
-        let key = location::location_key(wheel, layout, cell.slot, slot)?;
+        let (_, slot) = cell.get(wheel)?;
+        let key = cell.runtime_key(wheel)?;
         wheel_slot_view_location(wheel, &key, &slot.label, scenes)
     }
 }
