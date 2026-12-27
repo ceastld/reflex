@@ -1,5 +1,6 @@
 //! EaClip 只通过宿主的本机接口接收动作。启动宿主和提交动作是两件事。
 mod package;
+mod registered;
 mod ui;
 pub(crate) use package::{installed, prepare, Operation, Prepared};
 
@@ -220,7 +221,18 @@ fn local_url(route: &str) -> String {
     format!("http://127.0.0.1:{PORT}/api/{route}")
 }
 
-fn owner(dir: &Path) -> Result<Option<u32>, String> {
+#[derive(PartialEq, Eq)]
+struct Peer {
+    pid: u32,
+    registration: Option<registered::Registration>,
+}
+
+/// 安装、冷启动和更新退出只认标准发行版。
+fn owner(dir: &Path) -> Result<Option<Peer>, String> {
+    listener(dir, false)
+}
+
+fn listener(dir: &Path, allow_registered: bool) -> Result<Option<Peer>, String> {
     let Some((pid, path)) = local_listener_owner(PORT).map_err(|e| {
         format!("无法核对 EaClip 进程，请确认两个程序在同一 Windows 会话中运行。{e}")
     })?
@@ -229,12 +241,14 @@ fn owner(dir: &Path) -> Result<Option<u32>, String> {
     };
     let expected = dir.join(EXE);
     crate::plugin_install::ensure_plain_ancestors(&expected)?;
-    if !same_program(&path, &expected) {
-        return Err(
-            "本机端口已被其他程序或另一份 EaClip 占用，未发送命令。请先退出冲突的实例。".into(),
-        );
-    }
-    Ok(Some(pid))
+    let registration = if same_program(&path, &expected) {
+        None
+    } else if allow_registered {
+        Some(registered::Registration::load(dir, &path)?)
+    } else {
+        return Err("当前监听方不是标准安装的 EaClip，无法安装或更新。请先从托盘退出。".into());
+    };
+    Ok(Some(Peer { pid, registration }))
 }
 
 fn same_program(actual: &Path, expected: &Path) -> bool {
@@ -245,14 +259,14 @@ fn same_program(actual: &Path, expected: &Path) -> bool {
         .eq(expected.components().map(folded))
 }
 
-fn validate_health(data: &Value, pid: u32) -> Result<bool, String> {
+fn validate_health(data: &Value, pid: u32, debug: bool) -> Result<bool, String> {
     if data["ok"] != true
         || data["service"] != "intellitools-cliphost-tauri"
         || data["apiPort"] != PORT
         || data["processId"] != pid
-        || data["isDebugConfiguration"] != false
+        || data["isDebugConfiguration"] != debug
     {
-        return Err("本机服务与已安装的 EaClip 不匹配，已取消连接。".into());
+        return Err("本机服务与预期的 EaClip 实例不匹配，已取消连接。".into());
     }
     data["windowRuntimeReady"]
         .as_bool()
@@ -261,37 +275,77 @@ fn validate_health(data: &Value, pid: u32) -> Result<bool, String> {
 
 struct Host {
     client: ureq::Agent,
-    pid: u32,
+    peer: Peer,
     dir: PathBuf,
 }
 
 impl Host {
-    fn ready(&self) -> Result<bool, String> {
+    fn new(dir: &Path, peer: Peer) -> Self {
+        Self {
+            client: client(),
+            peer,
+            dir: dir.to_owned(),
+        }
+    }
+
+    fn check_owner(&self) -> Result<(), String> {
+        let current = listener(&self.dir, self.peer.registration.is_some())?;
+        if current.as_ref() != Some(&self.peer) {
+            return Err("EaClip 实例或登记已切换，未发送命令。".into());
+        }
+        Ok(())
+    }
+
+    fn get<T: serde::de::DeserializeOwned>(&self, route: &str) -> Result<T, String> {
         let mut response = self
             .client
-            .get(local_url("health"))
+            .get(local_url(route))
             .call()
             .map_err(|_| "无法连接 EaClip 本机接口，请检查其运行状态。")?;
         if response.status() != 200 {
             return Err("EaClip 本机接口未就绪。".into());
         }
-        let data: Value = response
+        response
             .body_mut()
             .with_config()
             .limit(16 * 1024)
             .read_json()
-            .map_err(|_| "EaClip 的状态回执无效。")?;
-        validate_health(&data, self.pid)
+            .map_err(|_| "EaClip 的状态回执无效。".into())
+    }
+
+    fn ready(&self) -> Result<bool, String> {
+        let data = self.get("health")?;
+        let ready = validate_health(&data, self.peer.pid, self.peer.registration.is_some())?;
+        self.check_owner()?;
+        if let Some(entry) = self.peer.registration.as_ref().filter(|_| ready) {
+            entry.check_paths(self.get("health/data-paths")?)?;
+            self.check_owner()?;
+        }
+        Ok(ready)
     }
 
     fn send(&self, route: &str, body: Value) -> Result<(), String> {
-        if owner(&self.dir)? != Some(self.pid) {
-            return Err("EaClip 实例已切换，未发送命令。".into());
+        if self.peer.registration.is_some() && route != "host/verb" {
+            return Err("不能向 EaClip 开发宿主发送管理命令。".into());
+        }
+        self.check_owner()?;
+        if route == "host/verb" {
+            omnitrigger_windows::allow_host_foreground(self.peer.pid);
         }
         // 切换命令非幂等。提交后超时、断连或回执不明均不重发。
         let response = self.client.post(local_url(route)).send_json(body);
         receipt(response)
     }
+}
+
+/// 只检查已运行的服务，不启动程序或发送动作。
+pub(crate) fn check_running() -> Result<(), String> {
+    let dir = root()?;
+    let peer = listener(&dir, true)?.ok_or("未发现正在运行的 EaClip。")?;
+    if !Host::new(&dir, peer).ready()? {
+        return Err("EaClip 窗口尚未就绪。".into());
+    }
+    Ok(())
 }
 
 fn receipt(result: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(), String> {
@@ -331,9 +385,9 @@ fn launch(dir: &Path) -> Result<(), String> {
 }
 
 fn connect(dir: &Path) -> Result<Host, String> {
-    let mut pid = owner(dir)?;
+    let mut pending = listener(dir, true)?;
     // 已有宿主可能还在初始化或使用了其它端口。只允许在确实没有实例时冷启动。
-    if pid.is_none() && !running()? {
+    if pending.is_none() && !running()? {
         package::verify_installed(dir)?;
         if owner(dir)?.is_none() && !running()? {
             launch(dir)?;
@@ -341,21 +395,20 @@ fn connect(dir: &Path) -> Result<Host, String> {
     }
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        if let Some(pid) = pid {
-            let host = Host {
-                client: client(),
-                pid,
-                dir: dir.to_owned(),
-            };
+        if let Some(peer) = pending.take() {
+            let host = Host::new(dir, peer);
             if host.ready()? {
                 return Ok(host);
             }
+            pending = Some(host.peer);
         }
         if Instant::now() >= deadline {
             return Err("EaClip 未及时就绪，请确认本机接口可用，或检查启动授权。".into());
         }
         std::thread::sleep(Duration::from_millis(150));
-        pid = owner(dir)?;
+        if pending.is_none() {
+            pending = owner(dir)?;
+        }
     }
 }
 
@@ -369,18 +422,14 @@ fn running() -> Result<bool, String> {
 
 /// 仅用户明确选择更新时请求正常退出。不能确认进程退出就保留旧安装。
 fn stop_for_update(dir: &Path) -> Result<bool, String> {
-    let Some(pid) = owner(dir)? else {
+    let Some(peer) = owner(dir)? else {
         return if running()? {
             Err("请等 EaClip 就绪或从托盘退出后再更新。".into())
         } else {
             Ok(false)
         };
     };
-    let host = Host {
-        client: client(),
-        pid,
-        dir: dir.to_owned(),
-    };
+    let host = Host::new(dir, peer);
     if !host.ready()? {
         return Err("请等待 EaClip 就绪后再更新。".into());
     }
@@ -409,8 +458,9 @@ pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
     let dir = root()?;
     let host = connect(&dir)?;
     let snapshot = target.snapshot()?;
-    verb.check_origin(snapshot.process_id, host.pid)?;
-    let hwnd = if snapshot.process_id == host.pid || snapshot.process_id == std::process::id() {
+    verb.check_origin(snapshot.process_id, host.peer.pid)?;
+    let hwnd = if snapshot.process_id == host.peer.pid || snapshot.process_id == std::process::id()
+    {
         0
     } else {
         snapshot.window_handle
@@ -444,10 +494,16 @@ pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
     } else {
         verb.request(hwnd, None)?
     };
+    // 抓取选区或网页可能耗时。开发实例还须复核其登记和当前数据目录。
+    if capture && host.peer.registration.is_some() {
+        host.check_owner()?;
+        if !host.ready()? {
+            return Err("EaClip 窗口尚未就绪，未发送命令。".into());
+        }
+    }
     if capture {
         target.ensure_foreground()?;
     }
-    omnitrigger_windows::allow_host_foreground(host.pid);
     host.send("host/verb", request)
 }
 
@@ -490,12 +546,16 @@ mod tests {
     #[test]
     fn health_requires_matching_release_listener_and_window_state() {
         let mut msg = json!({"ok":true,"service":"intellitools-cliphost-tauri","apiPort":PORT,"processId":42,"isDebugConfiguration":false,"processElevated":true,"windowRuntimeReady":true});
-        assert!(validate_health(&msg, 42).unwrap());
-        assert!(validate_health(&msg, 43).is_err());
+        assert!(validate_health(&msg, 42, false).unwrap());
+        assert!(validate_health(&msg, 43, false).is_err());
+        assert!(validate_health(&msg, 42, true).is_err());
+        msg["isDebugConfiguration"] = true.into();
+        assert!(validate_health(&msg, 42, true).unwrap());
+        assert!(validate_health(&msg, 42, false).is_err());
         msg["windowRuntimeReady"] = false.into();
-        assert!(!validate_health(&msg, 42).unwrap());
+        assert!(!validate_health(&msg, 42, true).unwrap());
         msg["service"] = "other".into();
-        assert!(validate_health(&msg, 42).is_err());
+        assert!(validate_health(&msg, 42, true).is_err());
     }
     #[test]
     fn sends_only_known_verbs_and_original_handle() {
@@ -683,29 +743,6 @@ mod tests {
     #[test]
     #[ignore = "只读探测正在运行的 EaClip，不启动程序或发送动作"]
     fn real_local_health() {
-        let dir = root().unwrap();
-        let (_, image) = local_listener_owner(PORT).unwrap().unwrap();
-        assert!(
-            same_program(&image, &dir.join(EXE)),
-            "安装路径不匹配：{}",
-            image.display()
-        );
-        assert!(running().unwrap());
-        package::verify_installed(&dir).unwrap();
-        let pid = owner(&dir).unwrap().unwrap();
-        let host = Host {
-            pid,
-            dir,
-            client: client(),
-        };
-        assert!(host.ready().unwrap());
-        // 发送空请求，验证普通权限客户端可到达命令路由。缺失 line 在宿主派发前被拒绝。
-        let response = host
-            .client
-            .post(local_url("host/verb"))
-            .send_json(json!({}))
-            .unwrap();
-        assert_eq!(response.status(), 400);
-        assert!(receipt(Ok(response)).unwrap_err().contains("未接受"));
+        check_running().unwrap();
     }
 }

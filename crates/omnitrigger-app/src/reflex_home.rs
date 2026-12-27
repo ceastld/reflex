@@ -3,6 +3,7 @@ use super::*;
 use serde_json::json;
 use settings::reflex::{self, Preview, Request};
 mod author;
+mod direct;
 mod effects;
 mod paste;
 #[cfg(test)]
@@ -593,6 +594,7 @@ impl Workspace {
                     ),
             )
             .child(rows)
+            .children(self.direct_wheel_review(preview, cx))
             .when(self.listener() != Listener::Listening, |el| {
                 el.child(detail_line(
                     "当前没有监听键鼠。可以保存方案，恢复监听后生效。",

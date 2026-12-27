@@ -39,6 +39,7 @@ Set-Location "$env:LOCALAPPDATA\Programs\OmniTrigger"
 | --- | --- |
 | `--config <文件路径>` | 使用独立配置文件，后续编辑保存到该文件。插件启停设置随配置隔离，已安装的截图和剪贴板查看器程序可由多个配置复用。 |
 | `--check-config` | 检查所选配置的格式、动作参数、组合冲突、同目录轮盘配置及轮盘引用，不安装 Hook，也不执行动作。 |
+| `--check-eaclip` | 只读核验已运行的 EaClip，并报告文件菜单、剪贴板历史和聚合搜索的直连配置。支持前置 `--config <文件路径>`。不启动宿主，不发送动作，测试档不可用。 |
 
 更多配置见 [examples](../examples/)。常用目录、备份和隐私说明见[配置文件与隐私](CONFIGURATION.md)。
 

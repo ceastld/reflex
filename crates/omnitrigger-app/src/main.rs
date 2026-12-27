@@ -6496,6 +6496,51 @@ fn reject_cli_arguments(message: &str) -> ! {
     std::process::exit(1);
 }
 
+// 只核验同一套动作分派和已运行宿主，不采集选区，不唤起菜单或历史窗口。
+fn check_eaclip() -> Result<serde_json::Value, String> {
+    let config = settings::path();
+    let catalog = Plugins::load(&config).map_err(|error| error.to_string())?;
+    let (bindings, wheels) = settings::read_config_pair(&config, || {
+        let loaded = settings::load_trigger_configuration(&config, true)?;
+        Ok((loaded.bindings, Wheels::load(&config)?))
+    })?;
+    let mut routes = Vec::new();
+    for verb in [
+        eaclip::Verb::FileMenu,
+        eaclip::Verb::ClipToggle,
+        eaclip::Verb::SearchToggle,
+    ] {
+        let reference = PluginActionRef::eaclip(verb);
+        let action = ActionSpec::Plugin(reference.clone());
+        let active = bindings
+            .iter()
+            .filter(|item| item.enabled && item.action == action)
+            .count();
+        let slots = wheels
+            .wheels
+            .iter()
+            .flat_map(|wheel| {
+                wheel
+                    .slots
+                    .iter()
+                    .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
+            })
+            .filter(|slot| slot.action == action)
+            .count();
+        routes.push(serde_json::json!({
+            "action":verb.id(),
+            "available": catalog.eaclip_verb(&reference, false).is_ok_and(|resolved| resolved == verb),
+            "enabledBindings":active,
+            "wheelSlots":slots,
+        }));
+    }
+    eaclip::check_running()?;
+    Ok(serde_json::json!({
+        "hostReady":true, "enabled":catalog.eaclip_enabled(),
+        "installedVersion":catalog.eaclip_version().map(ToString::to_string), "routes":routes,
+    }))
+}
+
 const BUILD_LABEL: &str = env!("OMNITRIGGER_BUILD_LABEL");
 
 fn main() {
@@ -6525,6 +6570,7 @@ fn main() {
                  --config <路径>     使用指定配置文件\n\
                  --reflex guide      获取 AI 定制协议与示例\n\
                  --check-config      检查配置并退出\n\
+                 --check-eaclip      核对运行中的 EaClip 和直连动作，不执行动作\n\
                  --run-action <文件> --with-ui  运行动作并允许交互窗口\n\
                  --profile-export-zip <文件.zip>  导出所选配置档和已登记子档\n\
                  --version           显示版本并退出\n\
@@ -6655,6 +6701,22 @@ fn main() {
             eprintln!("{error}");
             std::process::exit(1);
         }
+    }
+    if arguments.iter().any(|arg| arg == "--check-eaclip") {
+        if profile_startup.test_data
+            || !matches!(&arguments[1..], [flag] if flag == "--check-eaclip")
+                && !matches!(&arguments[1..], [config, _, flag] if config == "--config" && flag == "--check-eaclip")
+        {
+            reject_cli_arguments("请在日常档使用 [--config <文件>] --check-eaclip。");
+        }
+        match check_eaclip() {
+            Ok(info) => println!("{info}"),
+            Err(reason) => {
+                eprintln!("{}", serde_json::json!({"error":reason}));
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     if arguments.iter().any(|arg| arg == "--reflex") {
         let mut args = &arguments[1..];
