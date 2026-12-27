@@ -511,7 +511,7 @@ fn action_detail(action: &ActionSpec) -> String {
             format!("运行程序 · {program}")
         }
         ActionSpec::Plugin(reference) if reference.plugin_id == eaclip::ID => {
-            eaclip::Verb::from_wheel_action(reference).map_or_else(
+            eaclip::Verb::from_reference(reference).map_or_else(
                 || "EaClip · 插件动作".into(),
                 |verb| format!("EaClip · {}", verb.wheel_label()),
             )
@@ -836,6 +836,7 @@ struct Workspace {
     wheel_copy_target: Entity<MessageInput>,
     wheel_replacements: Option<wheel_workspace::replacements::ReplacementPanel>,
     wheel_layout_copy: Option<wheel_workspace::layout_copy::LayoutCopy>,
+    wheel_history_change: Option<std::rc::Rc<wheel_workspace::history::Change>>,
     /// 等待用户确认改用通用布局的轮盘 ID 和进程名。
     wheel_reset_pending: Option<(String, String)>,
     wheel_slot_label: Entity<MessageInput>,
@@ -1381,6 +1382,7 @@ impl Workspace {
             wheel_copy_target,
             wheel_replacements: None,
             wheel_layout_copy: None,
+            wheel_history_change: None,
             wheel_reset_pending: None,
             wheel_slot_label,
             wheel_slot_shortcut,
@@ -1548,6 +1550,7 @@ impl Workspace {
         self.wheel_reset_pending = None;
         self.wheel_replacements = None;
         self.wheel_layout_copy = None;
+        self.wheel_history_change = None;
         if page != Page::TextHistory {
             self.text_history.cancel_send();
         }

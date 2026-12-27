@@ -1,10 +1,7 @@
 //! 清单按已保存的引用筛选，不探测安装状态，也不展开动作参数。
 use super::super::external_provider;
 use crate::{
-    action_detail,
-    eaclip::{self, Verb},
-    local_action::LocalStep,
-    settings::ActionSpec,
+    action_detail, eaclip, local_action::LocalStep, settings::ActionSpec,
     wheel_workspace::chrome_links,
 };
 
@@ -151,14 +148,6 @@ pub(super) fn summary(action: &ActionSpec) -> String {
             text
         }
         ActionSpec::Selection(selection) => selection.label().into(),
-        ActionSpec::Plugin(reference) if reference.plugin_id == eaclip::ID => {
-            let verb = Verb::from_wheel_action(reference).or_else(|| {
-                [Verb::ClipToggle, Verb::SearchToggle]
-                    .into_iter()
-                    .find(|v| v.id() == reference.action_id)
-            });
-            format!("EaClip · {}", verb.map_or("插件动作", Verb::wheel_label))
-        }
         ActionSpec::Invoke(_)
         | ActionSpec::Browser(_)
         | ActionSpec::Plugin(_)
@@ -224,6 +213,23 @@ mod tests {
             }),
             &[All, Connector],
         );
+    }
+
+    #[test]
+    fn history_labels_match_saved_actions_and_hide_nonstandard_parameters() {
+        for (verb, label) in [
+            (Verb::ClipToggle, "EaClip · 剪贴板历史"),
+            (Verb::SearchToggle, "EaClip · 聚合搜索"),
+        ] {
+            let mut reference = PluginActionRef::eaclip(verb);
+            assert_eq!(summary(&ActionSpec::Plugin(reference.clone())), label);
+            reference.parameters.insert("line".into(), "private".into());
+            let custom = ActionSpec::Plugin(reference);
+            assert_eq!(
+                check(custom, &[Kind::All, Kind::EaClip]),
+                "EaClip · 插件动作"
+            );
+        }
     }
 
     #[test]

@@ -159,6 +159,43 @@ impl Workspace {
         )
     }
 
+    fn enable_wheel_test_history(&mut self, cx: &mut Context<Self>) {
+        // 即使旧按钮的事件延迟到达，也不能转入日常安装流程。
+        if self.test_data && !self.plugins.eaclip_enabled() {
+            self.start_eaclip(Operation::Enable, cx);
+        }
+    }
+
+    pub(crate) fn wheel_eaclip_setup(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.test_data {
+            return self.inline_eaclip_setup(cx);
+        }
+        if self.plugins.eaclip_enabled() {
+            return None;
+        }
+        if let Some(error) = &self.plugin_settings_error {
+            return Some(caption(error.clone()).text_color(theme::rgb(theme::DANGER_TEXT)));
+        }
+        let active = self.can_prepare_eaclip();
+        let enable = small(button(
+            "wheel-enable-test-history",
+            "在本档启用",
+            Tone::Primary,
+            active,
+        ))
+        .when(active, |el| {
+            el.on_click(cx.listener(|this, _, _, cx| this.enable_wheel_test_history(cx)))
+        });
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(enable.flex_none())
+                .child(caption("仅使用本档文本历史和筛选。").min_w_0().flex_1()),
+        )
+    }
+
     /// 仅准备依赖。完成后保留原格子或动作筛选，等待用户明确选择动作。
     pub(crate) fn inline_eaclip_setup(&self, cx: &mut Context<Self>) -> Option<Div> {
         let state = self.eaclip_setup()?;
@@ -431,12 +468,43 @@ fn isolated_extension_ui() {
                     assert!(!v.plugins.eaclip_enabled());
                     assert!(v.inline_browser_setup(cx).is_none());
                     assert!(v.inline_eaclip_setup(cx).is_none());
+                    assert!(v.wheel_eaclip_setup(cx).is_some());
+                    v.eaclip_busy = true;
+                    v.enable_wheel_test_history(cx);
+                    assert!(!v.plugins.eaclip_enabled());
+                    v.eaclip_busy = false;
+                    v.plugin_settings_error = Some("设置不可用".into());
+                    v.enable_wheel_test_history(cx);
+                    assert!(!v.plugins.eaclip_enabled());
+                    v.plugin_settings_error = None;
                     v.action_search
                         .update(cx, |input, cx| input.set_text("搜索收藏", cx));
-                    v.start_eaclip(Operation::Enable, cx);
+                    v.select_wheel(v.wheels.wheels[0].id.clone(), cx);
+                    v.select_wheel_cell((2, 0), cx);
+                    v.enable_wheel_test_history(cx);
                     assert!(v.plugins.eaclip_enabled());
                     assert!(v.install_events.is_none());
                     assert!(v.inline_eaclip_setup(cx).is_none());
+                    assert!(v.wheel_eaclip_setup(cx).is_none());
+                    assert_eq!(v.wheel_cell, Some((2, 0)));
+                    for (sector, verb) in [(0, Verb::ClipToggle), (1, Verb::SearchToggle)] {
+                        if sector != 0 {
+                            v.select_wheel_cell((2, sector), cx);
+                        }
+                        assert!(v.wheel_slot_selected.is_none());
+                        v.put_wheel_eaclip(verb, cx);
+                        let saved = crate::wheels::Wheels::load(&settings::path()).unwrap();
+                        let wheel = &saved.wheels[0];
+                        let index = crate::wheel_workspace::slot_at(wheel, 2, sector).unwrap();
+                        let slot = &wheel.slots[index];
+                        assert_eq!(slot.label, verb.wheel_label());
+                        assert_eq!(
+                            slot.action,
+                            ActionSpec::Plugin(PluginActionRef::eaclip(verb))
+                        );
+                        assert!(!v.executor.is_plugin_running(ID));
+                        assert!(v.install_events.is_none());
+                    }
                     drop(v.render_extensions(cx));
                     drop(v.render_actions(w, cx));
                     assert_eq!(v.action_search.read(cx).text(), "搜索收藏");

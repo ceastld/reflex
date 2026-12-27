@@ -675,14 +675,18 @@ impl Workspace {
             .child(hint)
             .child(self.wheel_cell_stage(&view, &geometry, stage, can_edit, cx));
 
-        let panel = match self.wheel_cell {
-            Some(cell) if self.wheel_slot_selected.is_some() && !self.wheel_replacing => {
-                self.wheel_edit_panel(&view, cell, &geometry, can_edit, cx)
+        let panel = if let Some(change) = &self.wheel_history_change {
+            self.wheel_history_panel(change, can_edit, cx)
+        } else {
+            match self.wheel_cell {
+                Some(cell) if self.wheel_slot_selected.is_some() && !self.wheel_replacing => {
+                    self.wheel_edit_panel(&view, cell, &geometry, can_edit, cx)
+                }
+                Some(cell) => self.wheel_add_panel(&view, cell, &geometry, can_edit, cx),
+                None if self.wheel_layout_copy.is_some() => self.layout_copy_panel(cx),
+                None if self.wheel_replacements.is_some() => self.wheel_external_panel(wheel, cx),
+                None => self.wheel_home_panel(wheel, &view, can_edit, cx),
             }
-            Some(cell) => self.wheel_add_panel(&view, cell, &geometry, can_edit, cx),
-            None if self.wheel_layout_copy.is_some() => self.layout_copy_panel(cx),
-            None if self.wheel_replacements.is_some() => self.wheel_external_panel(wheel, cx),
-            None => self.wheel_home_panel(wheel, &view, can_edit, cx),
         };
         let footer = div()
             .flex_none()
@@ -695,14 +699,19 @@ impl Workspace {
             .child(div().text_size(px(12.)).text_color(rgb(FAINT)).child(
                 if self.inventory_open() {
                     "只读核对"
-                } else if self.wheel_replacements.is_some() || self.wheel_layout_copy.is_some() {
+                } else if self.wheel_replacements.is_some()
+                    || self.wheel_layout_copy.is_some()
+                    || self.wheel_history_change.is_some()
+                {
                     "确认后保存"
                 } else {
                     "改动自动保存"
                 },
             ))
             .child(self.wheel_file_actions(cx));
-        let scroll_id = if self.wheel_layout_copy.is_some() {
+        let scroll_id = if self.wheel_history_change.is_some() {
+            "wheel-history-confirm"
+        } else if self.wheel_layout_copy.is_some() {
             crate::wheel_workspace::layout_copy::SCROLL_ID
         } else {
             self.wheel_replacements
@@ -1286,13 +1295,101 @@ impl Workspace {
             )
     }
 
+    fn wheel_history_panel(
+        &self,
+        change: &Rc<crate::wheel_workspace::history::Change>,
+        can_edit: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let scope = change
+            .scope
+            .as_ref()
+            .map_or_else(|| "通用".into(), WheelScope::label);
+        let Some(position) = change.source.position else {
+            return div();
+        };
+        let place = format!(
+            "{} · {} · 第 {} 格",
+            scope,
+            RING_NAMES[usize::from(position.ring)],
+            position.sector + 1
+        );
+        let old = match &change.source.action {
+            ActionSpec::Invoke(_) => "原动作包的输入和数据目录不会带到新动作。",
+            ActionSpec::Command(_) => "原程序的参数和工作目录不会带到新动作。",
+            _ => return div(),
+        };
+        let destination = match (self.test_data, change.verb) {
+            (true, crate::eaclip::Verb::ClipToggle) => "只打开本档文本历史，不连接日常 EaClip。",
+            (true, _) => "只筛选本档文本历史，不连接日常 EaClip。",
+            _ => "使用日常 EaClip，数据来源可能不同。不会迁移或删除旧数据。",
+        };
+        let effect = if change.inherited() {
+            "保留格名，另存为当前场景专属动作。"
+        } else {
+            "只更换这一格，保留格名和位置。"
+        };
+        let setup = self.wheel_eaclip_setup(cx);
+        let unavailable = self.wheel_editor_unavailable(&change.action());
+        let enabled = can_edit && setup.is_none() && unavailable.is_none();
+        let change = Rc::clone(change);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(panel_title("确认更换动作"))
+            .child(
+                tile()
+                    .flex()
+                    .flex_col()
+                    .p(px(12.))
+                    .gap(px(7.))
+                    .child(label(place).truncate())
+                    .child(div().truncate().child(change.source.label.clone()))
+                    .child(label(format!(
+                        "改用 EaClip · {}",
+                        change.verb.wheel_label()
+                    ))),
+            )
+            .child(caption(effect))
+            .child(caption(old))
+            .child(caption(destination))
+            .when_some(setup, |el, setup| el.child(setup))
+            .when_some(unavailable, |el, reason| {
+                el.child(caption(reason).text_color(rgb(theme::DANGER_TEXT)))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        small(button(
+                            "confirm-wheel-history",
+                            "确认更换",
+                            Tone::Primary,
+                            enabled,
+                        ))
+                        .when(enabled, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm_history_change(&change, cx)
+                            }))
+                        }),
+                    )
+                    .child(link("cancel-wheel-history", "取消").on_click(
+                        cx.listener(|this, _, _, cx| this.set_wheel_replacing(false, cx)),
+                    )),
+            )
+    }
+
     fn wheel_eaclip_choices(&self, can_edit: bool, cx: &mut Context<Self>) -> Div {
-        use crate::eaclip::Verb;
+        use crate::eaclip::{Verb, HISTORY_VERBS, WHEEL_VERBS};
         let rows = div().flex().flex_col().gap(px(8.)).child(label("EaClip"));
-        let setup = self.inline_eaclip_setup(cx);
-        let ready = setup.is_none() && !self.test_data;
+        let setup = self.wheel_eaclip_setup(cx);
+        let ready = setup.is_none();
         let mut buttons = div().flex().flex_wrap().gap(px(6.));
-        let mut verbs = crate::eaclip::WHEEL_VERBS;
+        let mut verbs = HISTORY_VERBS.to_vec();
+        verbs.extend(WHEEL_VERBS);
         if self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome) {
             verbs.sort_by_key(|verb| match verb {
                 Verb::CollectPage => 0,
@@ -1320,12 +1417,10 @@ impl Workspace {
         }
         rows.when_some(setup, |el, setup| el.child(setup))
             .child(buttons)
-            .when(self.test_data, |el| {
-                el.child(caption(
-                    "测试档不连接日常 EaClip，请在日常窗口配置这些动作。",
-                ))
+            .when(ready && self.test_data, |el| {
+                el.child(caption("本档仅支持文本历史和历史筛选，不连接日常 EaClip。"))
             })
-            .when(ready, |el| {
+            .when(ready && !self.test_data, |el| {
                 el.child(caption(
                     "网页收藏仅适用于 Chrome 普通网页。书签菜单需扩展的书签权限。",
                 ))

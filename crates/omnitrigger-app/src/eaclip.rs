@@ -32,6 +32,8 @@ pub(crate) enum Verb {
     CollectPage,
 }
 
+pub(crate) const HISTORY_VERBS: [Verb; 2] = [Verb::ClipToggle, Verb::SearchToggle];
+
 pub(crate) const WHEEL_VERBS: [Verb; 8] = [
     Verb::NewNote,
     Verb::SearchFavorites,
@@ -44,6 +46,15 @@ pub(crate) const WHEEL_VERBS: [Verb; 8] = [
 ];
 
 impl Verb {
+    /// 已保存动作只在引用与内置清单完全一致时显示短名。历史动作不参与轮盘同名预选。
+    pub(crate) fn from_reference(reference: &crate::plugins::PluginActionRef) -> Option<Self> {
+        HISTORY_VERBS
+            .into_iter()
+            .chain(WHEEL_VERBS)
+            .find(|verb| reference.action_id == verb.id())
+            .filter(|verb| *reference == crate::plugins::PluginActionRef::eaclip(*verb))
+    }
+
     pub(crate) fn from_wheel_action(reference: &crate::plugins::PluginActionRef) -> Option<Self> {
         WHEEL_VERBS
             .into_iter()
@@ -443,6 +454,27 @@ pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_action_names_require_exact_references_without_expanding_wheel_candidates() {
+        use crate::plugins::PluginActionRef;
+
+        for verb in HISTORY_VERBS.into_iter().chain(WHEEL_VERBS) {
+            let reference = PluginActionRef::eaclip(verb);
+            assert_eq!(Verb::from_reference(&reference), Some(verb));
+            assert_eq!(
+                Verb::from_wheel_action(&reference),
+                WHEEL_VERBS.contains(&verb).then_some(verb)
+            );
+            let mut changed = reference.clone();
+            changed.action_version += 1;
+            assert_eq!(Verb::from_reference(&changed), None);
+            let mut other = reference;
+            other.plugin_id = "other".into();
+            assert_eq!(Verb::from_reference(&other), None);
+        }
+    }
+
     #[test]
     fn exact_program_accepts_windows_separators_but_not_another_install() {
         let expected = Path::new("C:/Programs/ClipHostRust/cliphost-app.exe");

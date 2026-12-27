@@ -1,6 +1,7 @@
 //! 轮盘管理与执行协调；浮窗只提交选择，不在输入 Hook 内执行动作。
 mod application;
 pub(super) mod chrome_links;
+pub(super) mod history;
 pub(super) mod layout_copy;
 pub(super) mod replacements;
 
@@ -884,6 +885,7 @@ impl Workspace {
     }
 
     pub(super) fn replace_wheels(&mut self, wheels: Wheels, cx: &mut Context<Self>) {
+        self.wheel_history_change = None;
         self.wheel_reset_pending = None;
         self.wheel_layout_copy = None;
         self.hide_wheel(cx);
@@ -1039,6 +1041,7 @@ impl Workspace {
 
     /// 按选中格子同步槽位序号与面板输入。
     fn load_wheel_cell(&mut self, cx: &mut Context<Self>) {
+        self.wheel_history_change = None;
         self.wheel_reset_pending = None;
         self.wheel_replacements = None;
         self.wheel_layout_copy = None;
@@ -1141,6 +1144,7 @@ impl Workspace {
             return;
         }
         self.wheel_replacing = replacing;
+        self.wheel_history_change = None;
         self.wheel_source_binding = None;
         cx.notify();
     }
@@ -1258,6 +1262,10 @@ impl Workspace {
         let Some(cell) = self.wheel_cell else {
             return;
         };
+        // 复制已有触发器里的历史动作，也不能跳过旧参数的更换确认。
+        if self.review_history_change(&action, cell, cx) {
+            return;
+        }
         if let Some(error) = self.wheel_page_mismatch(&action) {
             self.error = Some(error.into());
             cx.notify();
