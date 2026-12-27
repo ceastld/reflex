@@ -1,6 +1,7 @@
 //! 轮盘管理与执行协调；浮窗只提交选择，不在输入 Hook 内执行动作。
 mod application;
 pub(super) mod chrome_links;
+pub(super) mod layout_copy;
 pub(super) mod replacements;
 
 use crate::{
@@ -763,6 +764,12 @@ pub(super) fn filtered_identity(
     Err("无法为精简轮盘生成名称。".into())
 }
 
+enum SaveCheck {
+    Standard,
+    Candidates,
+    LayoutCopy,
+}
+
 impl Workspace {
     fn selected_wheel_index(&self) -> Option<usize> {
         self.wheel_selected
@@ -779,13 +786,27 @@ impl Workspace {
     }
 
     fn commit_wheels(&mut self, proposed: Wheels, cx: &mut Context<Self>) -> bool {
-        self.commit_replacements(proposed, false, cx)
+        self.commit_wheel_edit(proposed, SaveCheck::Standard, cx)
     }
 
     fn commit_replacements(
         &mut self,
         proposed: Wheels,
         check_bindings: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let check = if check_bindings {
+            SaveCheck::Candidates
+        } else {
+            SaveCheck::Standard
+        };
+        self.commit_wheel_edit(proposed, check, cx)
+    }
+
+    fn commit_wheel_edit(
+        &mut self,
+        proposed: Wheels,
+        check: SaveCheck,
         cx: &mut Context<Self>,
     ) -> bool {
         if let Some(error) = &self.wheels_error {
@@ -799,15 +820,20 @@ impl Workspace {
             return false;
         }
         let path = crate::settings::path();
-        let result = if check_bindings {
-            proposed.save_changes_checked(
+        let result = match check {
+            SaveCheck::LayoutCopy => proposed.save_layout_copy(
+                &path,
+                &self.wheels,
+                &self.wheel_scenes,
+                self.triggers.bindings(),
+            ),
+            SaveCheck::Candidates => proposed.save_changes_checked(
                 &path,
                 &self.wheels,
                 &self.wheel_scenes,
                 Some(self.triggers.bindings()),
-            )
-        } else {
-            proposed.save_changes(&path, &self.wheels, &self.wheel_scenes)
+            ),
+            SaveCheck::Standard => proposed.save_changes(&path, &self.wheels, &self.wheel_scenes),
         };
         match result {
             Ok(()) => {
@@ -841,6 +867,7 @@ impl Workspace {
 
     pub(super) fn replace_wheels(&mut self, wheels: Wheels, cx: &mut Context<Self>) {
         self.wheel_reset_pending = None;
+        self.wheel_layout_copy = None;
         self.hide_wheel(cx);
         self.wheel_preview = None;
         remap_wheel_runtime_ids(&self.wheels, &wheels, &mut self.wheel_runtime_ids);
@@ -996,6 +1023,7 @@ impl Workspace {
     fn load_wheel_cell(&mut self, cx: &mut Context<Self>) {
         self.wheel_reset_pending = None;
         self.wheel_replacements = None;
+        self.wheel_layout_copy = None;
         self.process_picker.close(cx);
         let slot = self
             .wheel_view()

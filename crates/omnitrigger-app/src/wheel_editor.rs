@@ -347,6 +347,21 @@ impl Workspace {
     /// 呼出方式与试用：已有绑定时显示组合并可跳转修改，没有时引导设置。
     fn wheel_trigger_bar(&self, wheel: &WheelDefinition, cx: &mut Context<Self>) -> Div {
         let can_edit = self.wheels_error.is_none() && !self.recording;
+        if self.wheel_layout_copy.is_some() {
+            return div().flex_none().child(
+                small(button(
+                    "preview-source-layout",
+                    "试用来源布局",
+                    Tone::Secondary,
+                    can_edit,
+                ))
+                .when(can_edit, |button| {
+                    button.on_click(cx.listener(|this, _, _, cx| {
+                        this.preview_wheel(cx);
+                    }))
+                }),
+            );
+        }
         let binding = self.displayed_wheel_binding(wheel);
         let app = matches!(self.wheel_scope_for(wheel), Some(WheelScope::App(_)));
         let trigger = binding.map_or_else(
@@ -596,6 +611,8 @@ impl Workspace {
                         self.excluded_applications.saved().names().contains(&name)
                     }) {
                         "应用在全局黑名单中，呼出组合不会生效".to_owned()
+                    } else if self.wheel_layout_copy.is_some() {
+                        "这里显示来源布局的普通格，场景格会一并套用".into()
                     } else if let Some(binding) = self.displayed_wheel_binding(wheel) {
                         let spec = &binding.spec;
                         let scope = crate::settings::process_scope_label(&spec.process_scope, None);
@@ -655,6 +672,7 @@ impl Workspace {
                 self.wheel_edit_panel(&view, cell, &geometry, can_edit, cx)
             }
             Some(cell) => self.wheel_add_panel(&view, cell, &geometry, can_edit, cx),
+            None if self.wheel_layout_copy.is_some() => self.layout_copy_panel(cx),
             None if self.wheel_replacements.is_some() => self.wheel_external_panel(wheel, cx),
             None => self.wheel_home_panel(wheel, &view, can_edit, cx),
         };
@@ -667,17 +685,20 @@ impl Workspace {
             .justify_between()
             .gap(px(12.))
             .child(div().text_size(px(12.)).text_color(rgb(FAINT)).child(
-                if self.wheel_replacements.is_some() {
+                if self.wheel_replacements.is_some() || self.wheel_layout_copy.is_some() {
                     "确认后保存"
                 } else {
                     "改动自动保存"
                 },
             ))
             .child(self.wheel_file_actions(cx));
-        let scroll_id = self
-            .wheel_replacements
-            .as_ref()
-            .map_or("wheel-editor-content", |panel| panel.scroll_id());
+        let scroll_id = if self.wheel_layout_copy.is_some() {
+            crate::wheel_workspace::layout_copy::SCROLL_ID
+        } else {
+            self.wheel_replacements
+                .as_ref()
+                .map_or("wheel-editor-content", |panel| panel.scroll_id())
+        };
         let scroll = div()
             .id(scroll_id)
             .flex_1()
@@ -1044,7 +1065,20 @@ impl Workspace {
             .child(self.single_process_input("wheel-pick-process", &self.wheel_copy_target, cx));
         let input = self.wheel_copy_target.read(cx).text_ref().trim();
         if input.is_empty() || !can_edit {
-            return panel;
+            return panel.when(
+                can_edit && self.wheel_reset_pending.is_none() && self.has_layout_targets(),
+                |panel| {
+                    panel.child(
+                        small(button(
+                            "layout-copy",
+                            "套用到其他轮盘…",
+                            Tone::Secondary,
+                            true,
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| this.begin_layout_copy(cx))),
+                    )
+                },
+            );
         }
         let target = match crate::wheels::application_target(input) {
             Ok(target) => target,

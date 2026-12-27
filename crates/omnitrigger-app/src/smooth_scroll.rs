@@ -105,6 +105,13 @@ impl ScrollRegions {
         }
     }
 
+    /// 同一滚动区改为显示新一页时，从顶部开始，丢弃旧页的偏移和动画。
+    pub fn reset(&self, id: &'static str) {
+        if let Some(state) = self.regions.borrow_mut().remove(id) {
+            state.borrow_mut().motion.cancel();
+        }
+    }
+
     pub fn cancel_all(&self) {
         for state in self.regions.borrow().values() {
             state.borrow_mut().motion.cancel();
@@ -503,6 +510,22 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_starts_a_new_page_at_the_top_and_cancels_the_previous_motion() {
+        let regions = ScrollRegions::default();
+        let page = || regions.wrap("review", gpui::div().id("review"));
+        let old = page();
+        {
+            let mut state = old.state.borrow_mut();
+            state.handle.set_offset(point(px(0.), px(-100.)));
+            assert!(state.motion.push(-100., -40., 400., Instant::now()));
+        }
+        assert_eq!(page().state.borrow().handle.offset().y, px(-100.));
+        regions.reset("review");
+        assert!(old.state.borrow().motion.tween.is_none());
+        assert_eq!(page().state.borrow().handle.offset().y, px(0.));
+    }
 
     #[test]
     fn scrollbar_is_hidden_when_content_fits_and_reaches_both_scroll_limits() {

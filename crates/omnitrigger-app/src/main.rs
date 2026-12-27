@@ -835,6 +835,7 @@ struct Workspace {
     wheel_name: Entity<MessageInput>,
     wheel_copy_target: Entity<MessageInput>,
     wheel_replacements: Option<wheel_workspace::replacements::ReplacementPanel>,
+    wheel_layout_copy: Option<wheel_workspace::layout_copy::LayoutCopy>,
     /// 等待用户确认改用通用布局的轮盘 ID 和进程名。
     wheel_reset_pending: Option<(String, String)>,
     wheel_slot_label: Entity<MessageInput>,
@@ -1379,6 +1380,7 @@ impl Workspace {
             wheel_name,
             wheel_copy_target,
             wheel_replacements: None,
+            wheel_layout_copy: None,
             wheel_reset_pending: None,
             wheel_slot_label,
             wheel_slot_shortcut,
@@ -1545,6 +1547,7 @@ impl Workspace {
         self.wheel_preview = None;
         self.wheel_reset_pending = None;
         self.wheel_replacements = None;
+        self.wheel_layout_copy = None;
         if page != Page::TextHistory {
             self.text_history.cancel_send();
         }

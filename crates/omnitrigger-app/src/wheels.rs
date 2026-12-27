@@ -286,6 +286,11 @@ struct WheelsFile {
     wheels: Vec<WheelDefinition>,
 }
 
+enum SaveMode<'a> {
+    Edit(Option<&'a [crate::settings::Binding]>),
+    LayoutCopy(&'a [crate::settings::Binding]),
+}
+
 impl Default for Wheels {
     fn default() -> Self {
         let slots = [
@@ -384,10 +389,42 @@ impl Wheels {
         loaded_scenes: &CompiledScenes,
         expected_bindings: Option<&[crate::settings::Binding]>,
     ) -> Result<(), String> {
+        self.save_with_mode(
+            config_path,
+            previous,
+            loaded_scenes,
+            SaveMode::Edit(expected_bindings),
+        )
+    }
+
+    /// 套用布局时，确认页所依据的呼出绑定及即将被覆盖的场景也必须仍然有效。
+    pub(super) fn save_layout_copy(
+        &self,
+        config_path: &Path,
+        previous: &Self,
+        loaded_scenes: &CompiledScenes,
+        expected_bindings: &[crate::settings::Binding],
+    ) -> Result<(), String> {
+        self.save_with_mode(
+            config_path,
+            previous,
+            loaded_scenes,
+            SaveMode::LayoutCopy(expected_bindings),
+        )
+    }
+
+    fn save_with_mode(
+        &self,
+        config_path: &Path,
+        previous: &Self,
+        loaded_scenes: &CompiledScenes,
+        mode: SaveMode<'_>,
+    ) -> Result<(), String> {
         self.validate()?;
-        let referenced: BTreeSet<_> = self
-            .wheels
-            .iter()
+        // 普通编辑仍允许删除失效场景来修复轮盘。
+        let referenced: BTreeSet<_> = std::iter::once(self)
+            .chain(matches!(mode, SaveMode::LayoutCopy(_)).then_some(previous))
+            .flat_map(|collection| &collection.wheels)
             .flat_map(|wheel| {
                 wheel
                     .slots
@@ -402,7 +439,7 @@ impl Wheels {
             .filter(|old| !self.wheels.iter().any(|wheel| wheel.id == old.id))
             .map(|wheel| wheel.id.as_str())
             .collect();
-        let check_bindings = expected_bindings.is_some() || !removed.is_empty();
+        let check_bindings = !matches!(mode, SaveMode::Edit(None)) || !removed.is_empty();
         let _bindings_lock = if check_bindings || !referenced.is_empty() {
             Some(crate::settings::lock_config(config_path, "热键")?)
         } else {
@@ -411,25 +448,32 @@ impl Wheels {
         let mut checked_scenes = None;
         if check_bindings {
             let current = crate::settings::load_trigger_configuration(config_path, true).map_err(
-                |error| {
-                    if expected_bindings.is_some() {
-                        "无法核对触发器候选，轮盘未保存。请检查热键配置并重新载入。".to_owned()
-                    } else {
-                        format!("无法核对待删除轮盘的呼出绑定：{error}")
+                |error| match mode {
+                    SaveMode::LayoutCopy(_) => {
+                        "无法核对呼出绑定和场景，布局未套用。请检查热键配置并重新载入。".to_owned()
                     }
+                    SaveMode::Edit(Some(_)) => {
+                        "无法核对触发器候选，轮盘未保存。请检查热键配置并重新载入。".to_owned()
+                    }
+                    SaveMode::Edit(None) => format!("无法核对待删除轮盘的呼出绑定：{error}"),
                 },
             )?;
-            if let Some(expected) = expected_bindings {
-                // 列表顺序决定同名候选的来源。组合和启用状态不参与复制。
-                if current.bindings.len() != expected.len()
-                    || current.bindings.iter().zip(expected).any(|(disk, loaded)| {
-                        disk.spec.id != loaded.spec.id
-                            || disk.message != loaded.message
-                            || disk.action != loaded.action
-                    })
+            match mode {
+                SaveMode::LayoutCopy(expected) if current.bindings.as_slice() != expected => {
+                    return Err("热键绑定已更改，布局未套用。请重新载入后再选择。".into());
+                }
+                // 列表顺序决定同名候选的来源。组合和启用状态不参与候选复制。
+                SaveMode::Edit(Some(expected))
+                    if current.bindings.len() != expected.len()
+                        || current.bindings.iter().zip(expected).any(|(disk, loaded)| {
+                            disk.spec.id != loaded.spec.id
+                                || disk.message != loaded.message
+                                || disk.action != loaded.action
+                        }) =>
                 {
                     return Err("触发器候选已更改，轮盘未保存。请重新载入后再选择。".into());
                 }
+                _ => {}
             }
             for (binding_id, wheel_id) in crate::settings::wheel_references(&current.bindings) {
                 if removed.contains(wheel_id) {
@@ -812,6 +856,104 @@ pub(super) mod tests {
         save().unwrap();
         assert_eq!(Wheels::load(&config).unwrap(), proposed);
         assert!(!config.exists());
+    }
+
+    #[test]
+    fn layout_copy_rechecks_the_full_binding_and_preserves_its_bytes() {
+        let scratch = Scratch::new();
+        let config = scratch.bindings();
+        let mut source: serde_json::Value =
+            serde_json::from_str(include_str!("../../../examples/literal-text.json")).unwrap();
+        source["version"] = 24.into();
+        source["bindings"][0]["action"] = json!({"kind":"show_wheel","wheel_id":"orbit-edit"});
+        let bytes = serde_json::to_vec_pretty(&source).unwrap();
+        std::fs::write(&config, &bytes).unwrap();
+        let loaded = crate::settings::load_trigger_configuration(&config, false).unwrap();
+        let mut baseline = Wheels::default();
+        baseline.wheels[0]
+            .copy_layout_to_application(None, "code.exe")
+            .unwrap();
+        let original = encode(&baseline);
+        std::fs::write(scratch.wheels(), &original).unwrap();
+        let mut proposed = baseline.clone();
+        proposed.wheels[0].app_overrides[0].slots[0].label = "套用后".into();
+        let save =
+            || proposed.save_layout_copy(&config, &baseline, &loaded.scenes, &loaded.bindings);
+
+        for (field, value) in [
+            ("/bindings/0/enabled", json!(true)),
+            ("/bindings/0/activation/value/value", json!(125)),
+        ] {
+            let mut changed = source.clone();
+            *changed.pointer_mut(field).unwrap() = value;
+            let changed = serde_json::to_vec(&changed).unwrap();
+            std::fs::write(&config, &changed).unwrap();
+            let error = save().unwrap_err();
+            assert!(error.contains("热键绑定已更改"), "{error}");
+            assert_eq!(std::fs::read_to_string(scratch.wheels()).unwrap(), original);
+            assert_eq!(std::fs::read(&config).unwrap(), changed);
+        }
+        std::fs::write(&config, &bytes).unwrap();
+        let lock = crate::settings::lock_config(&config, "热键").unwrap();
+        assert!(save().unwrap_err().contains("正在保存热键"));
+        drop(lock);
+        save().unwrap();
+        assert_eq!(Wheels::load(&config).unwrap(), proposed);
+        assert_eq!(std::fs::read(&config).unwrap(), bytes);
+    }
+
+    #[test]
+    fn layout_copy_checks_both_incoming_and_displaced_scene_scopes() {
+        let scratch = Scratch::new();
+        let config = scratch.bindings();
+        let mut source = json!({
+            "version": 24, "bindings": [],
+            "scenes": {
+                "old": {"process_scope": {"allow": ["code"]}},
+                "new": {"process_scope": {"allow": ["code","notepad"]}}
+            }
+        });
+        std::fs::write(&config, source.to_string()).unwrap();
+        let loaded = crate::settings::load_scenes_from(&config).unwrap();
+        let mut baseline = Wheels::default();
+        let mut old = positioned(1, 1, 8, false);
+        old.scene = Some("old".into());
+        baseline.wheels[0]
+            .app_overrides
+            .push(WheelApplicationOverride {
+                process: "code.exe".into(),
+                slots: vec![positioned(0, 0, 8, false), old],
+            });
+        let original = encode(&baseline);
+        std::fs::write(scratch.wheels(), &original).unwrap();
+        let mut proposed = baseline.clone();
+        proposed.wheels[0].app_overrides[0].slots[1].scene = Some("new".into());
+        for name in ["old", "new"] {
+            let mut changed = source.clone();
+            changed["scenes"][name]["process_scope"]["allow"] = json!(["other"]);
+            let changed = changed.to_string();
+            std::fs::write(&config, &changed).unwrap();
+            let error = proposed
+                .save_layout_copy(&config, &baseline, &loaded, &[])
+                .unwrap_err();
+            assert!(
+                error.contains(name) && error.contains("重新载入"),
+                "{error}"
+            );
+            assert_eq!(std::fs::read_to_string(scratch.wheels()).unwrap(), original);
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), changed);
+        }
+
+        // 普通候选编辑仍只核对保存后引用的场景。
+        source["scenes"].as_object_mut().unwrap().remove("old");
+        std::fs::write(&config, source.to_string()).unwrap();
+        assert!(proposed
+            .save_layout_copy(&config, &baseline, &loaded, &[])
+            .is_err());
+        proposed
+            .save_changes_checked(&config, &baseline, &loaded, Some(&[]))
+            .unwrap();
+        assert_eq!(Wheels::load(&config).unwrap(), proposed);
     }
 
     #[test]
