@@ -15,8 +15,17 @@ impl<'a, 'w> PresetChoices<'a, 'w> {
         }
     }
 
-    pub(super) fn get(&mut self, kind: PresetKind, group: &ExternalGroup) -> Option<Rc<Candidate>> {
+    pub(super) fn get(
+        &mut self,
+        kind: PresetKind,
+        group: &ExternalGroup,
+        scenes: &CompiledScenes,
+    ) -> Option<Rc<Candidate>> {
         if group.labels.len() != 1 {
+            return None;
+        }
+        // “书签”依赖原布局和场景。先判定资格，不能让同名缓存跨应用复用。
+        if group.labels.contains(PDF_BOOKMARK.0) && !group.pdf_bookmark(Some(scenes)) {
             return None;
         }
         self.by_name
@@ -57,9 +66,19 @@ impl Row {
         if !matches!(self.pick, Pick::Keep) {
             return Ok(0);
         }
-        if self.group.labels.len() == 1 {
+        // 同名的“书签”也可能跨布局或场景。整组不适配时继续逐格检查。
+        let split_bookmarks = kind == PresetKind::Native
+            && self.group.count > 1
+            && self.group.labels.contains(PDF_BOOKMARK.0)
+            && self
+                .group
+                .layouts
+                .iter()
+                .any(|layout| layout.eq_ignore_ascii_case(PDF_EDITOR))
+            && !self.group.pdf_bookmark(Some(scenes));
+        if self.group.labels.len() == 1 && !split_bookmarks {
             let Some(choice) = presets
-                .get(kind, &self.group)
+                .get(kind, &self.group, scenes)
                 .filter(|choice| available(&choice.action))
             else {
                 return Ok(0);
@@ -235,7 +254,7 @@ impl Workspace {
             };
             let result = draft.preselect(
                 kind,
-                &Catalog::new(&self.wheels, self.triggers.bindings()),
+                &self.replacement_catalog(),
                 &self.wheel_scenes,
                 |action| self.replacement_unavailable(action).is_none(),
             );

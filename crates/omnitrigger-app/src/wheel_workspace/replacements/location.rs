@@ -3,6 +3,19 @@ use super::*;
 use crate::wheel_scenes::WheelSlotKey;
 use std::rc::Rc;
 
+/// 固定格按轮盘上的方位核对。旧均分布局使用原槽位序号。
+pub(super) fn slot_position(index: usize, slot: &WheelSlot) -> String {
+    match slot.position {
+        Some(pos) => format!(
+            "{} {}/{}",
+            crate::wheel_workspace::RING_NAMES[usize::from(pos.ring)],
+            pos.sector + 1,
+            pos.sectors
+        ),
+        None => format!("槽位 {}", index + 1),
+    }
+}
+
 // 同一页的按钮共享一份快照，避免按格子重复复制整套布局。
 struct Source {
     wheel: WheelDefinition,
@@ -71,9 +84,9 @@ impl Workspace {
                     .map(|name| format!(" · 场景 {name}"))
                     .unwrap_or_default();
                 let info = caption(format!(
-                    "{} · 槽位 {} · {}{scene}",
+                    "{} · {} · {}{scene}",
                     layout.unwrap_or("通用"),
-                    index + 1,
+                    slot_position(index, slot),
                     slot.label
                 ));
                 let Some(key) =
@@ -115,6 +128,20 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::wheel_workspace::{convert_to_positions, wheel_slot_view_location};
+
+    #[test]
+    fn fixed_positions_show_the_sector_instead_of_the_list_index() {
+        let mut slot = Wheels::default().wheels.remove(0).slots.remove(0);
+        slot.position = None;
+        assert_eq!(slot_position(4, &slot), "槽位 5");
+        slot.position = Some(crate::wheels::WheelPosition {
+            ring: 0,
+            sector: 5,
+            sectors: 8,
+            half_step: false,
+        });
+        assert_eq!(slot_position(4, &slot), "内圈 6/8");
+    }
 
     fn wheel() -> WheelDefinition {
         let mut wheel = Wheels::default().wheels.remove(0);

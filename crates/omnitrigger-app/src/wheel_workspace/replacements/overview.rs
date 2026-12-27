@@ -100,13 +100,19 @@ impl Preview {
 }
 
 impl ExternalGroup {
-    pub(super) fn source_hint(&self) -> String {
+    pub(super) fn source_hint(&self, wheel: &WheelDefinition) -> String {
         let layouts = self.layouts.join("、");
-        if self.layouts.len() > 1 {
-            format!("{} · {layouts}", self.provider())
-        } else {
-            format!("{layouts} · 槽位 {} · {}", self.first_slot, self.provider())
+        let [cell] = self.cells.as_slice() else {
+            return format!("{} · {layouts}", self.provider());
+        };
+        if let Some((_, slot)) = cell.get(wheel) {
+            return format!(
+                "{layouts} · {} · {}",
+                slot_position(cell.slot, slot),
+                self.provider()
+            );
         }
+        format!("{} · {layouts}", self.provider())
     }
 }
 

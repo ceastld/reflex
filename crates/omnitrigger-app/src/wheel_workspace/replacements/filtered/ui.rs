@@ -14,17 +14,7 @@ fn location(wheel: &WheelDefinition, group: &ExternalGroup) -> String {
         Some(app) => app,
         None => "通用",
     };
-    let position = slot.position.map_or_else(
-        || format!("槽位 {}", cell.slot + 1),
-        |pos| {
-            format!(
-                "{} {}/{}",
-                crate::wheel_workspace::RING_NAMES[usize::from(pos.ring)],
-                pos.sector + 1,
-                pos.sectors
-            )
-        },
-    );
+    let position = slot_position(cell.slot, slot);
     let scene = slot
         .scene
         .as_ref()
@@ -35,7 +25,8 @@ fn location(wheel: &WheelDefinition, group: &ExternalGroup) -> String {
 
 impl Workspace {
     fn open_filtered_row(&mut self, index: usize, by_cell: bool, cx: &mut Context<Self>) {
-        let catalog = Catalog::new(&self.wheels, self.triggers.bindings());
+        let catalog =
+            Catalog::new(&self.wheels, self.triggers.bindings()).with_scenes(&self.wheel_scenes);
         if let Some(draft) = self
             .wheel_replacements
             .as_mut()
@@ -286,7 +277,7 @@ impl Workspace {
         let detail = if group.individual {
             format!("{} · {}", group.label, group.provider())
         } else {
-            group.source_hint()
+            group.source_hint(&draft.source)
         };
         item = item.child(caption(detail).w_full());
         if replacement.is_none() {
@@ -356,13 +347,13 @@ impl Workspace {
                         .as_ref()
                         .map(|name| format!(" · 场景 {name}"))
                         .unwrap_or_default();
-                    format!("{} {}{scene}", i + 1, slot.label)
+                    format!("{} {}{scene}", slot_position(i, slot), slot.label)
                 })
                 .collect();
             if !positions.is_empty() {
                 item = item.child(
                     caption(format!(
-                        "{} · 槽位 {}",
+                        "{} · {}",
                         layout.unwrap_or("通用"),
                         positions.join("、")
                     ))
@@ -555,7 +546,7 @@ impl Workspace {
                 }),
             );
         }
-        let catalog = (!review).then(|| Catalog::new(&self.wheels, self.triggers.bindings()));
+        let catalog = (!review).then(|| self.replacement_catalog());
         let pages = draft.pages();
         if pages > 1 {
             panel = panel.child(self.filtered_pager(draft, 0, cx));

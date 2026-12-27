@@ -1098,3 +1098,152 @@ fn only_page_collection_presets_require_both_chrome_layout_and_compatible_scene(
         .build(&wheels, 0, &shared, &[], &allowed, |_| None)
         .is_err());
 }
+
+fn pdf_bookmark() -> ActionSpec {
+    ActionSpec::SendShortcut(crate::shortcut::ShortcutAction::parse("Ctrl+B").unwrap())
+}
+
+#[test]
+fn bookmark_preset_is_per_cell_even_when_other_layouts_share_the_name_and_call() {
+    for pdf_first in [false, true] {
+        let mut wheels = Wheels::default();
+        let wheel = &mut wheels.wheels[0];
+        wheel.slots = ["书签", " 书签 ", "书签菜单", "添加书签"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| WheelSlot {
+                label: label.into(),
+                action: external(if i == 0 { "uniform" } else { "mixed" }, None),
+                position: None,
+                scene: None,
+            })
+            .collect();
+        for process in ["chrome.exe", "AcroRd32.exe", "@desktop", "PdFxEdIt.ExE"] {
+            wheel.copy_layout_to_application(None, process).unwrap();
+        }
+        // 先查到不适用的同名格，或先命中 PDF 格，缓存都不能影响后面的格子。
+        if pdf_first {
+            wheel.app_overrides.reverse();
+            for slot in &mut wheel.slots {
+                slot.action = ActionSpec::Notification;
+            }
+        }
+        let catalog = Catalog::new(&wheels, &[]);
+        let mut draft = Draft::new(&wheels, 0, ReplacementScope::All, &[]).unwrap();
+        let scenes = CompiledScenes::default();
+        assert_eq!(
+            draft
+                .preselect(PresetKind::Native, &catalog, &scenes, |_| true)
+                .unwrap(),
+            2
+        );
+        for part in draft.rows.iter().flat_map(Row::decisions) {
+            assert_eq!(
+                catalog
+                    .choices(&part.group)
+                    .iter()
+                    .any(|item| item.action == pdf_bookmark()),
+                part.pick.is_preset()
+            );
+        }
+        let mut expected = wheels.wheels[0].clone();
+        expected.id.clone_from(&draft.id);
+        expected.name.clone_from(&draft.name);
+        for slot in &mut expected.app_overrides[if pdf_first { 0 } else { 3 }].slots[..2] {
+            slot.action = pdf_bookmark();
+        }
+        assert_eq!(build(&draft, &wheels, &[]).unwrap(), expected);
+        draft.undo_presets(PresetKind::Native);
+        assert_eq!(draft.counts().changed(), 0);
+    }
+}
+
+#[test]
+fn pdf_bookmark_rechecks_scenes_and_preserves_manual_reselection_at_the_original_position() {
+    let (mut wheels, _) = fixture();
+    let app = &mut wheels.wheels[0].app_overrides[0];
+    app.process = "pdfxedit.exe".into();
+    crate::wheel_workspace::position_slots(&mut app.slots);
+    for (slot, scene) in app.slots.iter_mut().zip(["editor", "pdf"]) {
+        slot.label = "书签".into();
+        slot.scene = Some(scene.into());
+    }
+    let scenes = |process: &str| {
+        crate::scenes::compile(
+            &serde_json::from_value(serde_json::json!({
+                "editor": {"process_scope": {"allow": ["code"]}},
+                "pdf": {"process_scope": {"allow": [process]}}
+            }))
+            .unwrap(),
+            &crate::app_sets::AppSets::new(),
+        )
+        .unwrap()
+    };
+    let allowed = scenes("pdfxedit");
+    let blocked = scenes("reader");
+    let catalog = Catalog::new(&wheels, &[]).with_scenes(&allowed);
+    let scope = ReplacementScope::Current(Some(WheelScope::App("pdfxedit.exe".into())));
+    let mut draft = Draft::new(&wheels, 0, scope.clone(), &[]).unwrap();
+    let kind = PresetKind::Native;
+    assert_eq!(
+        draft.preselect(kind, &catalog, &allowed, |_| true).unwrap(),
+        1
+    );
+    draft.step = Step::Review;
+    assert!(draft
+        .build(&wheels, 0, &scope, &[], &blocked, |_| None)
+        .is_err());
+    draft.back();
+    draft.open_cells(0, &catalog).unwrap();
+    assert!(catalog.choices(&draft.selection()[0].group).is_empty());
+    draft.open_choices(1, &catalog).unwrap();
+    draft.choose(0);
+    draft.back();
+    draft.undo_presets(kind);
+    let copy = draft
+        .build(&wheels, 0, &scope, &[], &allowed, |_| None)
+        .unwrap();
+    let mut expected = wheels.wheels[0].app_overrides[0].clone();
+    expected.slots[1].action = pdf_bookmark();
+    assert_eq!(copy.app_overrides[0], expected);
+    assert!(draft
+        .build(&wheels, 0, &scope, &[], &blocked, |_| None)
+        .is_err());
+}
+
+#[test]
+fn pdf_bookmark_uses_the_first_equivalent_shortcut_and_rejects_a_changed_origin() {
+    let (mut wheels, _) = fixture();
+    let app = &mut wheels.wheels[0].app_overrides[0];
+    app.process = "pdfxedit.exe".into();
+    app.slots[2].label = "书签".into();
+    let mut saved = wheels.wheels[0].clone();
+    saved.id = "saved".into();
+    saved.app_overrides.clear();
+    saved.slots.truncate(3);
+    for (slot, action) in
+        saved
+            .slots
+            .iter_mut()
+            .zip([ActionSpec::ShowSearch, pdf_bookmark(), pdf_bookmark()])
+    {
+        slot.label = "书签".into();
+        slot.action = action;
+    }
+    wheels.wheels.push(saved);
+    let catalog = Catalog::new(&wheels, &[]);
+    let mut draft = Draft::new(&wheels, 0, ReplacementScope::All, &[]).unwrap();
+    let scenes = CompiledScenes::default();
+    assert_eq!(
+        draft
+            .preselect(PresetKind::Native, &catalog, &scenes, |_| true)
+            .unwrap(),
+        1
+    );
+    let preview = build(&draft, &wheels, &[]).unwrap();
+    assert_eq!(preview.app_overrides[0].slots[2].action, pdf_bookmark());
+    draft.step = Step::Review;
+    // 相同快捷键仍在下一格，也不能悄悄换来源。
+    wheels.wheels.last_mut().unwrap().slots[1].action = ActionSpec::Notification;
+    assert!(build(&draft, &wheels, &[]).is_err());
+}

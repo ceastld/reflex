@@ -81,16 +81,23 @@ impl Batch {
         index: usize,
         scope: &ReplacementScope,
         bindings: &[Binding],
+        scenes: &CompiledScenes,
         unavailable: impl Fn(&ExternalGroup, &ActionSpec) -> Option<String>,
     ) -> Result<usize, String> {
         if !self.confirming || self.counts().0 == 0 {
             return Err("请先勾选并核对替换动作。".into());
         }
-        if scope != &self.scope || wheels.wheels.get(index) != Some(&self.wheel) {
+        if scope != &self.scope
+            || wheels.wheels.get(index) != Some(&self.wheel)
+            || !scope
+                .external_groups(&self.wheel)
+                .iter()
+                .eq(self.rows.iter().map(|row| &row.group))
+        {
             return Err("轮盘或范围已改变，本批未保存。请重新选择。".into());
         }
         // 所有候选都只在原始配置中查找，避免先改的一项变成后续项的候选。
-        let catalog = Catalog::new(wheels, bindings);
+        let catalog = Catalog::new(wheels, bindings).with_scenes(scenes);
         let mut changes = Vec::new();
         for row in &self.rows {
             let Some(choice) = row.choice() else {
@@ -128,7 +135,7 @@ impl Workspace {
         panel.batch = Some(Batch::new(
             &self.wheels.wheels[index],
             self.wheel_scope.as_ref(),
-            &Catalog::new(&self.wheels, self.triggers.bindings()),
+            &Catalog::new(&self.wheels, self.triggers.bindings()).with_scenes(&self.wheel_scenes),
         ));
         cx.notify();
     }
@@ -153,6 +160,7 @@ impl Workspace {
             index,
             &scope,
             self.triggers.bindings(),
+            &self.wheel_scenes,
             |group, action| self.group_unavailable(group, action),
         ) {
             Ok(count) => {
@@ -265,7 +273,7 @@ impl Workspace {
             );
             if !confirming {
                 item = item
-                    .child(caption(group.source_hint()).w_full())
+                    .child(caption(group.source_hint(&batch.wheel)).w_full())
                     .when_some(overview::comparison(&row.choices), |el, note| {
                         el.child(note)
                     });
@@ -281,7 +289,12 @@ impl Workspace {
                             .map(|s| format!(" · 场景 {s}"))
                             .unwrap_or_default();
                         item = item.child(
-                            caption(format!("槽位 {} · {}{scene}", i + 1, slot.label)).w_full(),
+                            caption(format!(
+                                "{} · {}{scene}",
+                                slot_position(i, slot),
+                                slot.label
+                            ))
+                            .w_full(),
                         );
                     }
                 }
@@ -433,6 +446,52 @@ mod tests {
     }
 
     #[test]
+    fn pdf_shortcut_is_only_offered_for_a_whole_matching_group() {
+        let (mut wheels, _, _) = fixture();
+        let wheel = &mut wheels.wheels[0];
+        let pdf = &mut wheel.app_overrides[0];
+        pdf.process = PDF_EDITOR.into();
+        pdf.slots[0].label = "书签".into();
+        pdf.slots[1].label = "书签菜单".into();
+        pdf.slots[1].action = pdf.slots[0].action.clone();
+        let scope = WheelScope::App(PDF_EDITOR.into());
+        let mut batch = Batch::new(&wheels.wheels[0], Some(&scope), &Catalog::new(&wheels, &[]));
+        let row = &mut batch.rows[0];
+        assert_eq!(row.group.count, 2);
+        let shortcut = preset_action(&PDF_BOOKMARK.1);
+        assert!(!row.choices.iter().any(|c| c.action == shortcut));
+        // 即使传入的是合法的单格选择，批量操作也不能把它扩大到整个调用。
+        row.group = row
+            .group
+            .for_cell(&batch.wheel, row.group.cells[0])
+            .unwrap();
+        row.choices = Catalog::new(&wheels, &[]).choices(&row.group);
+        assert_eq!(row.choices[0].action, shortcut);
+        batch.toggle(0, 0);
+        batch.confirming = true;
+        let before = wheels.clone();
+        let scenes = CompiledScenes::default();
+        assert!(batch
+            .apply(&mut wheels, 0, &batch.scope, &[], &scenes, |_, _| None)
+            .is_err());
+        assert_eq!(wheels, before);
+
+        wheels.wheels[0].app_overrides[0].slots[1].label = "书签".into();
+        let mut batch = Batch::new(&wheels.wheels[0], Some(&scope), &Catalog::new(&wheels, &[]));
+        batch.toggle(0, 0);
+        batch.confirming = true;
+        let mut expected = wheels.clone();
+        for slot in &mut expected.wheels[0].app_overrides[0].slots[..2] {
+            slot.action = shortcut.clone();
+        }
+        assert_eq!(
+            batch.apply(&mut wheels, 0, &batch.scope, &[], &scenes, |_, _| None),
+            Ok(2)
+        );
+        assert_eq!(wheels, expected);
+    }
+
+    #[test]
     fn explicit_choices_rewrite_only_the_seven_reviewed_chrome_slots() {
         let (mut wheels, bindings, mut batch) = fixture();
         let mut expected = wheels.clone();
@@ -456,7 +515,14 @@ mod tests {
         assert_eq!(batch.counts(), (6, 6));
         batch.toggle(2, 0);
         assert!(batch
-            .apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None)
+            .apply(
+                &mut wheels,
+                0,
+                &batch.scope,
+                &bindings,
+                &CompiledScenes::default(),
+                |_, _| None
+            )
             .is_err());
         assert_eq!(wheels, expected);
         batch.confirming = true;
@@ -466,12 +532,26 @@ mod tests {
                 batch.rows[i].choice().unwrap().action.clone();
         }
         assert_eq!(
-            batch.apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None),
+            batch.apply(
+                &mut wheels,
+                0,
+                &batch.scope,
+                &bindings,
+                &CompiledScenes::default(),
+                |_, _| None
+            ),
             Ok(7)
         );
         assert_eq!(wheels, expected);
         assert!(batch
-            .apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None)
+            .apply(
+                &mut wheels,
+                0,
+                &batch.scope,
+                &bindings,
+                &CompiledScenes::default(),
+                |_, _| None
+            )
             .is_err());
         assert_eq!(wheels, expected);
     }
@@ -482,7 +562,14 @@ mod tests {
         let before = wheels.clone();
         batch.confirming = true;
         assert!(batch
-            .apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None)
+            .apply(
+                &mut wheels,
+                0,
+                &batch.scope,
+                &bindings,
+                &CompiledScenes::default(),
+                |_, _| None
+            )
             .is_err());
         batch.confirming = false;
         for i in [0, 1, 3, 6] {
@@ -490,23 +577,47 @@ mod tests {
         }
         batch.confirming = true;
         assert!(batch
-            .apply(&mut wheels, 0, &batch.scope, &bindings, |_, a| {
-                chrome_links::is_link(a).then(|| "连接器已停用".into())
-            })
+            .apply(
+                &mut wheels,
+                0,
+                &batch.scope,
+                &bindings,
+                &CompiledScenes::default(),
+                |_, a| { chrome_links::is_link(a).then(|| "连接器已停用".into()) }
+            )
             .is_err());
         assert!(batch
-            .apply(&mut wheels, 0, &batch.scope, &[], |_, _| None)
+            .apply(
+                &mut wheels,
+                0,
+                &batch.scope,
+                &[],
+                &CompiledScenes::default(),
+                |_, _| None
+            )
             .is_err());
         assert!(batch
-            .apply(&mut wheels, 0, &ReplacementScope::All, &bindings, |_, _| {
-                None
-            })
+            .apply(
+                &mut wheels,
+                0,
+                &ReplacementScope::All,
+                &bindings,
+                &CompiledScenes::default(),
+                |_, _| { None }
+            )
             .is_err());
         assert_eq!(wheels, before);
         wheels.wheels[0].app_overrides[0].slots.swap(1, 2);
         let changed = wheels.clone();
         assert!(batch
-            .apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None)
+            .apply(
+                &mut wheels,
+                0,
+                &batch.scope,
+                &bindings,
+                &CompiledScenes::default(),
+                |_, _| None
+            )
             .is_err());
         assert_eq!(wheels, changed);
     }
@@ -531,7 +642,14 @@ mod tests {
         let choice = batch.rows[0].choices[1].action.clone();
         batch.confirming = true;
         assert_eq!(
-            batch.apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None),
+            batch.apply(
+                &mut wheels,
+                0,
+                &batch.scope,
+                &bindings,
+                &CompiledScenes::default(),
+                |_, _| None
+            ),
             Ok(2)
         );
         let slots = &wheels.wheels[0].app_overrides[0].slots;
@@ -554,7 +672,14 @@ mod tests {
         assert_eq!(batch.counts(), (2, 2));
         batch.confirming = true;
         assert_eq!(
-            batch.apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None),
+            batch.apply(
+                &mut wheels,
+                0,
+                &batch.scope,
+                &bindings,
+                &CompiledScenes::default(),
+                |_, _| None
+            ),
             Err(chrome_links::PAGE_ONLY.into())
         );
         assert_eq!(wheels, before);
@@ -599,15 +724,25 @@ mod tests {
             group.mismatch(&excluded, action).map(str::to_owned)
         };
         assert_eq!(
-            review.apply(&mut wheels, 0, &bindings, |action| blocked(
-                &review.group,
-                action
-            )),
+            review.apply(
+                &mut wheels,
+                0,
+                &bindings,
+                &CompiledScenes::default(),
+                |action| blocked(&review.group, action)
+            ),
             Err(chrome_links::PAGE_ONLY.into())
         );
         batch.confirming = true;
         let error = batch
-            .apply(&mut wheels, 0, &batch.scope, &bindings, blocked)
+            .apply(
+                &mut wheels,
+                0,
+                &batch.scope,
+                &bindings,
+                &CompiledScenes::default(),
+                blocked,
+            )
             .unwrap_err();
         assert!(error.contains(chrome_links::PAGE_ONLY));
         assert_eq!(wheels, before);
