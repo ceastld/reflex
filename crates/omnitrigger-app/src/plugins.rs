@@ -399,6 +399,12 @@ impl Plugins {
         self.eaclip_version.as_ref().ok()
     }
 
+    #[cfg(test)]
+    pub(crate) fn simulate_eaclip_install(&mut self, version: Result<semver::Version, String>) {
+        self.settings.eaclip_enabled = true;
+        self.eaclip_version = version.map_err(PluginError::EaClipUnavailable);
+    }
+
     pub fn set_eaclip_enabled(
         &self,
         config: &Path,
@@ -1078,7 +1084,11 @@ impl PluginManifest {
             [] if expected_id == INSPECTOR.id => {
                 Some(("installedProgram", ProcessCompletion::ProcessStarted))
             }
-            [] if expected_id == eaclip::ID && manifest.actions.len() == 7 => None,
+            [] if expected_id == eaclip::ID
+                && manifest.actions.len() == eaclip::WHEEL_VERBS.len() + 2 =>
+            {
+                None
+            }
             [] if expected_id == skydive::ID && manifest.actions.len() == 1 => None,
             _ => {
                 return Err(PluginError::InvalidManifest(
@@ -1430,6 +1440,9 @@ mod tests {
         enabled.eaclip_version = Ok(semver::Version::new(0, 32, 11));
         let catalogue = enabled.catalogue();
         for (verb, id, title, key) in [
+            (Verb::NewNote, "new-note", "新建笔记", 78),
+            (Verb::SearchFavorites, "search-favorites", "搜索收藏", 71),
+            (Verb::OpenFavorites, "open-favorites", "打开收藏", 79),
             (Verb::FileMenu, "file-menu", "文件菜单", 69),
             (Verb::Bookmarks, "bookmarks", "书签菜单", 66),
             (Verb::Reopen, "reopen", "重开", 82),

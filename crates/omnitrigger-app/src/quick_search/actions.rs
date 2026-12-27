@@ -190,6 +190,37 @@ mod tests {
     }
 
     #[test]
+    fn eaclip_note_results_use_distinct_fixed_actions() {
+        use crate::{
+            eaclip::Verb,
+            plugins::{PluginActionRef, Plugins},
+        };
+        let actions = Plugins::default()
+            .catalogue()
+            .iter()
+            .map(SearchAction::from_plugin)
+            .collect::<Vec<_>>();
+        for (query, verb) in [
+            ("新建笔记", Verb::NewNote),
+            ("搜索收藏", Verb::SearchFavorites),
+            ("打开收藏", Verb::OpenFavorites),
+        ] {
+            let found = matching_actions(&actions, query);
+            let [Destination::RunAction {
+                action, provider, ..
+            }] = found.as_slice()
+            else {
+                panic!("{query} 应唯一命中 EaClip 动作");
+            };
+            assert_eq!(provider, "EaClip");
+            assert_eq!(
+                action.as_ref(),
+                &ActionSpec::Plugin(PluginActionRef::eaclip(verb))
+            );
+        }
+    }
+
+    #[test]
     fn incognito_opens_the_native_action_without_hiding_a_same_named_package() {
         use crate::wheel_workspace::chrome_links::{INCOGNITO, LINKS};
         let mut actions = Vec::from(LINKS.map(SearchAction::from_chrome_page));

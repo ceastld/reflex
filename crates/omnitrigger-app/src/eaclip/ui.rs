@@ -5,6 +5,33 @@ use crate::{
 };
 use gpui::{div, prelude::*, px, Context, Div};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Setup {
+    Enable,
+    Repair,
+    Preparing,
+}
+
+// 判断宿主自身的状态。网页收藏缺少浏览器连接器时，不能提示用户修复 EaClip。
+fn setup(
+    test_data: bool,
+    enabled: bool,
+    installed: Option<&semver::Version>,
+    changing: bool,
+) -> Option<Setup> {
+    if test_data {
+        None
+    } else if changing {
+        Some(Setup::Preparing)
+    } else if !enabled {
+        Some(Setup::Enable)
+    } else if installed.is_none() {
+        Some(Setup::Repair)
+    } else {
+        None
+    }
+}
+
 impl Workspace {
     pub(crate) fn eaclip_verb(&self, reference: &PluginActionRef) -> Result<Verb, String> {
         if let Some(error) = &self.plugin_settings_error {
@@ -75,16 +102,21 @@ impl Workspace {
             .set_eaclip_enabled(&settings::path(), enabled, version)
             .map_err(|e| e.to_string());
         self.eaclip_update = None;
-        self.eaclip_status = None;
+        self.eaclip_status = result.as_ref().err().cloned();
         self.apply_plugin_settings(result, "EaClip", enabled, cx);
     }
 
+    fn can_prepare_eaclip(&self) -> bool {
+        !self.recording
+            && !self.eaclip_busy
+            && self.install_events.is_none()
+            && self.plugin_settings_error.is_none()
+            && !self.executor.is_plugin_running(ID)
+            && !self.legacy_close_requested
+    }
+
     fn start_eaclip(&mut self, op: Operation, cx: &mut Context<Self>) {
-        if self.install_events.is_some()
-            || self.plugin_settings_error.is_some()
-            || self.executor.is_plugin_running(ID)
-            || self.legacy_close_requested
-        {
+        if !self.can_prepare_eaclip() {
             return;
         }
         if self.test_data {
@@ -118,12 +150,76 @@ impl Workspace {
         cx.notify();
     }
 
+    fn eaclip_setup(&self) -> Option<Setup> {
+        setup(
+            self.test_data,
+            self.plugins.eaclip_enabled(),
+            self.plugins.eaclip_version(),
+            self.eaclip_changing,
+        )
+    }
+
+    /// 仅准备依赖。完成后保留原格子或动作筛选，等待用户明确选择动作。
+    pub(crate) fn inline_eaclip_setup(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let state = self.eaclip_setup()?;
+        if let Some(error) = &self.plugin_settings_error {
+            return Some(caption(error.clone()).text_color(theme::rgb(theme::DANGER_TEXT)));
+        }
+        let (label, hint) = match state {
+            Setup::Enable => ("启用 EaClip", "连接或启动本机 EaClip，缺少时自动安装。"),
+            Setup::Repair => ("修复 EaClip", "重新校验并连接 EaClip，必要时安装并重启。"),
+            Setup::Preparing => {
+                return Some(caption(
+                    self.eaclip_status
+                        .clone()
+                        .unwrap_or_else(|| "正在准备 EaClip…".into()),
+                ));
+            }
+        };
+        let failure = self.eaclip_status.clone().or_else(|| {
+            if state == Setup::Repair {
+                self.eaclip_verb(&PluginActionRef::eaclip(Verb::ClipToggle))
+                    .err()
+            } else {
+                None
+            }
+        });
+        let active = self.can_prepare_eaclip();
+        let prepare =
+            small(button("eaclip-inline-setup", label, Tone::Primary, active)).when(active, |el| {
+                el.on_click(cx.listener(move |this, _, _, cx| {
+                    if this.eaclip_setup() == Some(state) {
+                        this.start_eaclip(Operation::Enable, cx);
+                    }
+                }))
+            });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(prepare.flex_none())
+                        .child(caption(hint).min_w_0().flex_1()),
+                )
+                .when_some(failure, |el, error| {
+                    el.child(caption(error).text_color(theme::rgb(theme::DANGER_TEXT)))
+                }),
+        )
+    }
+
     pub(crate) fn finish_eaclip(
         &mut self,
         result: Result<Prepared, String>,
         cx: &mut Context<Self>,
     ) {
         let changing = std::mem::take(&mut self.eaclip_changing);
+        // 安装修复可能已经落盘但连接未成功。这时不能只凭文件存在就隐藏失败与重试入口。
+        let retry_setup = changing && result.is_err() && self.eaclip_setup().is_some();
         match result {
             Ok(Prepared::Ready(version)) => self.save_eaclip(true, Some(&version), cx),
             Ok(Prepared::Checked { current, latest }) => {
@@ -136,7 +232,9 @@ impl Workspace {
             Err(error) => self.eaclip_status = Some(error),
         }
         if changing {
-            self.plugins.refresh_availability();
+            if !retry_setup {
+                self.plugins.refresh_availability();
+            }
             self.sync_bindings();
             self.refresh_panel(cx);
         }
@@ -149,12 +247,12 @@ impl Workspace {
         let active = !self.recording
             && self.plugin_settings_error.is_none()
             && !self.executor.is_plugin_running(ID);
-        let editable = active && self.install_events.is_none();
+        let editable = self.can_prepare_eaclip();
         let update = self.eaclip_update.clone();
         let description = if self.test_data {
             "测试档只使用本档文本历史与筛选功能，不安装或连接日常 EaClip。".into()
         } else if let Some(version) = self.plugins.eaclip_version() {
-            format!("已启用 {version} · 可在动作库或轮盘使用剪贴板、搜索、菜单和收藏。")
+            format!("已启用 {version} · 可在动作库或轮盘使用菜单、笔记和收藏。")
         } else if enabled {
             "运行文件缺失或不完整。修复将保留绑定，必要时重启 EaClip。".into()
         } else {
@@ -259,6 +357,24 @@ impl Workspace {
 
 #[cfg(test)]
 #[test]
+fn inline_setup_distinguishes_missing_disabled_and_ready_hosts() {
+    let version = semver::Version::new(1, 0, 0);
+    assert_eq!(setup(false, false, None, false), Some(Setup::Enable));
+    assert_eq!(setup(false, true, None, false), Some(Setup::Repair));
+    assert_eq!(setup(false, false, None, true), Some(Setup::Preparing));
+    assert_eq!(
+        setup(false, true, Some(&version), true),
+        Some(Setup::Preparing)
+    );
+    assert_eq!(setup(false, true, Some(&version), false), None);
+    for enabled in [false, true] {
+        assert_eq!(setup(true, enabled, None, false), None);
+        assert_eq!(setup(true, enabled, Some(&version), true), None);
+    }
+}
+
+#[cfg(test)]
+#[test]
 #[ignore = "独立进程创建隐藏 GPUI 测试窗口，不安装 Hook 或连接日常宿主"]
 fn isolated_extension_ui() {
     use gpui::{Application, WindowOptions};
@@ -313,11 +429,16 @@ fn isolated_extension_ui() {
                 .update(cx, |v, w, cx| {
                     let action = PluginActionRef::eaclip(Verb::SearchToggle);
                     assert!(!v.plugins.eaclip_enabled());
+                    assert!(v.inline_eaclip_setup(cx).is_none());
+                    v.action_search
+                        .update(cx, |input, cx| input.set_text("搜索收藏", cx));
                     v.start_eaclip(Operation::Enable, cx);
                     assert!(v.plugins.eaclip_enabled());
                     assert!(v.install_events.is_none());
+                    assert!(v.inline_eaclip_setup(cx).is_none());
                     drop(v.render_extensions(cx));
                     drop(v.render_actions(w, cx));
+                    assert_eq!(v.action_search.read(cx).text(), "搜索收藏");
                     for verb in super::WHEEL_VERBS {
                         let reference = PluginActionRef::eaclip(verb);
                         assert!(v.eaclip_verb(&reference).is_err());
@@ -333,6 +454,46 @@ fn isolated_extension_ui() {
                     v.save_eaclip(false, None, cx);
                     assert!(v.eaclip_verb(&action).is_err());
                     assert!(v.pending.is_some());
+
+                    // 仅在内存中模拟日常宿主状态，轮盘仍保存到本测试的临时目录。
+                    v.test_data = false;
+                    v.select_wheel(v.wheels.wheels[0].id.clone(), cx);
+                    v.select_wheel_cell((1, 0), cx);
+                    assert_eq!(v.eaclip_setup(), Some(Setup::Enable));
+                    assert!(v.inline_eaclip_setup(cx).is_some());
+                    v.plugins
+                        .simulate_eaclip_install(Err("缺少运行文件".into()));
+                    v.eaclip_changing = true;
+                    assert_eq!(v.eaclip_setup(), Some(Setup::Preparing));
+                    v.finish_eaclip(Err("连接失败".into()), cx);
+                    assert_eq!(v.eaclip_setup(), Some(Setup::Repair));
+                    assert_eq!(v.eaclip_status.as_deref(), Some("连接失败"));
+                    assert_eq!(v.wheel_cell, Some((1, 0)));
+                    v.plugins
+                        .simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
+                    assert!(v.inline_eaclip_setup(cx).is_none());
+                    for (index, verb) in [Verb::NewNote, Verb::SearchFavorites, Verb::OpenFavorites]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if index > 0 {
+                            v.select_wheel_cell((1, index as u8), cx);
+                        }
+                        v.put_wheel_eaclip(verb, cx);
+                        let saved = crate::wheels::Wheels::load(&settings::path()).unwrap();
+                        let expected = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+                        assert!(
+                            saved.wheels[0]
+                                .slots
+                                .iter()
+                                .any(|s| s.label == verb.wheel_label() && s.action == expected),
+                            "{:?}",
+                            v.error
+                        );
+                        assert!(!v.executor.is_plugin_running(ID));
+                    }
+                    assert_eq!(v.action_search.read(cx).text(), "搜索收藏");
+                    v.test_data = true;
                 })
                 .unwrap();
             cx.spawn(async move |cx| {

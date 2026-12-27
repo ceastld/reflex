@@ -1202,26 +1202,20 @@ impl Workspace {
 
     fn wheel_eaclip_choices(&self, can_edit: bool, cx: &mut Context<Self>) -> Div {
         let rows = div().flex().flex_col().gap(px(8.)).child(label("EaClip"));
-        if self.test_data {
-            return rows.child(caption("请在日常档配置 EaClip 的菜单和收藏。"));
-        }
-        if !self.plugins.eaclip_enabled() {
-            return rows.child(caption(
-                "在扩展页启用 EaClip 后，可放入文件菜单、书签菜单和收藏。",
-            ));
-        }
+        let setup = self.inline_eaclip_setup(cx);
+        let ready = setup.is_none() && !self.test_data;
         let mut buttons = div().flex().flex_wrap().gap(px(6.));
         for (index, verb) in crate::eaclip::WHEEL_VERBS.into_iter().enumerate() {
             let reference = crate::plugins::PluginActionRef::eaclip(verb);
             let reason = self.eaclip_verb(&reference).err();
-            let enabled = can_edit && reason.is_none();
+            let enabled = can_edit && ready && reason.is_none();
             let button = small(button(
                 ("wheel-eaclip", index as u64),
                 verb.wheel_label(),
                 Tone::Secondary,
                 enabled,
             ))
-            .when_some(reason, |el, why| {
+            .when_some(reason.filter(|_| ready), |el, why| {
                 el.tooltip(theme::text_tooltip(why.into()))
             })
             .when(enabled, |el| {
@@ -1229,8 +1223,16 @@ impl Workspace {
             });
             buttons = buttons.child(button);
         }
-        rows.child(buttons)
-            .child(caption("收藏会打开文字草稿，请在目标应用中触发。"))
+        rows.when_some(setup, |el, setup| el.child(setup))
+            .child(buttons)
+            .when(self.test_data, |el| {
+                el.child(caption(
+                    "测试档不连接日常 EaClip，请在日常窗口配置这些动作。",
+                ))
+            })
+            .when(ready, |el| {
+                el.child(caption("选中收藏和网页收藏会先打开文字草稿。"))
+            })
     }
 
     /// 空格子或更换动作：常用动作一键放入，也可填写快捷键、本地动作或复制已有触发器。

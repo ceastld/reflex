@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "hostApiVersion": 1,
   "id": "eaclip",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "EaClip",
-  "description": "通过本机接口使用 EaClip 历史、搜索、菜单和收藏草稿。",
+  "description": "在本机使用 EaClip 的剪贴板、搜索、菜单和文字收藏。",
   "settings": [],
   "actions": [
     {
@@ -34,6 +34,48 @@
       "runner": { "kind": "eaclip", "verb": "search-toggle" },
       "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
       "effects": ["search"]
+    },
+    {
+      "id": "new-note",
+      "version": 1,
+      "title": "新建笔记",
+      "description": "打开空白文字收藏草稿。输入标题和正文，选择收藏文件夹后手动保存。无需读取剪贴板或选区。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 78 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "new-note" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["favorite_draft"]
+    },
+    {
+      "id": "search-favorites",
+      "version": 1,
+      "title": "搜索收藏",
+      "description": "在聚合搜索中只查找 EaClip 收藏，按标题或正文查找笔记。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 71 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "search-favorites" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["search"]
+    },
+    {
+      "id": "open-favorites",
+      "version": 1,
+      "title": "打开收藏",
+      "description": "前往 EaClip 收藏页并聚焦搜索框，可查看或编辑笔记。页面可能沿用上次的文件夹。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 79 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "open-favorites" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["favorites"]
     },
     {
       "id": "file-menu",

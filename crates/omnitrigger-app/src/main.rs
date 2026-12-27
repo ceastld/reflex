@@ -688,7 +688,9 @@ fn action_look(action: &ActionSpec) -> (Icon, u32) {
             (Icon::Bolt, theme::VIOLET)
         }
         ActionSpec::Plugin(reference) if reference.plugin_id == eaclip::ID => (
-            if reference.action_id == eaclip::Verb::SearchToggle.id() {
+            if reference.action_id == eaclip::Verb::SearchToggle.id()
+                || reference.action_id == eaclip::Verb::SearchFavorites.id()
+            {
                 Icon::Search
             } else {
                 Icon::Clipboard

@@ -202,6 +202,9 @@ fn eaclip_choice(action: &ActionSpec) -> Option<Verb> {
 
 fn eaclip_summary(verb: Verb) -> &'static str {
     match verb {
+        Verb::NewNote => "打开 EaClip 空白文字草稿，选择收藏文件夹后手动保存",
+        Verb::SearchFavorites => "在聚合搜索中只查找 EaClip 收藏",
+        Verb::OpenFavorites => "打开 EaClip 收藏页并聚焦搜索框，可能沿用上次的文件夹",
         Verb::FileMenu => "打开 EaClip 文件菜单，在资源管理器中会附带选中路径",
         Verb::Bookmarks => "打开 EaClip 书签菜单",
         Verb::Reopen => "按 EaClip 偏好设置中的默认方式重开",
@@ -678,6 +681,7 @@ impl Workspace {
         if let Some(choice) = &review.choice {
             let unavailable = self.replacement_unavailable(&choice.action);
             let can_edit = self.wheels_error.is_none() && !self.recording && unavailable.is_none();
+            let setup = eaclip_choice(&choice.action).and_then(|_| self.inline_eaclip_setup(cx));
             panel = panel
                 .child(section_title("将统一改为"))
                 .child(
@@ -685,6 +689,7 @@ impl Workspace {
                         .p(px(10.))
                         .child(candidate_summary(choice, unavailable.as_deref())),
                 )
+                .when_some(setup, |panel, setup| panel.child(setup))
                 .child(caption("仅替换所列格子，保留名称、位置和场景。"))
                 .child(caption(
                     if matches!(&choice.action, ActionSpec::Plugin(_)) {
@@ -964,6 +969,9 @@ mod tests {
     #[test]
     fn eaclip_candidates_require_exact_labels_and_an_available_plugin_at_confirmation() {
         for (name, verb) in [
+            ("新建笔记", Verb::NewNote),
+            ("搜索收藏", Verb::SearchFavorites),
+            ("打开收藏", Verb::OpenFavorites),
             ("文件菜单", Verb::FileMenu),
             ("书签菜单", Verb::Bookmarks),
             ("重开", Verb::Reopen),
@@ -993,11 +1001,13 @@ mod tests {
             assert_eq!(review.apply(&mut wheels, 0, &[], |_| None).unwrap(), 1);
             assert_eq!(wheels.wheels[0].slots[0].action, expected);
         }
-        let wheels = plugin_wheel("重开其他窗口");
-        let group = ReplacementScope::All
-            .external_groups(&wheels.wheels[0])
-            .remove(0);
-        assert!(candidates(&wheels, &[], &group).is_empty());
+        for label in ["重开其他窗口", "云笔记", "同步笔记", "新建笔记并分享"] {
+            let wheels = plugin_wheel(label);
+            let group = ReplacementScope::All
+                .external_groups(&wheels.wheels[0])
+                .remove(0);
+            assert!(candidates(&wheels, &[], &group).is_empty(), "{label}");
+        }
     }
 
     #[test]

@@ -22,6 +22,9 @@ const EXE: &str = "cliphost-app.exe";
 pub(crate) enum Verb {
     ClipToggle,
     SearchToggle,
+    NewNote,
+    SearchFavorites,
+    OpenFavorites,
     FileMenu,
     Bookmarks,
     Reopen,
@@ -29,7 +32,10 @@ pub(crate) enum Verb {
     CollectPage,
 }
 
-pub(crate) const WHEEL_VERBS: [Verb; 5] = [
+pub(crate) const WHEEL_VERBS: [Verb; 8] = [
+    Verb::NewNote,
+    Verb::SearchFavorites,
+    Verb::OpenFavorites,
     Verb::FileMenu,
     Verb::Bookmarks,
     Verb::Reopen,
@@ -48,6 +54,9 @@ impl Verb {
         match self {
             Self::ClipToggle => "clip-toggle",
             Self::SearchToggle => "search-toggle",
+            Self::NewNote => "new-note",
+            Self::SearchFavorites => "search-favorites",
+            Self::OpenFavorites => "open-favorites",
             Self::FileMenu => "file-menu",
             Self::Bookmarks => "bookmarks",
             Self::Reopen => "reopen",
@@ -60,6 +69,9 @@ impl Verb {
         match self {
             Self::ClipToggle => "剪贴板历史",
             Self::SearchToggle => "聚合搜索",
+            Self::NewNote => "新建笔记",
+            Self::SearchFavorites => "搜索收藏",
+            Self::OpenFavorites => "打开收藏",
             Self::FileMenu => "文件菜单",
             Self::Bookmarks => "书签菜单",
             Self::Reopen => "重开",
@@ -68,18 +80,36 @@ impl Verb {
         }
     }
 
-    pub(crate) fn is_collection(self) -> bool {
-        matches!(self, Self::CollectSelection | Self::CollectPage)
+    pub(crate) fn opens_draft(self) -> bool {
+        matches!(
+            self,
+            Self::NewNote | Self::CollectSelection | Self::CollectPage
+        )
     }
 
     pub(crate) fn needs_target(self) -> bool {
-        self.is_collection() || self == Self::FileMenu
+        matches!(
+            self,
+            Self::CollectSelection | Self::CollectPage | Self::FileMenu
+        )
+    }
+
+    fn check_origin(self, origin_pid: u32, host_pid: u32) -> Result<(), String> {
+        // 部分宿主版本会用新导航替换编辑框。避免从框内再次触发这两个入口。
+        if origin_pid == host_pid && matches!(self, Self::NewNote | Self::OpenFavorites) {
+            return Err("请先在 EaClip 中保存或取消编辑，再从其他窗口使用此动作。".into());
+        }
+        Ok(())
     }
 
     fn request(self, hwnd: usize, text: Option<&str>) -> Result<Value, String> {
         let line = match (self, text) {
             (Self::ClipToggle, None) => "clip toggle".into(),
             (Self::SearchToggle, None) => "search show_or_hide".into(),
+            // 不使用默认的剪贴板来源。空白草稿必须明确指定 text 且不传正文。
+            (Self::NewNote, None) => "collect text".into(),
+            (Self::SearchFavorites, None) => "search favor".into(),
+            (Self::OpenFavorites, None) => "favor show --focus-search".into(),
             (Self::FileMenu, None) => "menu file".into(),
             (Self::Bookmarks, None) => "menu bookmarks".into(),
             (Self::Reopen, None) => "menu reopen".into(),
@@ -368,6 +398,7 @@ pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
     let dir = root()?;
     let host = connect(&dir)?;
     let snapshot = target.snapshot()?;
+    verb.check_origin(snapshot.process_id, host.pid)?;
     let hwnd = if snapshot.process_id == host.pid || snapshot.process_id == std::process::id() {
         0
     } else {
@@ -457,6 +488,29 @@ mod tests {
     }
 
     #[test]
+    fn invoking_note_navigation_inside_the_host_cannot_replace_an_editor() {
+        for verb in [Verb::NewNote, Verb::OpenFavorites] {
+            assert!(verb.check_origin(5, 5).is_err());
+            assert!(verb.check_origin(6, 5).is_ok());
+        }
+        assert!(Verb::SearchFavorites.check_origin(5, 5).is_ok());
+    }
+
+    #[test]
+    fn note_actions_do_not_request_selected_text_files_or_page_data() {
+        for (verb, line) in [
+            (Verb::NewNote, "collect text"),
+            (Verb::SearchFavorites, "search favor"),
+            (Verb::OpenFavorites, "favor show --focus-search"),
+        ] {
+            assert!(!verb.needs_target());
+            assert_eq!(verb.opens_draft(), verb == Verb::NewNote);
+            assert_eq!(verb.request(0, None).unwrap()["line"], line);
+            assert!(verb.request(42, Some("不应附加任何内容")).is_err());
+        }
+    }
+
+    #[test]
     fn file_menu_preserves_the_complete_original_selection_or_rejects_it() {
         assert_eq!(file_menu_request(12, vec![]).unwrap()["line"], "menu file");
         assert!(file_menu_request(0, vec![]).is_err());
@@ -534,11 +588,22 @@ mod tests {
             io::{Read, Write},
             net::TcpListener,
         };
-        for (status, body, ok) in [
-            (200, r#"{"ok":true}"#, true),
-            (200, r#"{"ok":false}"#, false),
-            (403, "{}", false),
-            (307, "{}", false),
+        let accepted = r#"{"ok":true}"#;
+        for (verb, expected, status, body, ok) in [
+            (Verb::ClipToggle, "clip toggle", 200, accepted, true),
+            (Verb::NewNote, "collect text", 200, accepted, true),
+            (Verb::SearchFavorites, "search favor", 200, accepted, true),
+            (
+                Verb::OpenFavorites,
+                "favor show --focus-search",
+                200,
+                accepted,
+                true,
+            ),
+            (Verb::NewNote, "collect text", 200, r#"{"ok":false}"#, false),
+            (Verb::NewNote, "collect text", 400, "{}", false),
+            (Verb::ClipToggle, "clip toggle", 403, "{}", false),
+            (Verb::NewNote, "collect text", 307, "{}", false),
         ] {
             let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
             let url = format!("http://{}/api/host/verb", listener.local_addr().unwrap());
@@ -559,14 +624,20 @@ mod tests {
                 assert!(text.starts_with("POST /api/host/verb "));
                 let sent: Value =
                     serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
-                assert_eq!(sent, Verb::ClipToggle.request(56, None).unwrap());
+                assert_eq!(
+                    sent,
+                    json!({
+                        "line": expected,
+                        "context": {"targetWindowHandle":56, "isAutomaticRun":false, "triggerType":0}
+                    })
+                );
                 write!(stream,"HTTP/1.1 {status} Test\r\nLocation: {pending}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
                 drop(stream);
                 listener
             });
             let response = client()
                 .post(url)
-                .send_json(Verb::ClipToggle.request(56, None).unwrap());
+                .send_json(verb.request(56, None).unwrap());
             assert_eq!(receipt(response).is_ok(), ok);
             let listener = server.join().unwrap();
             listener.set_nonblocking(true).unwrap();

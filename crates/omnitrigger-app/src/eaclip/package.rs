@@ -295,6 +295,15 @@ fn unpack(input: File, dir: &Path, version: &Version) -> Result<BTreeSet<String>
     Ok(names)
 }
 
+fn previous_install(dir: &Path) -> Result<Option<Build>, String> {
+    if !dir.try_exists().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    Build::load(dir).map(Some).map_err(|_| {
+        "无法核对 EaClip 原安装清单，已保留原目录。请使用 EaClip 官方安装包修复后重试。".into()
+    })
+}
+
 /// 当前版本可用时启用不依赖网络。检查不会下载程序或退出宿主。
 pub(crate) fn prepare(operation: Operation, progress: impl Fn(String)) -> Result<Prepared, String> {
     let dir = root()?;
@@ -315,11 +324,7 @@ pub(crate) fn prepare(operation: Operation, progress: impl Fn(String)) -> Result
         .map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|_| "另一项 EaClip 安装正在进行。")?;
-    let previous = if dir.try_exists().map_err(|e| e.to_string())? {
-        Some(Build::load(&dir)?)
-    } else {
-        None
-    };
+    let previous = previous_install(&dir)?;
     if matches!(operation, Operation::Enable) {
         if let Some(info) = &previous {
             if info.verify(&dir, true).is_ok() {
@@ -524,6 +529,21 @@ mod tests {
             &Version::new(0, 32, 12)
         )
         .is_err());
+    }
+
+    #[test]
+    fn repair_does_not_treat_an_unknown_directory_as_a_fresh_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("EaClip");
+        assert!(previous_install(&dir).unwrap().is_none());
+        fs::create_dir(&dir).unwrap();
+        let keep = dir.join("keep.txt");
+        fs::write(&keep, b"existing").unwrap();
+        assert!(matches!(previous_install(&dir), Err(reason) if reason.contains("官方安装包")));
+        fs::write(dir.join(INFO), b"{}").unwrap();
+        assert!(matches!(previous_install(&dir), Err(reason) if reason.contains("原安装清单")));
+        assert_eq!(fs::read(&keep).unwrap(), b"existing");
+        assert_eq!(fs::read(dir.join(INFO)).unwrap(), b"{}");
     }
 
     #[test]

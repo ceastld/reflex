@@ -150,6 +150,15 @@ impl Workspace {
         let packages = self.package_catalog(&query, cx);
         let browser = self.browser_catalog(&query, cx);
         let selection = self.selection_catalog(&query, cx);
+        let eaclip_setup = if actions
+            .iter()
+            .any(|item| item.reference.plugin_id == crate::eaclip::ID)
+        {
+            self.inline_eaclip_setup(cx)
+        } else {
+            None
+        };
+        let has_eaclip_setup = eaclip_setup.is_some();
         let action_cards: Vec<_> = actions.into_iter().enumerate().map(|(index, action)| {
         let reference = action.reference;
         let inspector = reference.plugin_id == INSPECTOR.id;
@@ -157,8 +166,14 @@ impl Workspace {
         let (glyph, tint) = crate::action_look(&ActionSpec::Plugin(reference.clone()));
         let reason = self.action_unavailable_reason(&ActionSpec::Plugin(reference.clone()));
         let eaclip = reference.plugin_id == crate::eaclip::ID;
-        let needs_target = crate::eaclip::Verb::from_wheel_action(&reference)
-            .is_some_and(crate::eaclip::Verb::needs_target);
+        let wheel_verb = crate::eaclip::Verb::from_wheel_action(&reference);
+        let daily_only = self.test_data && wheel_verb.is_some();
+        let needs_target = wheel_verb.is_some_and(crate::eaclip::Verb::needs_target);
+        let has_setup = if eaclip {
+            has_eaclip_setup
+        } else {
+            (inspector || skydive) && self.plugin_settings_error.is_none()
+        };
         let ready = reason.is_none();
         let count = self.triggers.bindings().iter().filter(|binding| matches!(&binding.action,
             ActionSpec::Plugin(existing) if existing.plugin_id == reference.plugin_id && existing.action_id == reference.action_id)).count();
@@ -205,9 +220,9 @@ impl Workspace {
                         action.description
                     }),
             )
-            .when_some(reason.filter(|_| !(inspector || skydive) || self.plugin_settings_error.is_some()), |el, reason| {
+            .when_some(reason.filter(|_| !has_setup), |el, reason| {
                 el.child(
-                    notice(reason).child(
+                    notice(reason).when(!daily_only, |row| row.child(
                         small(button(
                             ("goto-extensions", index),
                             "前往扩展",
@@ -217,7 +232,7 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open_page(Page::Extensions, cx)
                         })),
-                    ),
+                    )),
                 )
             })
             .when(inspector, |el| {
@@ -301,6 +316,9 @@ impl Workspace {
             .when(has_plugin_actions || catalogue_error.is_some(), |el| {
                 el.child(section_title("插件"))
                     .when_some(catalogue_error.clone(), |el, error| el.child(notice(error)))
+                    .when_some(eaclip_setup, |el, setup| {
+                        el.child(card().p(px(14.)).child(setup))
+                    })
                     .children(action_cards)
             })
             .when(empty, |el| {
