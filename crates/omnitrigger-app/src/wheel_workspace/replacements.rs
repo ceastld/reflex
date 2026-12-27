@@ -1,5 +1,6 @@
 mod batch;
 mod catalog;
+mod filtered;
 mod location;
 
 use self::{batch::Batch, catalog::Catalog};
@@ -21,6 +22,38 @@ use crate::{
 };
 use gpui::{div, prelude::*, px, Context, Div, FontWeight};
 use std::collections::{HashMap, HashSet};
+
+// 分组、替换和省去使用同一个完整调用标识，不按显示名或可执行文件名合并。
+type ExternalKey<'a> = (
+    &'a str,
+    &'a str,
+    &'a [String],
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
+fn external_key(action: &ActionSpec) -> Option<ExternalKey<'_>> {
+    let ActionSpec::External(ExternalAction {
+        provider,
+        command:
+            CommandAction {
+                program,
+                args,
+                working_directory,
+            },
+        disabled_reason,
+    }) = action
+    else {
+        return None;
+    };
+    Some((
+        provider,
+        program,
+        args,
+        working_directory.as_deref(),
+        disabled_reason.as_deref(),
+    ))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExternalGroup {
@@ -111,21 +144,9 @@ impl ReplacementScope {
                 if !self.includes(layout, slot) {
                     continue;
                 }
-                // 用全部字段作为索引，避免逐一比较大批不同的命令。名称只用于展示。
-                let ActionSpec::External(ExternalAction {
-                    provider,
-                    command:
-                        CommandAction {
-                            program,
-                            args,
-                            working_directory,
-                        },
-                    disabled_reason,
-                }) = &slot.action
-                else {
+                let Some(key) = external_key(&slot.action) else {
                     continue;
                 };
-                let key = (provider, program, args, working_directory, disabled_reason);
                 let index = *indices.entry(key).or_insert_with(|| {
                     groups.push(ExternalGroup {
                         label: slot.label.clone(),
@@ -172,11 +193,14 @@ impl ReplacementScope {
         wheel: &mut WheelDefinition,
         changes: &[(&ActionSpec, &ActionSpec)],
     ) -> Result<usize, String> {
-        if changes.is_empty()
-            || changes
-                .iter()
-                .any(|(source, _)| !matches!(source, ActionSpec::External(_)))
-        {
+        let mut targets = HashMap::new();
+        for (index, (source, replacement)) in changes.iter().enumerate() {
+            let key = external_key(source).ok_or("请选择要替换的外部动作。")?;
+            if targets.insert(key, (index, *replacement)).is_some() {
+                return Err("同一项外部动作只能选择一个替换目标。".into());
+            }
+        }
+        if targets.is_empty() {
             return Err("请选择要替换的外部动作。".into());
         }
         if changes
@@ -194,13 +218,11 @@ impl ReplacementScope {
         );
         for (layout, slots) in layouts {
             for slot in slots {
-                if !self.includes(layout, slot) || !matches!(slot.action, ActionSpec::External(_)) {
+                if !self.includes(layout, slot) {
                     continue;
                 }
-                if let Some((index, (_, replacement))) = changes
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (source, _))| *source == &slot.action)
+                if let Some(&(index, replacement)) =
+                    external_key(&slot.action).and_then(|key| targets.get(&key))
                 {
                     if let Some(reason) = chrome_links::layout_mismatch(layout, replacement) {
                         return Err(reason.into());
@@ -343,6 +365,7 @@ pub(crate) struct ReplacementPanel {
     matching_only: bool,
     review: Option<Review>,
     batch: Option<Batch>,
+    filtered: Option<filtered::Draft>,
 }
 
 impl ReplacementPanel {
@@ -355,6 +378,9 @@ impl ReplacementPanel {
     }
 
     pub(crate) fn scroll_id(&self) -> &'static str {
+        if let Some(draft) = &self.filtered {
+            return draft.scroll_id();
+        }
         if let Some(batch) = &self.batch {
             return batch.scroll_id();
         }
@@ -540,6 +566,9 @@ impl Workspace {
         let Some(state) = &self.wheel_replacements else {
             return div();
         };
+        if let Some(draft) = &state.filtered {
+            return self.filtered_panel(draft, cx);
+        }
         if let Some(batch) = &state.batch {
             return self.external_batch(batch, cx);
         }
@@ -650,12 +679,27 @@ impl Workspace {
                 "共 {} 项 · {count} 格 · {matched} 项有候选 · {available} 项可选",
                 groups.len()
             )))
-            .when(!state.all_layouts && available >= 2, |list| {
-                list.child(
-                    button("external-batch", "批量替换", Tone::Primary, true)
-                        .on_click(cx.listener(|this, _, _, cx| this.start_external_batch(cx))),
-                )
-            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        button("external-filtered", "筛选另存", Tone::Primary, true)
+                            .flex_1()
+                            .on_click(cx.listener(|this, _, _, cx| this.start_filtered_copy(cx))),
+                    )
+                    .when(!state.all_layouts && available >= 2, |row| {
+                        row.child(
+                            button("external-batch", "批量替换", Tone::Secondary, true)
+                                .flex_1()
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.start_external_batch(cx)),
+                                ),
+                        )
+                    }),
+            )
+            .child(caption("筛选另存会新建轮盘，原轮盘和呼出组合不变。"))
             .when(matched > 0 || matching_only, |list| {
                 list.child(
                     small(button(

@@ -688,11 +688,15 @@ pub(super) fn set_ring_layout(
 
 /// 均分布局转为内圈方位布局，方向与原均分位置一致；此后删除槽位不再重排其他动作。
 pub(super) fn convert_to_positions(wheel: &mut WheelDefinition) {
-    if wheel.slots.iter().any(|slot| slot.position.is_some()) {
+    position_slots(&mut wheel.slots);
+}
+
+pub(super) fn position_slots(slots: &mut [WheelSlot]) {
+    if slots.iter().any(|slot| slot.position.is_some()) {
         return;
     }
-    let sectors = wheel.slots.len() as u8;
-    for (index, slot) in wheel.slots.iter_mut().enumerate() {
+    let sectors = slots.len() as u8;
+    for (index, slot) in slots.iter_mut().enumerate() {
         slot.position = Some(WheelPosition {
             ring: 0,
             sector: index as u8,
@@ -700,6 +704,63 @@ pub(super) fn convert_to_positions(wheel: &mut WheelDefinition) {
             half_step: false,
         });
     }
+}
+
+/// 缺失的轮盘仍可能有呼出绑定，复用其标识会让旧绑定指向新轮盘。
+fn next_wheel_number(
+    wheels: &Wheels,
+    bindings: &[crate::settings::Binding],
+) -> Result<usize, String> {
+    if wheels.wheels.len() >= 16 {
+        return Err("最多可配置 16 个轮盘。".into());
+    }
+    let reserved: std::collections::HashSet<_> = wheels
+        .wheels
+        .iter()
+        .map(|wheel| wheel.id.as_str())
+        .chain(crate::settings::wheel_references(bindings).map(|(_, id)| id))
+        .collect();
+    (1..=reserved.len() + 1)
+        .find(|number| !reserved.contains(format!("orbit-{number}").as_str()))
+        .ok_or_else(|| "无法分配新的轮盘标识。".into())
+}
+
+pub(super) fn filtered_identity(
+    wheels: &Wheels,
+    bindings: &[crate::settings::Binding],
+    name: &str,
+) -> Result<(String, String), String> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let number = next_wheel_number(wheels, bindings)?;
+    for copy in 1..=wheels.wheels.len() + 1 {
+        let suffix = if copy == 1 {
+            " · 精简".to_owned()
+        } else {
+            format!(" · 精简 {copy}")
+        };
+        // 名称按字符数校验，截取时还要保留完整的组合字符和表情。
+        let mut length = suffix.chars().count();
+        let mut prefix = String::new();
+        for grapheme in name.trim().graphemes(true) {
+            length += grapheme.chars().count();
+            if length > 30 {
+                break;
+            }
+            prefix.push_str(grapheme);
+        }
+        if prefix.is_empty() {
+            prefix.push_str("轮盘");
+        }
+        let candidate = format!("{}{suffix}", prefix.trim_end());
+        if !wheels
+            .wheels
+            .iter()
+            .any(|wheel| wheel.name.trim() == candidate)
+        {
+            return Ok((format!("orbit-{number}"), candidate));
+        }
+    }
+    Err("无法为精简轮盘生成名称。".into())
 }
 
 impl Workspace {
@@ -1354,30 +1415,24 @@ impl Workspace {
     }
 
     pub(super) fn create_wheel(&mut self, cx: &mut Context<Self>) {
-        if self.wheels.wheels.len() >= 16 {
-            self.error = Some("最多可配置 16 个轮盘。".into());
-            cx.notify();
-            return;
-        }
+        let number = match next_wheel_number(&self.wheels, self.triggers.bindings()) {
+            Ok(number) => number,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
         if !self.flush_wheel_label(cx) {
             return;
         }
-        let number = (1..)
-            .find(|number| {
-                !self
-                    .wheels
-                    .wheels
-                    .iter()
-                    .any(|wheel| wheel.id == format!("orbit-{number}"))
-            })
-            .unwrap();
         let mut definition = Wheels::default().wheels.remove(0);
         definition.id = format!("orbit-{number}");
         definition.name = format!("新轮盘 {number}");
         let id = definition.id.clone();
         let mut proposed = self.wheels.clone();
         proposed.wheels.push(definition);
-        if self.commit_wheels(proposed, cx) {
+        if self.commit_replacements(proposed, true, cx) {
             self.select_wheel(id, cx);
         }
     }
@@ -2208,6 +2263,87 @@ mod tests {
             })
             .collect();
         wheel
+    }
+
+    #[test]
+    fn new_and_filtered_wheels_reserve_missing_enabled_and_disabled_references() {
+        let mut wheels = Wheels::default();
+        wheels.wheels[0].id = "orbit-1".into();
+        let mut bindings = crate::settings::defaults();
+        bindings.truncate(2);
+        for (index, binding) in bindings.iter_mut().enumerate() {
+            binding.enabled = index == 0;
+            binding.action = ActionSpec::ShowWheel(WheelActionRef {
+                wheel_id: format!("orbit-{}", index + 2),
+            });
+        }
+        assert_eq!(next_wheel_number(&wheels, &bindings).unwrap(), 4);
+        let source = &wheels.wheels[0];
+        let (id, name) = filtered_identity(&wheels, &bindings, &source.name).unwrap();
+        assert_eq!(id, "orbit-4");
+        assert!(wheel_binding(&bindings, &id).is_none());
+
+        let old_key = WheelSlotKey::new(source, None, 0);
+        let mut runtime = HashMap::from([(old_key.clone(), 123)]);
+        let mut proposed = wheels.clone();
+        proposed.wheels.push(WheelDefinition {
+            id,
+            name,
+            ..source.clone()
+        });
+        remap_wheel_runtime_ids(&wheels, &proposed, &mut runtime);
+        assert_eq!(runtime, HashMap::from([(old_key, 123)]));
+    }
+
+    #[test]
+    fn filtered_identity_keeps_complete_graphemes_and_reserves_room_for_numbering() {
+        let mut wheels = Wheels::default();
+        let name = format!("{}👩\u{200d}💻后缀", "格".repeat(24));
+        wheels.wheels[0].name = name.clone();
+        for expected in [
+            format!("{} · 精简", "格".repeat(24)),
+            format!("{} · 精简 2", "格".repeat(23)),
+        ] {
+            let (id, copy_name) = filtered_identity(&wheels, &[], &name).unwrap();
+            assert_eq!(copy_name, expected);
+            let mut copy = wheels.wheels[0].clone();
+            copy.id = id;
+            copy.name = copy_name;
+            wheels.wheels.push(copy);
+        }
+        assert_eq!(wheels.wheels[0].name, name);
+        wheels.validate().unwrap();
+    }
+
+    #[test]
+    fn new_and_filtered_wheels_obey_the_same_capacity_limit() {
+        let mut wheels = Wheels::default();
+        for _ in 1..16 {
+            let (id, name) = filtered_identity(&wheels, &[], "编辑轨道").unwrap();
+            let mut copy = wheels.wheels[0].clone();
+            copy.id = id;
+            copy.name = name;
+            wheels.wheels.push(copy);
+        }
+        wheels.validate().unwrap();
+        assert!(next_wheel_number(&wheels, &[]).is_err());
+        assert!(filtered_identity(&wheels, &[], "编辑轨道").is_err());
+    }
+
+    #[test]
+    fn positioning_before_omission_preserves_directions_and_existing_offsets() {
+        let mut slots = wheel(&[None; 4]).slots;
+        position_slots(&mut slots);
+        slots.remove(1);
+        assert_eq!(
+            slots.iter().map(|slot| slot.position).collect::<Vec<_>>(),
+            [at(0, 0, 4), at(0, 2, 4), at(0, 3, 4)]
+        );
+        let mut explicit = wheel(&[at(2, 7, 12)]).slots;
+        explicit[0].position.as_mut().unwrap().half_step = true;
+        let original = explicit.clone();
+        position_slots(&mut explicit);
+        assert_eq!(explicit, original);
     }
 
     #[test]
