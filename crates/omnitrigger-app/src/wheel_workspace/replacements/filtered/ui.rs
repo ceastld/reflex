@@ -311,7 +311,8 @@ impl Workspace {
         let verb = match row.pick {
             Pick::Omit => "省去",
             Pick::Replace(_) => "替换",
-            Pick::Preset(_) => "预选替换",
+            Pick::Preset(PresetKind::Native, _) => "内置预选",
+            Pick::Preset(PresetKind::EaClip, _) => "EaClip 预选",
             Pick::Keep => "保留",
             Pick::ManualKeep => "手动保留",
             Pick::Individual(_) => unreachable!("核对页按原格子展开"),
@@ -401,18 +402,65 @@ impl Workspace {
     }
 
     fn filtered_bulk_actions(&self, draft: &Draft, counts: &Counts, cx: &mut Context<Self>) -> Div {
-        let presets = draft.preset_count();
-        let label = if presets == 0 {
-            "预选内置".into()
-        } else {
-            format!("撤销预选 {presets} 格")
-        };
         let enabled = !self.recording && self.wheels_error.is_none();
-        let preset = small(button("filtered-presets", label, Tone::Secondary, enabled))
-            .flex_1()
-            .when(enabled, |button| {
-                button.on_click(cx.listener(|this, _, _, cx| this.toggle_filtered_presets(cx)))
-            });
+        let mut actions = div().w_full().flex().gap(px(6.));
+        let mut panel = stack().gap(px(6.));
+        let verbs = draft.eaclip_matches(&self.wheel_scenes);
+        let mut blocked = None;
+        if !verbs.is_empty() {
+            let total: usize = verbs.iter().map(|(_, n)| n).sum();
+            let labels = div().w_full().flex().flex_wrap().gap(px(8.)).children(
+                verbs
+                    .iter()
+                    .map(|(v, n)| caption(format!("{} {n}", v.wheel_label())).flex_none()),
+            );
+            panel = panel
+                .child(caption(format!("EaClip 匹配范围 · {total} 格")))
+                .child(labels);
+            for (verb, count) in &verbs {
+                if *count == 0 {
+                    blocked.get_or_insert_with(|| {
+                        "网页收藏只预选允许 Chrome 的专属格。通用格可手选。".to_owned()
+                    });
+                    continue;
+                }
+                blocked = self
+                    .replacement_unavailable(&ActionSpec::Plugin(PluginActionRef::eaclip(*verb)));
+                if blocked.is_none() {
+                    break;
+                }
+            }
+            if let Some(reason) = &blocked {
+                panel = panel.child(caption(reason.clone()).w_full());
+            }
+        }
+        for (id, kind) in [
+            ("filtered-presets", PresetKind::Native),
+            ("filtered-eaclip", PresetKind::EaClip),
+        ] {
+            let count = draft.preset_count(kind);
+            if kind == PresetKind::EaClip && verbs.is_empty() && count == 0 {
+                continue;
+            }
+            let active = enabled && (kind == PresetKind::Native || count > 0 || blocked.is_none());
+            let label = if count > 0 {
+                format!("撤销 {} {count}", kind.label())
+            } else if kind == PresetKind::EaClip {
+                "预选 EaClip".into()
+            } else {
+                "预选内置".into()
+            };
+            actions =
+                actions.child(
+                    small(button(id, label, Tone::Secondary, active))
+                        .flex_1()
+                        .when(active, |button| {
+                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_filtered_presets(kind, cx)
+                            }))
+                        }),
+                );
+        }
         let restore = counts.kept == 0 && counts.omitted > 0;
         let editable = counts.kept + counts.omitted > 0;
         let omit = small(button(
@@ -435,7 +483,7 @@ impl Workspace {
                 }
             }))
         });
-        div().w_full().flex().gap(px(8.)).child(preset).child(omit)
+        panel.child(actions.child(omit))
     }
 
     pub(in crate::wheel_workspace::replacements) fn filtered_panel(
@@ -496,10 +544,7 @@ impl Workspace {
                 );
         } else {
             panel = panel
-                .child(
-                    caption("默认保留。按格名预选各页可用的内置动作（含 Chrome），跳过插件和手动选择，不改原轮盘。")
-                        .w_full(),
-                )
+                .child(caption("按格名预选各页可用动作，跳过手动选择。预选只改草稿。").w_full())
                 .child(self.filtered_bulk_actions(draft, &counts, cx));
         }
         let enabled = counts.changed() > 0 && !self.recording && self.wheels_error.is_none();

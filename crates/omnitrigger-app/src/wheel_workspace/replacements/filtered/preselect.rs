@@ -2,12 +2,12 @@
 use super::*;
 
 /// 目录和可用性在一次操作内固定。相同名称共用候选，布局与场景仍逐项检查。
-pub(super) struct NativeChoices<'a, 'w> {
+pub(super) struct PresetChoices<'a, 'w> {
     catalog: &'a Catalog<'w>,
-    by_name: HashMap<String, Option<Rc<Candidate>>>,
+    by_name: HashMap<(PresetKind, String), Option<Rc<Candidate>>>,
 }
 
-impl<'a, 'w> NativeChoices<'a, 'w> {
+impl<'a, 'w> PresetChoices<'a, 'w> {
     pub(super) fn new(catalog: &'a Catalog<'w>) -> Self {
         Self {
             catalog,
@@ -15,15 +15,26 @@ impl<'a, 'w> NativeChoices<'a, 'w> {
         }
     }
 
-    pub(super) fn get(&mut self, group: &ExternalGroup) -> Option<Rc<Candidate>> {
+    pub(super) fn get(&mut self, kind: PresetKind, group: &ExternalGroup) -> Option<Rc<Candidate>> {
         if group.labels.len() != 1 {
             return None;
         }
         self.by_name
-            .entry(group.label.trim().to_owned())
-            .or_insert_with(|| self.catalog.native_choice(group, MAX_CHOICES).map(Rc::new))
+            .entry((kind, group.label.trim().to_owned()))
+            .or_insert_with(|| {
+                self.catalog
+                    .preset_choice(kind, group, MAX_CHOICES)
+                    .map(Rc::new)
+            })
             .clone()
     }
+}
+
+// 网页收藏会把标题和网址交给插件。通用格即使允许 Chrome，也留给用户手选。
+// 非 Chrome 专属布局和场景仍由 group.mismatch 统一检查。
+pub(super) fn allows_layout(group: &ExternalGroup, action: &ActionSpec) -> bool {
+    eaclip_choice(action) != Some(Verb::CollectPage)
+        || group.cells.iter().all(|cell| cell.layout != 0)
 }
 
 impl Row {
@@ -31,14 +42,15 @@ impl Row {
     fn suggest(
         &mut self,
         source: &WheelDefinition,
-        native: &mut NativeChoices<'_, '_>,
+        kind: PresetKind,
+        presets: &mut PresetChoices<'_, '_>,
         scenes: &CompiledScenes,
         available: &impl Fn(&ActionSpec) -> bool,
     ) -> Result<usize, String> {
         if let Pick::Individual(rows) = &mut self.pick {
             let mut changed = 0;
             for row in rows {
-                changed += row.suggest(source, native, scenes, available)?;
+                changed += row.suggest(source, kind, presets, scenes, available)?;
             }
             return Ok(changed);
         }
@@ -46,14 +58,16 @@ impl Row {
             return Ok(0);
         }
         if self.group.labels.len() == 1 {
-            let Some(choice) = native
-                .get(&self.group)
+            let Some(choice) = presets
+                .get(kind, &self.group)
                 .filter(|choice| available(&choice.action))
             else {
                 return Ok(0);
             };
-            if self.group.mismatch(scenes, &choice.action).is_none() {
-                self.pick = Pick::Preset(choice);
+            if allows_layout(&self.group, &choice.action)
+                && self.group.mismatch(scenes, &choice.action).is_none()
+            {
+                self.pick = Pick::Preset(kind, choice);
                 return Ok(self.group.count);
             }
         }
@@ -68,7 +82,7 @@ impl Row {
                 .for_cell(source, cell)
                 .ok_or("原格子已变化，请重新筛选。")?;
             let mut part = Row::new(group, Pick::Keep);
-            changed += part.suggest(source, native, scenes, available)?;
+            changed += part.suggest(source, kind, presets, scenes, available)?;
             parts.push(part);
         }
         if changed > 0 {
@@ -78,12 +92,12 @@ impl Row {
         Ok(changed)
     }
 
-    fn clear_presets(&mut self) {
+    fn clear_presets(&mut self, kind: PresetKind) {
         match &mut self.pick {
-            Pick::Preset(_) => self.pick = Pick::Keep,
+            Pick::Preset(source, _) if *source == kind => self.pick = Pick::Keep,
             Pick::Individual(parts) => {
                 for row in parts.iter_mut() {
-                    row.clear_presets();
+                    row.clear_presets(kind);
                 }
                 // 仅还原由预选自动拆开的组。不能抹掉预选之后做的逐格选择。
                 if self.split_by_preset && parts.iter().all(|row| matches!(row.pick, Pick::Keep)) {
@@ -97,17 +111,52 @@ impl Row {
 }
 
 impl Draft {
-    pub(super) fn preset_count(&self) -> usize {
+    /// 只用原格子的名称和范围做说明。即使未启用插件，也能看见要核对哪些动作。
+    pub(super) fn eaclip_matches(&self, scenes: &CompiledScenes) -> Vec<(Verb, usize)> {
+        // None 表示没有同名格，Some(0) 表示有同名格但布局或场景不适合预选。
+        let mut counts = [None; WHEEL_VERBS.len()];
+        for cell in self.selection().iter().flat_map(|row| &row.group.cells) {
+            let Some((layout, slot)) = cell.get(&self.source) else {
+                continue;
+            };
+            let label = slot.label.trim();
+            let Some(i) = WHEEL_VERBS
+                .iter()
+                .position(|verb| verb.wheel_label() == label)
+            else {
+                continue;
+            };
+            let count = counts[i].get_or_insert(0);
+            if WHEEL_VERBS[i] == Verb::CollectPage
+                && (layout.is_none_or(chrome_links::is_other_app)
+                    || slot
+                        .scene
+                        .as_ref()
+                        .is_some_and(|scene| chrome_links::scene_excludes_chrome(scenes, scene)))
+            {
+                continue;
+            }
+            *count += 1;
+        }
+        WHEEL_VERBS
+            .into_iter()
+            .zip(counts)
+            .filter_map(|(verb, count)| Some((verb, count?)))
+            .collect()
+    }
+
+    pub(super) fn preset_count(&self, kind: PresetKind) -> usize {
         self.selection()
             .iter()
             .flat_map(Row::decisions)
-            .filter(|row| row.pick.is_preset())
+            .filter(|row| matches!(row.pick, Pick::Preset(source, _) if source == kind))
             .map(|row| row.group.count)
             .sum()
     }
 
     pub(super) fn preselect(
         &mut self,
+        kind: PresetKind,
         catalog: &Catalog<'_>,
         scenes: &CompiledScenes,
         available: impl Fn(&ActionSpec) -> bool,
@@ -127,25 +176,25 @@ impl Draft {
             }
             _ => return Err("请返回筛选页再预选。".into()),
         };
-        let mut native = NativeChoices::new(catalog);
+        let mut presets = PresetChoices::new(catalog);
         let mut changed = 0;
         for row in rows {
-            changed += row.suggest(&self.source, &mut native, scenes, &available)?;
+            changed += row.suggest(&self.source, kind, &mut presets, scenes, &available)?;
         }
         Ok(changed)
     }
 
-    pub(super) fn undo_presets(&mut self) {
+    pub(super) fn undo_presets(&mut self, kind: PresetKind) {
         if let Some(rows) = self.editable_rows() {
             for row in rows {
-                row.clear_presets();
+                row.clear_presets(kind);
             }
         }
     }
 }
 
 impl Workspace {
-    pub(super) fn toggle_filtered_presets(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_filtered_presets(&mut self, kind: PresetKind, cx: &mut Context<Self>) {
         if self.recording || self.wheel_cell.is_some() || self.wheels_error.is_some() {
             return;
         }
@@ -168,12 +217,12 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let count = draft.preset_count();
+        let count = draft.preset_count(kind);
         self.error = None;
         if count > 0 {
             if let Some(draft) = self.filtered_mut() {
-                draft.undo_presets();
-                self.status = format!("已撤销 {count} 格预选，手动选择保留。");
+                draft.undo_presets(kind);
+                self.status = format!("已撤销 {count} 格{}预选，其他选择保留。", kind.label());
             }
         } else {
             // 暂时取出草稿，复用与手动选择相同的依赖检查。此处不提交、不调用插件。
@@ -185,6 +234,7 @@ impl Workspace {
                 return;
             };
             let result = draft.preselect(
+                kind,
                 &Catalog::new(&self.wheels, self.triggers.bindings()),
                 &self.wheel_scenes,
                 |action| self.replacement_unavailable(action).is_none(),
@@ -193,9 +243,15 @@ impl Workspace {
                 panel.filtered = Some(draft);
             }
             match result {
+                Ok(0) if kind == PresetKind::EaClip => {
+                    self.status = "没有可预选的 EaClip 动作。请检查格名和插件状态，网页收藏还需要 Chrome 专属布局和浏览器连接器。".into()
+                }
                 Ok(0) => {
                     self.status =
                         "没有可预选的内置动作。请检查格名、布局和浏览器连接器，或手动选择。".into()
+                }
+                Ok(n) if kind == PresetKind::EaClip => {
+                    self.status = format!("已预选 {n} 格 EaClip 动作。请核对操作和浏览器权限，确认后另存副本。")
                 }
                 Ok(n) => {
                     self.status =

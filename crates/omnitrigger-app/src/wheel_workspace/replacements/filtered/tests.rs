@@ -231,11 +231,18 @@ fn preset_copy_prefers_native_actions_without_running_plugins_or_stored_steps() 
             connected || !chrome_links::uses_connector(action)
         };
         assert_eq!(
-            draft.preselect(&catalog, &scenes, available).unwrap(),
+            draft
+                .preselect(PresetKind::Native, &catalog, &scenes, available)
+                .unwrap(),
             expected
         );
-        assert_eq!(draft.preselect(&catalog, &scenes, available).unwrap(), 0);
-        assert_eq!(draft.preset_count(), expected);
+        assert_eq!(
+            draft
+                .preselect(PresetKind::Native, &catalog, &scenes, available)
+                .unwrap(),
+            0
+        );
+        assert_eq!(draft.preset_count(PresetKind::Native), expected);
         draft.set_omitted(None, true);
         let copy = build(&draft, &wheels, &[]).unwrap();
         let mut total = 0;
@@ -280,7 +287,7 @@ fn preset_review_never_accepts_a_different_saved_action_with_the_same_label() {
     let row = &mut draft.rows[1];
     let saved = catalog.choices(&row.group).remove(0);
     assert!(saved.from_binding);
-    row.pick = Pick::Preset(Rc::new(saved));
+    row.pick = Pick::Preset(PresetKind::Native, Rc::new(saved));
     assert!(build(&draft, &wheels, &bindings).is_err());
 }
 
@@ -717,7 +724,12 @@ fn presets_follow_each_original_label_layout_and_hidden_scene() {
     let all = ReplacementScope::All;
     let mut draft = Draft::new(&wheels, 0, all.clone(), &bindings).unwrap();
     let catalog = Catalog::new(&wheels, &bindings);
-    assert_eq!(draft.preselect(&catalog, &scenes, |_| true).unwrap(), 2);
+    assert_eq!(
+        draft
+            .preselect(PresetKind::Native, &catalog, &scenes, |_| true)
+            .unwrap(),
+        2
+    );
     assert!(matches!(draft.rows[0].pick, Pick::Individual(_)));
     // 同一调用的其他别名、自定义查询、网页收藏以及不适用的网页格都保持原样。
     let mut expected = wheels.wheels[0].clone();
@@ -730,7 +742,7 @@ fn presets_follow_each_original_label_layout_and_hidden_scene() {
         .build(&wheels, 0, &all, &bindings, &scenes, |_| None)
         .unwrap();
     assert_eq!(copy, expected);
-    draft.undo_presets();
+    draft.undo_presets(PresetKind::Native);
     assert!(matches!(draft.rows[0].pick, Pick::Keep));
     assert_eq!(draft.counts().changed(), 0);
 }
@@ -748,12 +760,17 @@ fn undoing_presets_preserves_explicit_keeps_omissions_and_manual_reselection() {
     draft.open_cells(0, &catalog).unwrap();
     draft.set_omitted(Some(0), false);
     draft.set_omitted(Some(1), true);
-    assert_eq!(draft.preselect(&catalog, &scenes, |_| true).unwrap(), 2);
+    assert_eq!(
+        draft
+            .preselect(PresetKind::Native, &catalog, &scenes, |_| true)
+            .unwrap(),
+        2
+    );
     draft.open_choices(2, &catalog).unwrap();
     draft.choose(0);
-    assert_eq!(draft.preset_count(), 1);
+    assert_eq!(draft.preset_count(PresetKind::Native), 1);
     draft.back();
-    draft.undo_presets();
+    draft.undo_presets(PresetKind::Native);
     draft.open_cells(0, &catalog).unwrap();
     assert!(matches!(draft.selection()[0].pick, Pick::ManualKeep));
     assert!(matches!(draft.selection()[1].pick, Pick::Omit));
@@ -761,7 +778,12 @@ fn undoing_presets_preserves_explicit_keeps_omissions_and_manual_reselection() {
     assert!(matches!(draft.selection()[3].pick, Pick::Keep));
     draft.set_omitted(Some(0), false);
     assert!(matches!(draft.selection()[0].pick, Pick::Keep));
-    assert_eq!(draft.preselect(&catalog, &scenes, |_| true).unwrap(), 2);
+    assert_eq!(
+        draft
+            .preselect(PresetKind::Native, &catalog, &scenes, |_| true)
+            .unwrap(),
+        2
+    );
     assert_eq!(draft.counts().replaced, 3);
     assert_eq!(draft.counts().omitted, 1);
 }
@@ -789,16 +811,21 @@ fn preset_and_undo_span_pages_but_respect_the_current_group_and_layout() {
     let mut draft = Draft::new(&wheels, 0, ReplacementScope::Current(None), &[]).unwrap();
     draft.page = 1;
     let total = 2 * PAGE_SIZE + 1;
-    assert_eq!(draft.preselect(&catalog, &scenes, |_| true).unwrap(), total);
-    assert_eq!(draft.preset_count(), total);
+    assert_eq!(
+        draft
+            .preselect(PresetKind::Native, &catalog, &scenes, |_| true)
+            .unwrap(),
+        total
+    );
+    assert_eq!(draft.preset_count(PresetKind::Native), total);
     draft.open_cells(PAGE_SIZE, &catalog).unwrap();
     draft.page = 1;
-    assert_eq!(draft.preset_count(), PAGE_SIZE + 1);
-    draft.undo_presets();
-    assert_eq!(draft.preset_count(), 0);
+    assert_eq!(draft.preset_count(PresetKind::Native), PAGE_SIZE + 1);
+    draft.undo_presets(PresetKind::Native);
+    assert_eq!(draft.preset_count(PresetKind::Native), 0);
     draft.back();
     assert!(matches!(draft.rows[PAGE_SIZE].pick, Pick::Individual(_)));
-    assert_eq!(draft.preset_count(), PAGE_SIZE);
+    assert_eq!(draft.preset_count(PresetKind::Native), PAGE_SIZE);
     let copy = build(&draft, &wheels, &[]).unwrap();
     assert_eq!(copy.app_overrides, wheels.wheels[0].app_overrides);
     assert_eq!(copy.slots[PAGE_SIZE..], wheels.wheels[0].slots[PAGE_SIZE..]);
@@ -815,11 +842,18 @@ fn preset_review_rejects_changed_candidate_source_and_lost_connector() {
     let scenes = CompiledScenes::default();
     assert_eq!(
         draft
-            .preselect(&catalog, &scenes, |a| !chrome_links::uses_connector(a))
+            .preselect(PresetKind::Native, &catalog, &scenes, |a| {
+                !chrome_links::uses_connector(a)
+            })
             .unwrap(),
         0
     );
-    assert_eq!(draft.preselect(&catalog, &scenes, |_| true).unwrap(), 1);
+    assert_eq!(
+        draft
+            .preselect(PresetKind::Native, &catalog, &scenes, |_| true)
+            .unwrap(),
+        1
+    );
     let preview = build(&draft, &wheels, &bindings).unwrap();
     draft.step = Step::Review;
     let mut other = bindings.clone();
@@ -831,4 +865,236 @@ fn preset_review_rejects_changed_candidate_source_and_lost_connector() {
         })
         .is_err());
     assert_eq!(build(&draft, &wheels, &bindings).unwrap(), preview);
+}
+
+#[test]
+fn eaclip_presets_require_exact_commands_and_recheck_availability() {
+    let names = [
+        ("新建笔记", Verb::NewNote),
+        ("搜索收藏", Verb::SearchFavorites),
+        ("打开收藏", Verb::OpenFavorites),
+        ("文件菜单", Verb::FileMenu),
+        ("书签菜单", Verb::Bookmarks),
+        ("重开", Verb::Reopen),
+        ("选中收藏", Verb::CollectSelection),
+        ("网页收藏", Verb::CollectPage),
+    ];
+    let (mut wheels, _) = fixture();
+    wheels.wheels[0].app_overrides[0].slots = names
+        .into_iter()
+        .map(|(label, _)| WheelSlot {
+            label: label.into(),
+            action: external(label, None),
+            position: None,
+            scene: None,
+        })
+        .collect();
+    let catalog = Catalog::new(&wheels, &[]);
+    let scenes = CompiledScenes::default();
+    let mut draft = Draft::new(&wheels, 0, chrome(), &[]).unwrap();
+    let kind = PresetKind::EaClip;
+    assert_eq!(
+        draft.preselect(kind, &catalog, &scenes, |_| false).unwrap(),
+        0
+    );
+    assert_eq!(
+        draft.preselect(kind, &catalog, &scenes, |_| true).unwrap(),
+        8
+    );
+    let preview = build(&draft, &wheels, &[]).unwrap();
+    for (slot, (_, verb)) in preview.app_overrides[0].slots.iter().zip(names) {
+        assert_eq!(
+            slot.action,
+            ActionSpec::Plugin(PluginActionRef::eaclip(verb))
+        );
+    }
+    draft.step = Step::Review;
+    assert!(draft
+        .build(&wheels, 0, &chrome(), &[], &scenes, |action| {
+            (eaclip_choice(action) == Some(Verb::CollectSelection)).then(|| "EaClip 已停用".into())
+        })
+        .is_err());
+    draft.back();
+    draft.undo_presets(kind);
+    assert_eq!(draft.counts().changed(), 0);
+}
+
+#[test]
+fn eaclip_presets_reject_aliases_wrong_verbs_and_changed_parameters() {
+    let (mut wheels, mut bindings) = fixture();
+    let slots = &mut wheels.wheels[0].app_overrides[0].slots;
+    slots[0].label = "云笔记".into();
+    slots[1].label = "重开其他窗口".into();
+    slots[2].label = "重开".into();
+    bindings[0].message = "重开".into();
+    bindings[0].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::NewNote));
+    slots[4].label = "云笔记".into();
+    slots[4].action = bindings[0].action.clone();
+    let catalog = Catalog::new(&wheels, &bindings);
+    let mut draft = Draft::new(&wheels, 0, chrome(), &bindings).unwrap();
+    let kind = PresetKind::EaClip;
+    assert_eq!(
+        draft
+            .preselect(kind, &catalog, &CompiledScenes::default(), |_| true)
+            .unwrap(),
+        1
+    );
+    let copy = build(&draft, &wheels, &bindings).unwrap();
+    assert_eq!(
+        eaclip_choice(&copy.app_overrides[0].slots[2].action),
+        Some(Verb::Reopen)
+    );
+    let row = &mut draft.rows[1];
+    let mut altered = row.pick.replacement().unwrap().clone();
+    let saved = catalog.choices(&row.group).remove(0);
+    assert!(saved.from_binding);
+    row.pick = Pick::Preset(kind, Rc::new(saved));
+    assert!(build(&draft, &wheels, &bindings).is_err());
+    let ActionSpec::Plugin(reference) = &mut altered.action else {
+        panic!()
+    };
+    reference.parameters.insert("line".into(), "other".into());
+    draft.rows[1].pick = Pick::Preset(kind, Rc::new(altered));
+    assert!(build(&draft, &wheels, &bindings).is_err());
+}
+
+#[test]
+fn presets_of_either_kind_leave_the_other_kind_and_manual_choices_intact() {
+    use PresetKind::{EaClip, Native};
+    let (mut wheels, _) = fixture();
+    let slots = &mut wheels.wheels[0].app_overrides[0].slots;
+    for (slot, name) in slots
+        .iter_mut()
+        .zip(["搜索选中", "文件菜单", "重开", "新建笔记"])
+    {
+        slot.label = name.into();
+        slot.action = external("same", None);
+    }
+    let catalog = Catalog::new(&wheels, &[]);
+    let scenes = CompiledScenes::default();
+    for (first, second) in [(Native, EaClip), (EaClip, Native)] {
+        let mut draft = Draft::new(&wheels, 0, chrome(), &[]).unwrap();
+        for kind in [first, second] {
+            draft.preselect(kind, &catalog, &scenes, |_| true).unwrap();
+        }
+        assert_eq!(draft.preset_count(Native), 1);
+        assert_eq!(draft.preset_count(EaClip), 3);
+        let both = build(&draft, &wheels, &[]).unwrap();
+        assert!(matches!(
+            both.app_overrides[0].slots[0].action,
+            ActionSpec::Selection(_)
+        ));
+        assert_eq!(
+            eaclip_choice(&both.app_overrides[0].slots[3].action),
+            Some(Verb::NewNote)
+        );
+        draft.open_cells(0, &catalog).unwrap();
+        draft.open_choices(1, &catalog).unwrap();
+        draft.choose(0);
+        draft.set_omitted(Some(2), false);
+        draft.back();
+        draft.undo_presets(first);
+        assert_eq!(draft.preset_count(second), 1);
+        assert_eq!(draft.preset_count(first), 0);
+        draft.undo_presets(second);
+        assert_eq!(draft.counts().replaced, 1);
+        assert!(matches!(
+            draft.rows[0].decisions()[2].pick,
+            Pick::ManualKeep
+        ));
+        let copy = build(&draft, &wheels, &[]).unwrap();
+        assert_eq!(
+            eaclip_choice(&copy.app_overrides[0].slots[1].action),
+            Some(Verb::FileMenu)
+        );
+    }
+}
+
+#[test]
+fn only_page_collection_presets_require_both_chrome_layout_and_compatible_scene() {
+    let (mut wheels, _) = fixture();
+    let wheel = &mut wheels.wheels[0];
+    wheel.copy_layout_to_application(None, "@desktop").unwrap();
+    wheel.slots[3].label = "书签菜单".into();
+    for app in &mut wheel.app_overrides {
+        app.slots[3].label.clone_from(&wheel.slots[3].label);
+    }
+    let slots = &mut wheel.app_overrides[0].slots;
+    crate::wheel_workspace::position_slots(slots);
+    slots[2].scene = Some("browser".into());
+    slots.push(WheelSlot {
+        scene: Some("editor".into()),
+        ..slots[2].clone()
+    });
+    let scenes = |process: &str| {
+        crate::scenes::compile(
+            &serde_json::from_value(serde_json::json!({
+                "browser": {"process_scope": {"allow": [process]}},
+                "editor": {"process_scope": {"allow": ["code"]}}
+            }))
+            .unwrap(),
+            &crate::app_sets::AppSets::new(),
+        )
+        .unwrap()
+    };
+    let allowed = scenes("chrome");
+    let catalog = Catalog::new(&wheels, &[]);
+    let all = ReplacementScope::All;
+    let mut draft = Draft::new(&wheels, 0, all.clone(), &[]).unwrap();
+    assert_eq!(
+        draft.eaclip_matches(&allowed),
+        [(Verb::Bookmarks, 4), (Verb::CollectPage, 1)]
+    );
+    assert_eq!(
+        draft.eaclip_matches(&scenes("reader")),
+        [(Verb::Bookmarks, 4), (Verb::CollectPage, 0)]
+    );
+    assert_eq!(
+        draft
+            .preselect(PresetKind::EaClip, &catalog, &allowed, |_| true)
+            .unwrap(),
+        5
+    );
+    let preview = draft
+        .build(&wheels, 0, &all, &[], &allowed, |_| None)
+        .unwrap();
+    for (layout, slots) in layouts(&preview) {
+        assert_eq!(eaclip_choice(&slots[3].action), Some(Verb::Bookmarks));
+        assert_eq!(
+            eaclip_choice(&slots[2].action),
+            (layout == Some("chrome.exe")).then_some(Verb::CollectPage)
+        );
+    }
+    assert_eq!(
+        preview.app_overrides[0].slots[5],
+        wheels.wheels[0].app_overrides[0].slots[5]
+    );
+    draft.step = Step::Review;
+    assert!(draft
+        .build(&wheels, 0, &all, &[], &scenes("reader"), |_| None)
+        .is_err());
+    // 通用布局仍然允许用户手选网页收藏。
+    let shared = ReplacementScope::Current(None);
+    let mut manual = Draft::new(&wheels, 0, shared.clone(), &[]).unwrap();
+    assert_eq!(
+        manual.eaclip_matches(&allowed),
+        [(Verb::Bookmarks, 1), (Verb::CollectPage, 0)]
+    );
+    manual.open_choices(1, &catalog).unwrap();
+    manual.choose(0);
+    let copy = manual
+        .build(&wheels, 0, &shared, &[], &allowed, |_| None)
+        .unwrap();
+    assert_eq!(
+        eaclip_choice(&copy.slots[2].action),
+        Some(Verb::CollectPage)
+    );
+    // 同一候选如果被误标成预选，保存时仍要拦住。
+    let Pick::Replace(choice) = &manual.rows[1].pick else {
+        panic!()
+    };
+    manual.rows[1].pick = Pick::Preset(PresetKind::EaClip, Rc::clone(choice));
+    assert!(manual
+        .build(&wheels, 0, &shared, &[], &allowed, |_| None)
+        .is_err());
 }

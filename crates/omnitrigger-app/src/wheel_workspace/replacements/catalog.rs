@@ -12,6 +12,21 @@ pub(super) enum Multiplicity {
     Multiple,
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum PresetKind {
+    Native,
+    EaClip,
+}
+
+impl PresetKind {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Native => "内置",
+            Self::EaClip => "EaClip",
+        }
+    }
+}
+
 pub(super) struct Catalog<'a> {
     by_label: HashMap<&'a str, Vec<Saved<'a>>>,
 }
@@ -170,11 +185,20 @@ impl<'a> Catalog<'a> {
     }
 
     /// 同组有多个名称时交给逐格选择。沿用列表去重后的来源，保存时仍能复核。
-    pub(super) fn native_choice(&self, group: &ExternalGroup, limit: usize) -> Option<Candidate> {
+    pub(super) fn preset_choice(
+        &self,
+        kind: PresetKind,
+        group: &ExternalGroup,
+        limit: usize,
+    ) -> Option<Candidate> {
         if group.labels.len() != 1 {
             return None;
         }
-        let action = native_action(group.labels.iter().next()?)?;
+        let label = group.labels.iter().next()?;
+        let action = match kind {
+            PresetKind::Native => native_action(label)?,
+            PresetKind::EaClip => unique_action(eaclip_actions(|name| name == label))?,
+        };
         self.choices_up_to(group, limit)?
             .into_iter()
             .find(|choice| choice.action == action)
@@ -228,27 +252,37 @@ fn chrome_actions(
 /// 只按单格名称识别内置动作。若别名指向不同动作，不替用户决定。
 pub(super) fn native_action(label: &str) -> Option<ActionSpec> {
     let label = label.trim();
-    let mut actions = presets(|name| name == label)
-        .chain(chrome_actions(|choice| choice.matches(label)))
-        .map(|(_, action, _)| action);
+    unique_action(
+        presets(|name| name == label).chain(chrome_actions(|choice| choice.matches(label))),
+    )
+}
+
+fn unique_action(entries: impl Iterator<Item = Builtin>) -> Option<ActionSpec> {
+    let mut actions = entries.map(|(_, action, _)| action);
     let first = actions.next()?;
     actions.all(|action| action == first).then_some(first)
 }
 
-// 全量列表按预设、EaClip、Chrome 的顺序展示。插件只供手选。
+fn eaclip_actions(contains: impl Fn(&str) -> bool) -> impl Iterator<Item = Builtin> {
+    WHEEL_VERBS
+        .into_iter()
+        .filter(move |verb| contains(verb.wheel_label()))
+        .map(|verb| {
+            (
+                verb.wheel_label(),
+                ActionSpec::Plugin(PluginActionRef::eaclip(verb)),
+                "EaClip 插件",
+            )
+        })
+}
+
+// 全量列表按预设、EaClip、Chrome 的顺序展示。手选和预选使用相同定义。
 fn builtins(group: &ExternalGroup, mut add: impl FnMut(&str, ActionSpec, &'static str)) {
     for (label, action, origin) in presets(|name| group.labels.contains(name)) {
         add(label, action, origin);
     }
-    for verb in WHEEL_VERBS {
-        let label = verb.wheel_label();
-        if group.labels.contains(label) {
-            add(
-                label,
-                ActionSpec::Plugin(PluginActionRef::eaclip(verb)),
-                "EaClip 插件",
-            );
-        }
+    for (label, action, origin) in eaclip_actions(|name| group.labels.contains(name)) {
+        add(label, action, origin);
     }
     for (label, action, origin) in
         chrome_actions(|choice| group.labels.iter().any(|name| choice.matches(name)))
@@ -333,16 +367,25 @@ mod tests {
         let choices = catalog.choices(&item);
         assert_eq!(choices.len(), 2);
         assert_eq!(choices[1].action, preset_action(&Preset::SearchSelection));
-        assert_eq!(catalog.native_choice(&item, 2).as_ref(), Some(&choices[1]));
-        assert!(catalog.native_choice(&item, 1).is_none());
+        assert_eq!(
+            catalog.preset_choice(PresetKind::Native, &item, 2).as_ref(),
+            Some(&choices[1])
+        );
+        assert!(catalog
+            .preset_choice(PresetKind::Native, &item, 1)
+            .is_none());
 
         // 两个名称即使对应同一个内置动作，也要逐格判断。
         let aliases = group(&["空白页", "打开空白页"]);
         assert_eq!(catalog.choices(&aliases).len(), 1);
-        assert!(catalog.native_choice(&aliases, 2).is_none());
+        assert!(catalog
+            .preset_choice(PresetKind::Native, &aliases, 2)
+            .is_none());
         let plugin = group(&["文件菜单"]);
         assert_eq!(catalog.choices(&plugin).len(), 1);
-        assert!(catalog.native_choice(&plugin, 2).is_none());
+        assert!(catalog
+            .preset_choice(PresetKind::Native, &plugin, 2)
+            .is_none());
     }
 
     #[test]
@@ -353,18 +396,20 @@ mod tests {
         bindings[0].action = chrome_links::LINKS[0].action();
         let item = group(&["获取网址"]);
         let catalog = Catalog::new(&wheels, &bindings);
-        let choice = catalog.native_choice(&item, 1).unwrap();
+        let choice = catalog.preset_choice(PresetKind::Native, &item, 1).unwrap();
         assert!(choice.from_binding);
         assert_eq!(catalog.choices(&item), [choice]);
 
         wheels.wheels[0].slots[0].label = bindings[0].message.clone();
         wheels.wheels[0].slots[0].action = bindings[0].action.clone();
         let catalog = Catalog::new(&wheels, &bindings);
-        let choice = catalog.native_choice(&item, 1).unwrap();
+        let choice = catalog.preset_choice(PresetKind::Native, &item, 1).unwrap();
         assert!(!choice.from_binding);
         assert!(choice.wheel_source.is_some());
         assert_eq!(catalog.choices(&item), [choice]);
-        assert!(catalog.native_choice(&item, 0).is_none());
+        assert!(catalog
+            .preset_choice(PresetKind::Native, &item, 0)
+            .is_none());
     }
 
     #[test]
@@ -391,7 +436,9 @@ mod tests {
         assert_eq!(visits, 3);
         assert_eq!(count, Multiplicity::One);
         assert_eq!(catalog.choices(&aliases).len(), 1);
-        assert!(catalog.native_choice(&group(&["自定入口"]), 1).is_none());
+        assert!(catalog
+            .preset_choice(PresetKind::Native, &group(&["自定入口"]), 1)
+            .is_none());
         let missing = group(&["没有匹配动作"]);
         assert_eq!(
             catalog.visit(&missing, |_| panic!("没有候选时不应回调")),

@@ -5,6 +5,7 @@ mod preselect;
 mod tests;
 mod ui;
 
+use super::catalog::PresetKind;
 use super::*;
 use crate::wheel_workspace::filtered_identity;
 use std::rc::Rc;
@@ -20,20 +21,20 @@ enum Pick {
     ManualKeep,
     Omit,
     Replace(Rc<Candidate>),
-    Preset(Rc<Candidate>),
+    Preset(PresetKind, Rc<Candidate>),
     Individual(Vec<Row>),
 }
 
 impl Pick {
     fn replacement(&self) -> Option<&Candidate> {
         match self {
-            Self::Replace(choice) | Self::Preset(choice) => Some(choice),
+            Self::Replace(choice) | Self::Preset(_, choice) => Some(choice),
             _ => None,
         }
     }
 
     fn is_preset(&self) -> bool {
-        matches!(self, Self::Preset(_))
+        matches!(self, Self::Preset(..))
     }
 }
 
@@ -134,7 +135,7 @@ impl Counts {
             let n = row.group.count;
             match row.pick {
                 Pick::Keep | Pick::ManualKeep => counts.kept += n,
-                Pick::Replace(_) | Pick::Preset(_) => counts.replaced += n,
+                Pick::Replace(_) | Pick::Preset(..) => counts.replaced += n,
                 Pick::Omit => counts.omitted += n,
                 Pick::Individual(_) => unreachable!("只允许拆分整组"),
             }
@@ -268,7 +269,7 @@ impl Draft {
                     Pick::Keep => Pick::Keep,
                     Pick::ManualKeep => Pick::ManualKeep,
                     Pick::Omit => Pick::Omit,
-                    Pick::Replace(choice) | Pick::Preset(choice) => {
+                    Pick::Replace(choice) | Pick::Preset(_, choice) => {
                         if labels.insert(group.label.clone())
                             && !catalog
                                 .choices_up_to(&group, MAX_CHOICES)
@@ -279,8 +280,8 @@ impl Draft {
                                     .into(),
                             );
                         }
-                        if row.pick.is_preset() {
-                            Pick::Preset(Rc::clone(choice))
+                        if let Pick::Preset(kind, _) = row.pick {
+                            Pick::Preset(kind, Rc::clone(choice))
                         } else {
                             Pick::Replace(Rc::clone(choice))
                         }
@@ -430,7 +431,7 @@ impl Draft {
             return Err("请先省去或替换至少一项外部动作。".into());
         }
         let catalog = Catalog::new(wheels, bindings);
-        let mut native = preselect::NativeChoices::new(&catalog);
+        let mut presets = preselect::PresetChoices::new(&catalog);
         let mut copy = self.source.clone();
         copy.id = id;
         copy.name = name;
@@ -442,9 +443,10 @@ impl Draft {
                 Pick::Individual(_) => unreachable!("分格选择已核对并展开"),
                 Pick::Keep | Pick::ManualKeep => {}
                 Pick::Omit => omissions.push(group),
-                Pick::Replace(choice) | Pick::Preset(choice) => {
-                    let current = if row.pick.is_preset() {
-                        native.get(group).as_deref() == Some(choice.as_ref())
+                Pick::Replace(choice) | Pick::Preset(_, choice) => {
+                    let current = if let Pick::Preset(kind, _) = row.pick {
+                        preselect::allows_layout(group, &choice.action)
+                            && presets.get(kind, group).as_deref() == Some(choice.as_ref())
                     } else {
                         catalog
                             .choices_up_to(group, MAX_CHOICES)
