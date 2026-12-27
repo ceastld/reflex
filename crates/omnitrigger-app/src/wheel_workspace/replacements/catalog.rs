@@ -1,6 +1,16 @@
 //! 一次索引所有已保存的候选。只在命中时复制动作并生成来源文字。
 use super::super::Preset;
 use super::*;
+use crate::wheels::WheelPosition;
+use std::borrow::Cow;
+
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
+pub(super) enum Multiplicity {
+    #[default]
+    None,
+    One,
+    Multiple,
+}
 
 pub(super) struct Catalog<'a> {
     by_label: HashMap<&'a str, Vec<Saved<'a>>>,
@@ -13,28 +23,62 @@ struct Saved<'a> {
     origin: Origin<'a>,
 }
 
+/// 展示名和槽位序号相同也可能来自另一轮盘。均分布局的方向还取决于原格数。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WheelSource {
+    wheel_id: String,
+    layout: Option<String>,
+    slot_index: usize,
+    scene: Option<String>,
+    position: Option<WheelPosition>,
+    implicit_count: Option<usize>,
+}
+
 enum Origin<'a> {
     Wheel {
         number: usize,
-        name: &'a str,
-        layout: &'a str,
-        slot: usize,
+        wheel: &'a WheelDefinition,
+        layout: Option<&'a str>,
+        slots: &'a [WheelSlot],
+        slot_index: usize,
     },
     Binding(u64),
+    Builtin(&'static str),
 }
 
 impl Origin<'_> {
-    fn description(&self) -> String {
+    fn details(&self) -> (String, Option<Box<WheelSource>>) {
         match self {
             Self::Wheel {
                 number,
-                name,
+                wheel,
                 layout,
-                slot,
+                slots,
+                slot_index,
             } => {
-                format!("轮盘 {number} · {name} · {layout} · 槽位 {slot}")
+                let slot = &slots[*slot_index];
+                let mut description = format!(
+                    "轮盘 {number} · {} · {} · 槽位 {}",
+                    wheel.name,
+                    layout.unwrap_or("通用"),
+                    slot_index + 1
+                );
+                if let Some(scene) = &slot.scene {
+                    description.push_str(" · 场景 ");
+                    description.push_str(scene);
+                }
+                let source = WheelSource {
+                    wheel_id: wheel.id.clone(),
+                    layout: layout.map(str::to_owned),
+                    slot_index: *slot_index,
+                    scene: slot.scene.clone(),
+                    position: slot.position,
+                    implicit_count: slot.position.is_none().then_some(slots.len()),
+                };
+                (description, Some(Box::new(source)))
             }
-            Self::Binding(id) => format!("触发器 #{id}"),
+            Self::Binding(id) => (format!("触发器 #{id}"), None),
+            Self::Builtin(label) => ((*label).into(), None),
         }
     }
 }
@@ -62,9 +106,10 @@ impl<'a> Catalog<'a> {
                         &slot.action,
                         Origin::Wheel {
                             number: wheel_index + 1,
-                            name: &wheel.name,
-                            layout: layout.unwrap_or("通用"),
-                            slot: slot_index + 1,
+                            wheel,
+                            layout,
+                            slots,
+                            slot_index,
                         },
                     );
                 }
@@ -91,12 +136,33 @@ impl<'a> Catalog<'a> {
             .flatten()
     }
 
-    /// 列表只关心能否使用这些动作，跳过排序、去重、复制及来源描述。
-    pub(super) fn visit(&self, group: &ExternalGroup, mut f: impl FnMut(&ActionSpec)) {
+    /// 只与首个动作比较。即使已确认有多种动作，也继续逐项检查可用性。
+    pub(super) fn visit(
+        &self,
+        group: &ExternalGroup,
+        mut f: impl FnMut(&ActionSpec),
+    ) -> Multiplicity {
+        let mut first = None;
+        let mut count = Multiplicity::None;
+        let mut observe = |action: Cow<'a, ActionSpec>| {
+            f(action.as_ref());
+            if count == Multiplicity::Multiple {
+                return;
+            }
+            if let Some(previous) = &first {
+                if previous != &action {
+                    count = Multiplicity::Multiple;
+                }
+            } else {
+                first = Some(action);
+                count = Multiplicity::One;
+            }
+        };
         for saved in self.matching(group) {
-            f(saved.action);
+            observe(Cow::Borrowed(saved.action));
         }
-        builtins(group, |_, action, _| f(action));
+        builtins(group, |_, action, _| observe(Cow::Owned(action)));
+        count
     }
 
     pub(super) fn choices(&self, group: &ExternalGroup) -> Vec<Candidate> {
@@ -114,31 +180,25 @@ impl<'a> Catalog<'a> {
         matching.sort_unstable_by_key(|saved| saved.order);
         let mut choices = Vec::new();
         for saved in matching {
-            push(
-                &mut choices,
-                saved.title,
-                saved.action,
-                matches!(saved.origin, Origin::Binding(_)),
-                || saved.origin.description(),
-            );
+            push(&mut choices, saved.title, saved.action, &saved.origin);
             if choices.len() > limit {
                 return None;
             }
         }
         builtins(group, |label, action, origin| {
-            push(&mut choices, label, action, false, || origin.into());
+            push(&mut choices, label, &action, &Origin::Builtin(origin));
         });
         (choices.len() <= limit).then_some(choices)
     }
 }
 
 // 固定数量的内置动作沿用各自的别名规则，不对用户保存的名称做模糊匹配。
-fn builtins(group: &ExternalGroup, mut add: impl FnMut(&str, &ActionSpec, &'static str)) {
+fn builtins(group: &ExternalGroup, mut add: impl FnMut(&str, ActionSpec, &'static str)) {
     for (label, preset) in &WHEEL_PRESETS {
         if group.labels.contains(*label)
             || (matches!(preset, Preset::OpenSelection) && group.labels.contains("打开网页"))
         {
-            add(label, &preset_action(preset), "内置预设");
+            add(label, preset_action(preset), "内置预设");
         }
     }
     for verb in WHEEL_VERBS {
@@ -146,34 +206,30 @@ fn builtins(group: &ExternalGroup, mut add: impl FnMut(&str, &ActionSpec, &'stat
         if group.labels.contains(label) {
             add(
                 label,
-                &ActionSpec::Plugin(PluginActionRef::eaclip(verb)),
+                ActionSpec::Plugin(PluginActionRef::eaclip(verb)),
                 "EaClip 插件",
             );
         }
     }
     for link in chrome_links::LINKS {
         if group.labels.iter().any(|label| link.matches(label)) {
-            add(link.label, &link.action(), "Chrome · 内置网页复制");
+            add(link.label, link.action(), "Chrome · 内置网页复制");
         }
     }
     let blank = chrome_links::BLANK;
     if group.labels.iter().any(|label| blank.matches(label)) {
-        add(blank.label, &blank.action(), "Chrome · 内置空白页");
+        add(blank.label, blank.action(), "Chrome · 内置空白页");
     }
 }
 
-fn push(
-    choices: &mut Vec<Candidate>,
-    label: &str,
-    action: &ActionSpec,
-    from_binding: bool,
-    origin: impl FnOnce() -> String,
-) {
+fn push(choices: &mut Vec<Candidate>, label: &str, action: &ActionSpec, source: &Origin<'_>) {
     if !choices.iter().any(|choice| &choice.action == action) {
+        let (origin, wheel_source) = source.details();
         choices.push(Candidate {
             title: label.to_owned(),
-            origin: origin(),
-            from_binding,
+            origin,
+            from_binding: matches!(source, Origin::Binding(_)),
+            wheel_source,
             action: action.clone(),
         });
     }
@@ -199,6 +255,60 @@ mod tests {
             slot.action = action.clone();
         }
         ReplacementScope::All.external_groups(&source).remove(0)
+    }
+
+    #[test]
+    fn visit_counts_the_same_wheel_binding_and_builtin_action_once() {
+        let mut wheels = Wheels::default();
+        let slot = &mut wheels.wheels[0].slots[0];
+        slot.label = "自定入口".into();
+        slot.action = chrome_links::BLANK.action();
+        let mut bindings = [crate::settings::defaults().remove(0)];
+        bindings[0].message = slot.label.clone();
+        bindings[0].action = chrome_links::BLANK.action();
+        let catalog = Catalog::new(&wheels, &bindings);
+        let aliases = group(&["自定入口", "about:blank"]);
+        let mut visits = 0;
+        let count = catalog.visit(&aliases, |action| {
+            assert_eq!(action, &bindings[0].action);
+            match visits {
+                0 => assert!(std::ptr::eq(action, &wheels.wheels[0].slots[0].action)),
+                1 => assert!(std::ptr::eq(action, &bindings[0].action)),
+                _ => {}
+            }
+            visits += 1;
+        });
+        assert_eq!(visits, 3);
+        assert_eq!(count, Multiplicity::One);
+        assert_eq!(catalog.choices(&aliases).len(), 1);
+        let missing = group(&["没有匹配动作"]);
+        assert_eq!(
+            catalog.visit(&missing, |_| panic!("没有候选时不应回调")),
+            Multiplicity::None
+        );
+        assert!(catalog.choices(&missing).is_empty());
+    }
+
+    #[test]
+    fn visit_distinguishes_search_parameters_and_keeps_visiting_after_the_second() {
+        use crate::selection_actions::SelectionAction;
+        let mut wheels = Wheels::default();
+        for (slot, host) in wheels.wheels[0].slots.iter_mut().zip(["a", "b", "a"]) {
+            slot.label = "自定搜索".into();
+            slot.action = ActionSpec::Selection(SelectionAction::SearchOrOpenFile {
+                url: format!("https://{host}.example.test/?q=%s"),
+            });
+        }
+        let catalog = Catalog::new(&wheels, &[]);
+        let item = group(&["自定搜索"]);
+        let mut visits = 0;
+        let count = catalog.visit(&item, |action| {
+            assert!(std::ptr::eq(action, &wheels.wheels[0].slots[visits].action));
+            visits += 1;
+        });
+        assert_eq!(visits, 3);
+        assert_eq!(count, Multiplicity::Multiple);
+        assert_eq!(catalog.choices(&item).len(), 2);
     }
 
     #[test]
@@ -231,10 +341,18 @@ mod tests {
         assert!(catalog.choices_up_to(&group(&["甲", "乙"]), 3).is_none());
         assert_eq!(choices[0].title, "乙");
         assert_eq!(choices[0].origin, "轮盘 1 · 工具 · 通用 · 槽位 1");
+        let first = choices[0].wheel_source.as_deref().unwrap();
+        assert_eq!(first.wheel_id, wheels.wheels[0].id);
+        assert_eq!(first.layout, None);
+        assert_eq!(first.slot_index, 0);
         assert_eq!(choices[1].title, "甲");
         assert_eq!(choices[2].origin, "轮盘 1 · 工具 · chrome.exe · 槽位 2");
+        let app = choices[2].wheel_source.as_deref().unwrap();
+        assert_eq!(app.layout.as_deref(), Some("chrome.exe"));
+        assert_eq!(app.slot_index, 1);
         assert_eq!(choices[3].title, " 乙 ");
         assert_eq!(choices[3].origin, "触发器 #91");
+        assert!(choices[3].wheel_source.is_none());
         assert_eq!(catalog.choices(&group(&["乙", "甲"])), choices);
         assert!(catalog.choices(&group(&["其他"])).is_empty());
         let mut first_slot = false;
@@ -242,6 +360,69 @@ mod tests {
             first_slot |= std::ptr::eq(action, &wheels.wheels[0].slots[0].action);
         });
         assert!(first_slot);
+    }
+
+    #[test]
+    fn review_rejects_a_reused_wheel_name_changed_scene_or_moved_source_slot() {
+        let mut wheels = Wheels::default();
+        let target = &mut wheels.wheels[0].slots[0];
+        target.label = "自定入口".into();
+        target.action = super::super::tests::external("lookup", None);
+        let mut source = Wheels::default().wheels.remove(0);
+        source.id = "source".into();
+        source.name = "工具".into();
+        crate::wheel_workspace::position_slots(&mut source.slots);
+        source.slots[0].label = target.label.clone();
+        source.slots[0].scene = Some("work".into());
+        source.slots[0].action = ActionSpec::ShowSearch;
+        wheels.wheels.push(source);
+        let group = ReplacementScope::All
+            .external_groups(&wheels.wheels[0])
+            .remove(0);
+        let choice = Catalog::new(&wheels, &[]).choices(&group).remove(0);
+        assert_eq!(choice.origin, "轮盘 2 · 工具 · 通用 · 槽位 1 · 场景 work");
+        let review = Review {
+            wheel: wheels.wheels[0].clone(),
+            group,
+            choice: Some(choice),
+        };
+        let mut renamed = wheels.clone();
+        renamed.wheels[1].id = "another".into();
+        let mut scoped = wheels.clone();
+        scoped.wheels[1].slots[0].scene = Some("other".into());
+        let mut moved = wheels.clone();
+        moved.wheels[1].slots[0].position.as_mut().unwrap().ring = 1;
+        for mut stale in [renamed, scoped, moved] {
+            let before = stale.clone();
+            assert!(review.apply(&mut stale, 0, &[], |_| None).is_err());
+            assert_eq!(stale, before);
+        }
+        assert_eq!(review.apply(&mut wheels, 0, &[], |_| None), Ok(1));
+        assert_eq!(wheels.wheels[0].slots[0].action, ActionSpec::ShowSearch);
+    }
+
+    #[test]
+    fn identical_display_text_distinguishes_shared_layout_and_implicit_geometry() {
+        let mut wheels = Wheels::default();
+        wheels.wheels[0].slots[1].label = "自定入口".into();
+        wheels.wheels[0]
+            .copy_layout_to_application(None, "通用")
+            .unwrap();
+        let item = group(&["自定入口"]);
+        let candidate = |wheels: &Wheels| {
+            let mut choices = Catalog::new(wheels, &[]).choices(&item);
+            assert_eq!(choices.len(), 1);
+            choices.remove(0)
+        };
+        let shared = candidate(&wheels);
+        let mut resized = wheels.clone();
+        resized.wheels[0].slots.pop();
+        wheels.wheels[0].slots[1].label = "另一个入口".into();
+        for changed in [candidate(&resized), candidate(&wheels)] {
+            assert_eq!(shared.origin, changed.origin);
+            assert_eq!(shared.action, changed.action);
+            assert_ne!(shared, changed);
+        }
     }
 
     #[test]
@@ -261,8 +442,10 @@ mod tests {
         );
         assert_eq!(choices[2].action, chrome_links::LINKS[1].action());
         assert_eq!(choices[2].origin, "Chrome · 内置网页复制");
+        assert!(choices.iter().all(|choice| choice.wheel_source.is_none()));
         let mut visited = Vec::new();
-        catalog.visit(&aliases, |action| visited.push(action.clone()));
+        let count = catalog.visit(&aliases, |action| visited.push(action.clone()));
+        assert_eq!(count, Multiplicity::Multiple);
         assert_eq!(
             visited,
             choices

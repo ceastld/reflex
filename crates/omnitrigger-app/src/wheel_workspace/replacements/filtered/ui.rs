@@ -110,6 +110,7 @@ impl Workspace {
         if choices.is_empty() {
             return panel.child(caption("暂无候选，请返回保留或省去此项。"));
         }
+        panel = panel.when_some(overview::comparison(choices), |el, note| el.child(note));
         if row.group.count > 1
             && choices.iter().any(|choice| {
                 row.group
@@ -227,8 +228,8 @@ impl Workspace {
             }
             return item;
         }
-        let mut matched = false;
-        catalog.visit(group, |_| matched = true);
+        let preview = Preview::for_group(catalog, group, |_| {});
+        let matched = preview.count != Multiplicity::None;
         let mut segments = theme::segments();
         for (id, label, omit) in [
             ("filtered-keep", "保留", false),
@@ -263,13 +264,18 @@ impl Workspace {
         let detail = if group.individual {
             format!("{} · {}", group.label, group.provider())
         } else {
-            format!("{} · {}", group.provider(), group.layouts.join("、"))
+            group.source_hint()
         };
-        item = item
-            .child(caption(detail).w_full())
-            .child(segments.child(replace));
+        item = item.child(caption(detail).w_full());
+        if !replacing {
+            item = item.when_some(preview.note(), |el, note| el.child(note));
+        }
+        item = item.child(segments.child(replace));
         if let Pick::Replace(choice) = &row.pick {
-            item = item.child(caption(format!("改为 {}", action_detail(&choice.action))).w_full());
+            item = item.child(lines(
+                format!("改为 {}", compare::compact(&choice.action)),
+                choice.origin.clone(),
+            ));
         }
         item
     }

@@ -1,9 +1,16 @@
 mod batch;
 mod catalog;
+mod compare;
 mod filtered;
 mod location;
+mod overview;
 
-use self::{batch::Batch, catalog::Catalog};
+use self::{
+    batch::Batch,
+    catalog::{Catalog, Multiplicity},
+    compare::step_summary,
+    overview::{ListFilter, Preview},
+};
 use super::{chrome_links, preset_action, WheelScope, WHEEL_PRESETS};
 use crate::{
     action_detail, button, caption, card,
@@ -385,12 +392,14 @@ struct Candidate {
     title: String,
     origin: String,
     from_binding: bool,
+    wheel_source: Option<Box<catalog::WheelSource>>,
     action: ActionSpec,
 }
 
-/// 仅展示当前配置允许选择的候选。这里不连接插件，也不试运行动作。
+/// 概览计入所有候选，可用性只统计当前布局允许的候选。这里不连接插件或试运行动作。
 #[derive(Default)]
 struct Offer {
+    preview: Preview,
     matched: bool,
     compatible: bool,
     available: bool,
@@ -407,7 +416,7 @@ impl Offer {
     ) -> Self {
         let mut offer = Self::default();
         let excludes_chrome = group.excludes_chrome(scenes);
-        catalog.visit(group, |action| {
+        offer.preview = Preview::for_group(catalog, group, |action| {
             // 不适配的候选仍可查看，但不能影响其他可选方案的依赖提示。
             if excludes_chrome && chrome_links::needs_chrome_page(action) {
                 offer.matched = true;
@@ -450,21 +459,10 @@ fn candidates(wheels: &Wheels, bindings: &[Binding], group: &ExternalGroup) -> V
     Catalog::new(wheels, bindings).choices(group)
 }
 
-fn step_summary(step: &LocalStep) -> String {
-    if let LocalStep::WebSearch { url, .. } = step {
-        if let Ok(target) = url::Url::parse(url) {
-            if let Some(host) = target.host_str() {
-                return format!("网页搜索 · {host}");
-            }
-        }
-    }
-    step.description()
-}
-
 #[derive(Default)]
 pub(crate) struct ReplacementPanel {
     all_layouts: bool,
-    matching_only: bool,
+    filter: ListFilter,
     review: Option<Review>,
     batch: Option<Batch>,
     filtered: Option<filtered::Draft>,
@@ -487,10 +485,7 @@ impl ReplacementPanel {
             return batch.scroll_id();
         }
         match &self.review {
-            None if self.all_layouts && self.matching_only => "wheel-external-all-matches",
-            None if self.all_layouts => "wheel-external-all",
-            None if self.matching_only => "wheel-external-matches",
-            None => "wheel-external-list",
+            None => self.filter.scroll_id(self.all_layouts),
             Some(review) if review.choice.is_some() => "wheel-external-confirm",
             Some(_) => "wheel-external-choices",
         }
@@ -641,7 +636,7 @@ impl Workspace {
         }
         let next_panel = ReplacementPanel {
             all_layouts: panel.all_layouts,
-            matching_only: panel.matching_only,
+            filter: panel.filter,
             ..Default::default()
         };
         let mut proposed = self.wheels.clone();
@@ -736,7 +731,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let scope = state.scope(self.wheel_scope.as_ref());
-        let matching_only = state.matching_only;
+        let filter = state.filter;
         let current = match &self.wheel_scope {
             Some(WheelScope::App(_)) => "仅当前应用",
             Some(WheelScope::Scene(_)) => "仅当前场景",
@@ -754,7 +749,7 @@ impl Workspace {
                         if let Some(panel) = &mut this.wheel_replacements {
                             if panel.review.is_none() && panel.all_layouts != all {
                                 panel.all_layouts = all;
-                                panel.matching_only = false;
+                                panel.filter = ListFilter::All;
                                 cx.notify();
                             }
                         }
@@ -778,6 +773,10 @@ impl Workspace {
             })
             .collect();
         let matched = offers.iter().filter(|offer| offer.matched).count();
+        let multiple = offers
+            .iter()
+            .filter(|offer| offer.preview.multiple())
+            .count();
         let available = offers.iter().filter(|offer| offer.available).count();
         let count: usize = groups.iter().map(|group| group.count).sum();
         let mut list = list
@@ -805,34 +804,27 @@ impl Workspace {
                         )
                     }),
             )
-            .child(caption("筛选另存会新建轮盘，原轮盘和呼出组合不变。"))
-            .when(matched > 0 || matching_only, |list| {
-                list.child(
-                    small(button(
-                        "external-filter",
-                        if matching_only {
-                            "显示范围内的全部动作"
-                        } else {
-                            "只看有候选的动作"
-                        },
-                        Tone::Secondary,
-                        true,
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(panel) = &mut this.wheel_replacements {
-                            panel.matching_only = !panel.matching_only;
-                            cx.notify();
-                        }
-                    })),
-                )
+            .child(
+                caption(if filter == ListFilter::All {
+                    "筛选另存会新建轮盘，原轮盘和呼出组合不变。"
+                } else {
+                    "仅筛选下方列表。另存和批量替换仍按所选范围处理。"
+                })
+                .w_full(),
+            )
+            .when(matched > 0 || filter != ListFilter::All, |list| {
+                list.child(self.external_filters(filter, multiple, cx))
             });
+        if !offers.iter().any(|offer| filter.includes(offer)) {
+            return list.child(caption("此筛选下没有动作，可切回“全部”查看。"));
+        }
         for (index, (group, offer)) in groups.into_iter().zip(offers).enumerate() {
-            if matching_only && !offer.matched {
+            if !filter.includes(&offer) {
                 continue;
             }
             let id = wheel.id.clone();
             let hint = offer.hint(self.test_data);
-            let detail = format!("{} · {}", group.provider(), group.layouts.join("、"));
+            let detail = group.source_hint();
             list = list.child(
                 card()
                     .id(("external-group", index as u64))
@@ -841,15 +833,20 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|s| s.border_color(rgb(theme::ACCENT)))
                     .tooltip(theme::text_tooltip(detail.clone().into()))
-                    .child(lines(
-                        format!(
-                            "{}. {} · {} 格 · {hint}",
-                            index + 1,
-                            group.label,
-                            group.count
-                        ),
-                        detail,
-                    ))
+                    .child(
+                        stack()
+                            .gap(px(4.))
+                            .child(lines(
+                                format!(
+                                    "{}. {} · {} 格 · {hint}",
+                                    index + 1,
+                                    group.label,
+                                    group.count
+                                ),
+                                detail,
+                            ))
+                            .when_some(offer.preview.note(), |el, note| el.child(note)),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let Some(wheel) = this.wheels.wheels.iter().find(|w| w.id == id) else {
                             return;
@@ -882,7 +879,7 @@ impl Workspace {
             .child(caption(group.scope.description()).w_full())
             .child(lines(
                 format!("{} · {} 格", group.label, group.count),
-                group.provider(),
+                group.source_hint(),
             ));
         if let Some(choice) = &review.choice {
             let unavailable = self.group_unavailable(group, &choice.action);
@@ -932,7 +929,7 @@ impl Workspace {
             } else {
                 panel = panel
                     .child(section_title("替换候选 · 点击预览"))
-                    .child(caption("名称相同也可能效果不同，请核对步骤。"));
+                    .when_some(overview::comparison(&choices), |el, note| el.child(note));
             }
             for (i, choice) in choices.into_iter().enumerate() {
                 let unavailable = self.group_unavailable(group, &choice.action);

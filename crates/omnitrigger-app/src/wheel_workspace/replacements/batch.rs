@@ -264,15 +264,11 @@ impl Workspace {
                     .child(format!("{} · {} 格", group.label, group.count)),
             );
             if !confirming {
-                item = item.child(
-                    caption(format!(
-                        "{} · 槽位 {}{}",
-                        group.provider(),
-                        group.first_slot,
-                        if group.count > 1 { " 等" } else { "" }
-                    ))
-                    .w_full(),
-                );
+                item = item
+                    .child(caption(group.source_hint()).w_full())
+                    .when_some(overview::comparison(&row.choices), |el, note| {
+                        el.child(note)
+                    });
             }
             if confirming {
                 for (layout, slots) in layouts(&batch.wheel) {
@@ -295,6 +291,7 @@ impl Workspace {
             } else if row.choices.is_empty() {
                 item = item.child(caption("暂无候选，保留原动作。"));
             }
+            let focus = compare::focus(&row.choices);
             for (choice_index, choice) in row.choices.iter().enumerate() {
                 let selected = row.selected == Some(choice_index);
                 if confirming && !selected {
@@ -347,8 +344,12 @@ impl Workspace {
                                 .child(select),
                         )
                         .child(caption(choice.origin.clone()).w_full());
-                    if eaclip_choice(&choice.action) == Some(Verb::Bookmarks) {
-                        content = content.child(caption(chrome_links::BOOKMARK_HINT).w_full());
+                    if matches!(choice.action, ActionSpec::Local(_)) {
+                        content = content
+                            .child(caption(compare::compact_at(&choice.action, focus)).w_full());
+                    }
+                    if let Some(verb) = eaclip_choice(&choice.action) {
+                        content = content.child(caption(eaclip_summary(verb)).w_full());
                     }
                     if let Some(reason) = unavailable {
                         content = content
