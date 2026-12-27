@@ -194,6 +194,24 @@ struct DragPlacement {
     scale: f32,
 }
 
+fn wheel_window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        kind: WindowKind::PopUp,
+        is_resizable: false,
+        is_minimizable: false,
+        is_movable: false,
+        // 仅关闭 focus 仍可能在创建时短暂抢走前台，导致 Hook 取消本次拖拽。
+        // 首次显示也必须等原生窗口设置好不激活样式，再按触发点定位。
+        focus: false,
+        show: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("OmniTrigger.Wheel".into()),
+        ..Default::default()
+    }
+}
+
 pub(super) const RING_NAMES: [&str; 3] = ["内圈", "中圈", "外圈"];
 
 /// 顶部显示与“更改”使用同一条绑定。全都停用时仍可打开原绑定修改。
@@ -1663,6 +1681,22 @@ impl Workspace {
         }
     }
 
+    pub(super) fn prewarm_drag_wheel(&mut self, cx: &mut Context<Self>) {
+        if self.wheel_window.is_some()
+            || !self.triggers.bindings().iter().any(|binding| {
+                binding.enabled
+                    && matches!(binding.spec.activation, Activation::Drag { .. })
+                    && matches!(binding.action, ActionSpec::ShowWheel(_))
+            })
+        {
+            return;
+        }
+        // 只准备隐藏窗口。前台、布局和拖拽起点仍在命中时确定，失败后可在呼出时重试。
+        if let Err(error) = self.prepare_wheel(cx) {
+            self.error = Some(error);
+        }
+    }
+
     fn prepare_wheel(
         &mut self,
         cx: &mut Context<Self>,
@@ -1675,31 +1709,16 @@ impl Workspace {
         let bounds = Bounds::centered(None, size(px(WHEEL_SIZE), px(WHEEL_SIZE)), cx);
         let mut preparation_error = None;
         let wheel = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: None,
-                    kind: WindowKind::PopUp,
-                    is_resizable: false,
-                    is_minimizable: false,
-                    is_movable: false,
-                    focus: false,
-                    show: true,
-                    window_background: WindowBackgroundAppearance::Transparent,
-                    app_id: Some("OmniTrigger.Wheel".into()),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    match HasWindowHandle::window_handle(&*window).map(|handle| handle.as_raw()) {
-                        Ok(RawWindowHandle::Win32(handle)) => {
-                            preparation_error =
-                                omnitrigger_windows::prepare_wheel_window(handle.hwnd.get()).err();
-                        }
-                        _ => preparation_error = Some("无法取得轮盘窗口句柄。".into()),
+            .open_window(wheel_window_options(bounds), |window, cx| {
+                match HasWindowHandle::window_handle(&*window).map(|handle| handle.as_raw()) {
+                    Ok(RawWindowHandle::Win32(handle)) => {
+                        preparation_error =
+                            omnitrigger_windows::prepare_wheel_window(handle.hwnd.get()).err();
                     }
-                    cx.new(|cx| RadialWheel::new(requests, wake, window, cx))
-                },
-            )
+                    _ => preparation_error = Some("无法取得轮盘窗口句柄。".into()),
+                }
+                cx.new(|cx| RadialWheel::new(requests, wake, window, cx))
+            })
             .map_err(|error| format!("准备轮盘失败：{error}"))?;
         if let Some(error) = preparation_error {
             let _ = wheel.update(cx, |_, window, _| window.remove_window());
@@ -2208,6 +2227,13 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_wheel_waits_for_native_no_activate_show() {
+        let options = wheel_window_options(Bounds::default());
+        assert!(!options.show, "创建时显示会在不激活样式生效前打断拖拽");
+        assert!(!options.focus);
+    }
 
     #[test]
     fn finds_the_editor_cell_for_legacy_application_and_scene_slots() {

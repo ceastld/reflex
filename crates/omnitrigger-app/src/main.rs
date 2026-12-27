@@ -2180,6 +2180,7 @@ impl Workspace {
                     self.send(BackendCommand::SetEnabled(false));
                     self.sync_bindings();
                     self.send(BackendCommand::SetEnabled(!self.paused));
+                    self.prewarm_drag_wheel(cx);
                 }
                 BackendEvent::RecordingProgress(held) => self.recording_held = held,
                 BackendEvent::Recorded(spec) => {
