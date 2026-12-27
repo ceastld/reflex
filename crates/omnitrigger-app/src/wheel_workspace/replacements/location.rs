@@ -16,6 +16,21 @@ pub(super) fn slot_position(index: usize, slot: &WheelSlot) -> String {
     }
 }
 
+pub(super) fn slot_location(layout: Option<&str>, index: usize, slot: &WheelSlot) -> String {
+    let layout = match layout {
+        Some("@desktop") => "桌面",
+        Some(app) => app,
+        None => "通用",
+    };
+    let position = slot_position(index, slot);
+    let scene = slot
+        .scene
+        .as_ref()
+        .map(|name| format!(" · 场景 {name}"))
+        .unwrap_or_default();
+    format!("{layout} · {position}{scene}")
+}
+
 // 同一页的按钮共享一份快照，避免按格子重复复制整套布局。
 struct Source {
     wheel: WheelDefinition,
@@ -31,7 +46,7 @@ impl Source {
     }
 }
 
-fn location_key(
+pub(super) fn location_key(
     wheel: &WheelDefinition,
     layout: Option<&str>,
     index: usize,

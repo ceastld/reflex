@@ -425,6 +425,14 @@ impl Workspace {
             )
     }
 
+    fn choose_editor_scope(&mut self, scope: Option<WheelScope>, cx: &mut Context<Self>) {
+        if self.inventory_open() {
+            self.switch_inventory_scope(scope, cx);
+        } else {
+            self.set_wheel_scope(scope, cx);
+        }
+    }
+
     fn wheel_scene_hint(
         &self,
         wheel: &WheelDefinition,
@@ -455,7 +463,7 @@ impl Workspace {
                     .tooltip(theme::text_tooltip(target.into()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(process) = &application {
-                            this.set_wheel_scope(Some(WheelScope::App(process.clone())), cx);
+                            this.choose_editor_scope(Some(WheelScope::App(process.clone())), cx);
                         } else {
                             this.wheel_scope_open = true;
                             this.wheel_scope_scroll.scroll_to_item(1);
@@ -533,7 +541,7 @@ impl Workspace {
                         .hover(|style| style.bg(rgb(theme::SURFACE)))
                         .child(name)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_wheel_scope(choice.clone(), cx)
+                            this.choose_editor_scope(choice.clone(), cx);
                         })),
                 );
             }
@@ -685,7 +693,9 @@ impl Workspace {
             .justify_between()
             .gap(px(12.))
             .child(div().text_size(px(12.)).text_color(rgb(FAINT)).child(
-                if self.wheel_replacements.is_some() || self.wheel_layout_copy.is_some() {
+                if self.inventory_open() {
+                    "只读核对"
+                } else if self.wheel_replacements.is_some() || self.wheel_layout_copy.is_some() {
                     "确认后保存"
                 } else {
                     "改动自动保存"
@@ -949,26 +959,45 @@ impl Workspace {
                         )
                     })),
             )
-            .when(externals > 0, |el| {
-                el.child(
-                    button(
-                        "wheel-dependencies",
-                        format!("外部动作 · 全部共 {externals} 格"),
-                        Tone::Secondary,
-                        can_edit,
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        button(
+                            "wheel-inventory-open",
+                            "动作清单",
+                            Tone::Secondary,
+                            can_edit,
+                        )
+                        .flex_1()
+                        .when(can_edit, |button| {
+                            button.on_click(cx.listener(|this, _, _, cx| {
+                                this.open_inventory(cx);
+                            }))
+                        }),
                     )
-                    .when(can_edit, |button| {
-                        button.on_click(cx.listener(|this, _, _, cx| {
-                            this.process_picker.close(cx);
-                            this.wheel_reset_pending = None;
-                            this.wheel_replacements = Some(Default::default());
-                            this.smooth_scroll.cancel("wheel-editor-content");
-                            this.reset_external_scroll();
-                            cx.notify();
-                        }))
+                    .when(externals > 0, |el| {
+                        el.child(
+                            button(
+                                "wheel-dependencies",
+                                format!("外部动作 · 全盘 {externals} 格"),
+                                Tone::Secondary,
+                                can_edit,
+                            )
+                            .when(can_edit, |button| {
+                                button.on_click(cx.listener(|this, _, _, cx| {
+                                    this.process_picker.close(cx);
+                                    this.wheel_reset_pending = None;
+                                    this.wheel_replacements = Some(Default::default());
+                                    this.smooth_scroll.cancel("wheel-editor-content");
+                                    this.reset_external_scroll();
+                                    cx.notify();
+                                }))
+                            }),
+                        )
                     }),
-                )
-            })
+            )
             .child(divider())
             .child(
                 div()

@@ -2,6 +2,7 @@ mod batch;
 mod catalog;
 mod compare;
 mod filtered;
+mod inventory;
 mod location;
 mod overview;
 
@@ -467,6 +468,7 @@ fn candidates(wheels: &Wheels, bindings: &[Binding], group: &ExternalGroup) -> V
 pub(crate) struct ReplacementPanel {
     all_layouts: bool,
     filter: ListFilter,
+    inventory: Option<inventory::Inventory>,
     review: Option<Review>,
     batch: Option<Batch>,
     filtered: Option<filtered::Draft>,
@@ -482,6 +484,9 @@ impl ReplacementPanel {
     }
 
     pub(crate) fn scroll_id(&self) -> &'static str {
+        if self.inventory.is_some() {
+            return "wheel-inventory";
+        }
         if let Some(draft) = &self.filtered {
             return draft.scroll_id();
         }
@@ -686,6 +691,7 @@ impl Workspace {
             return self.external_batch(batch, cx);
         }
         let title = match &state.review {
+            None if state.inventory.is_some() => "动作清单",
             None => "外部动作",
             Some(review) if review.choice.is_some() => "核对替换",
             Some(_) => "选择替换动作",
@@ -762,6 +768,10 @@ impl Workspace {
                             if panel.review.is_none() && panel.all_layouts != all {
                                 panel.all_layouts = all;
                                 panel.filter = ListFilter::All;
+                                let scope = panel.scope(this.wheel_scope.as_ref());
+                                if let Some(inventory) = &mut panel.inventory {
+                                    inventory.set_scope(scope);
+                                }
                                 this.reset_external_scroll();
                                 cx.notify();
                             }
@@ -772,6 +782,9 @@ impl Workspace {
         let list = stack()
             .child(ranges)
             .child(caption(scope.description()).w_full());
+        if let Some(inventory) = &state.inventory {
+            return list.child(self.inventory_list(inventory, wheel, &scope, cx));
+        }
         let groups = scope.external_groups(wheel);
         if groups.is_empty() {
             return list.child(caption("所选范围内没有外部动作。"));

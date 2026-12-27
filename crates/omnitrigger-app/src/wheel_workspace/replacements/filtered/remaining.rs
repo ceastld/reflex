@@ -56,21 +56,6 @@ impl Remaining {
     }
 }
 
-pub(super) fn slot_location(layout: Option<&str>, index: usize, slot: &WheelSlot) -> String {
-    let layout = match layout {
-        Some("@desktop") => "桌面",
-        Some(app) => app,
-        None => "通用",
-    };
-    let position = slot_position(index, slot);
-    let scene = slot
-        .scene
-        .as_ref()
-        .map(|name| format!(" · 场景 {name}"))
-        .unwrap_or_default();
-    format!("{layout} · {position}{scene}")
-}
-
 impl Draft {
     pub(super) fn start_review(&mut self, copy: &WheelDefinition) {
         self.remaining = Remaining::from_copy(copy, &self.scope);

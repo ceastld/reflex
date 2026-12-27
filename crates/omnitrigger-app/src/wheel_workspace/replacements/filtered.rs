@@ -7,9 +7,10 @@ mod tests;
 mod ui;
 
 use super::catalog::PresetKind;
+use super::location::slot_location;
 use super::*;
 use crate::wheel_workspace::filtered_identity;
-use remaining::{slot_location, Area, Remaining};
+use remaining::{Area, Remaining};
 use std::rc::Rc;
 
 const PAGE_SIZE: usize = 12;
