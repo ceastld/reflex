@@ -430,7 +430,7 @@ impl Draft {
         if counts.changed() == 0 {
             return Err("请先省去或替换至少一项外部动作。".into());
         }
-        let catalog = Catalog::new(wheels, bindings).with_scenes(scenes);
+        let catalog = Catalog::new(wheels, bindings);
         let mut presets = preselect::PresetChoices::new(&catalog);
         let mut copy = self.source.clone();
         copy.id = id;
@@ -446,7 +446,7 @@ impl Draft {
                 Pick::Replace(choice) | Pick::Preset(_, choice) => {
                     let current = if let Pick::Preset(kind, _) = row.pick {
                         preselect::allows_layout(group, &choice.action)
-                            && presets.get(kind, group, scenes).as_deref() == Some(choice.as_ref())
+                            && presets.get(kind, group).as_deref() == Some(choice.as_ref())
                     } else {
                         catalog
                             .choices_up_to(group, MAX_CHOICES)

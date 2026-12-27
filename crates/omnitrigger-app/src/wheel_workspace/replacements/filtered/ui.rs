@@ -25,8 +25,7 @@ fn location(wheel: &WheelDefinition, group: &ExternalGroup) -> String {
 
 impl Workspace {
     fn open_filtered_row(&mut self, index: usize, by_cell: bool, cx: &mut Context<Self>) {
-        let catalog =
-            Catalog::new(&self.wheels, self.triggers.bindings()).with_scenes(&self.wheel_scenes);
+        let catalog = Catalog::new(&self.wheels, self.triggers.bindings());
         if let Some(draft) = self
             .wheel_replacements
             .as_mut()
@@ -546,7 +545,7 @@ impl Workspace {
                 }),
             );
         }
-        let catalog = (!review).then(|| self.replacement_catalog());
+        let catalog = (!review).then(|| Catalog::new(&self.wheels, self.triggers.bindings()));
         let pages = draft.pages();
         if pages > 1 {
             panel = panel.child(self.filtered_pager(draft, 0, cx));

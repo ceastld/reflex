@@ -254,9 +254,6 @@ pub(super) enum Preset {
     OpenSelection,
 }
 
-pub(super) const PDF_EDITOR: &str = "pdfxedit.exe";
-pub(super) const PDF_BOOKMARK: (&str, Preset) = ("书签", Preset::Keys("Ctrl+B"));
-
 pub(super) const WHEEL_PRESETS: [(&str, Preset); 14] = [
     ("复制", Preset::Keys("Ctrl+C")),
     ("粘贴", Preset::Keys("Ctrl+V")),
@@ -276,19 +273,6 @@ pub(super) const WHEEL_PRESETS: [(&str, Preset); 14] = [
     ("搜索选中", Preset::SearchSelection),
     ("打开选中网址", Preset::OpenSelection),
 ];
-
-/// 专用动作在首位显示，但不改变通用动作的编号。只认仍存在的应用布局。
-pub(super) fn panel_presets(
-    wheel: &WheelDefinition,
-    scope: Option<&WheelScope>,
-) -> impl Iterator<Item = (usize, (&'static str, Preset))> {
-    let pdf = matches!(scope, Some(WheelScope::App(process))
-        if process.eq_ignore_ascii_case(PDF_EDITOR)
-            && wheel.app_overrides.iter().any(|app| &app.process == process));
-    pdf.then_some((WHEEL_PRESETS.len(), PDF_BOOKMARK))
-        .into_iter()
-        .chain(WHEEL_PRESETS.into_iter().enumerate())
-}
 
 pub(super) fn preset_action(preset: &Preset) -> ActionSpec {
     use crate::selection_actions::SelectionAction;
@@ -1240,26 +1224,9 @@ impl Workspace {
     }
 
     pub(super) fn put_wheel_preset(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.recording
-            || self.wheels_error.is_some()
-            || (self.wheel_slot_selected.is_some() && !self.wheel_replacing)
-        {
-            return;
+        if let Some((label, preset)) = WHEEL_PRESETS.get(index) {
+            self.put_wheel_action((*label).into(), preset_action(preset), cx);
         }
-        let Some(selected) = self.selected_wheel_index() else {
-            return;
-        };
-        let wheel = &self.wheels.wheels[selected];
-        let scope = self.wheel_scope_for(wheel);
-        if scope != self.wheel_scope {
-            return;
-        }
-        let Some((_, (label, preset))) =
-            panel_presets(wheel, scope.as_ref()).find(|(id, _)| *id == index)
-        else {
-            return;
-        };
-        self.put_wheel_action(label.into(), preset_action(&preset), cx);
     }
 
     pub(super) fn put_wheel_eaclip(&mut self, verb: crate::eaclip::Verb, cx: &mut Context<Self>) {
@@ -2953,65 +2920,6 @@ mod tests {
     fn presets_parse() {
         for (_, preset) in &WHEEL_PRESETS {
             preset_action(preset);
-        }
-    }
-
-    #[test]
-    fn pdf_bookmark_is_first_only_in_the_existing_application_and_keeps_other_ids_stable() {
-        let mut wheel = Wheels::default().wheels.remove(0);
-        let process = "PDFXEdit.EXE";
-        for name in [process, "pdfxedit", "chrome.exe", "@desktop"] {
-            wheel.copy_layout_to_application(None, name).unwrap();
-        }
-        let scope = WheelScope::App(process.into());
-        let common: Vec<_> = WHEEL_PRESETS
-            .iter()
-            .enumerate()
-            .map(|(i, (name, _))| (i, *name))
-            .collect();
-        let entries = |wheel: &WheelDefinition, scope: Option<&WheelScope>| {
-            panel_presets(wheel, scope)
-                .map(|(i, (name, _))| (i, name))
-                .collect::<Vec<_>>()
-        };
-        let pdf = entries(&wheel, Some(&scope));
-        assert_eq!(pdf[0], (WHEEL_PRESETS.len(), "书签"));
-        assert_eq!(&pdf[1..], common.as_slice());
-        assert_eq!(entries(&wheel, None), common);
-        for other in [
-            WheelScope::App("pdfxedit".into()),
-            WheelScope::App("chrome.exe".into()),
-            WheelScope::App("@desktop".into()),
-            WheelScope::Scene("pdfxedit".into()),
-        ] {
-            assert_eq!(entries(&wheel, Some(&other)), common);
-        }
-        wheel.remove_application_layout(process).unwrap();
-        assert_eq!(entries(&wheel, Some(&scope)), common);
-    }
-
-    #[test]
-    fn pdf_bookmark_fills_empty_cells_and_replaces_only_the_selected_layout() {
-        let mut wheel = Wheels::default().wheels.remove(0);
-        wheel.copy_layout_to_application(None, PDF_EDITOR).unwrap();
-        let scope = WheelScope::App(PDF_EDITOR.into());
-        let shared = wheel.slots.clone();
-        let (_, (label, preset)) = panel_presets(&wheel, Some(&scope)).next().unwrap();
-        let action = preset_action(&preset);
-        assert_eq!(
-            action,
-            ActionSpec::SendShortcut(ShortcutAction::new(vec![0xa2, 0x42]))
-        );
-        for cell in [(1, 2), (0, 0)] {
-            let mut view = scope_view(&wheel, Some(&scope), &none());
-            put_action(&mut view, cell, label.into(), action.clone()).unwrap();
-            store_view(&mut wheel, Some(&scope), view, &none()).unwrap();
-            let view = scope_view(&wheel, Some(&scope), &none());
-            let slot = &view.slots[slot_at(&view, cell.0, cell.1).unwrap()];
-            assert_eq!(slot.label, "书签");
-            assert_eq!(slot.action, action);
-            assert_eq!(view.slots.len(), shared.len() + 1);
-            assert_eq!(wheel.slots, shared);
         }
     }
 

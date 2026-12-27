@@ -1,8 +1,8 @@
 //! 自定义轮盘的管理页：轮盘本身就是编辑器，点格子添加或修改动作；保存与验证由应用层统一处理。
 use crate::theme::rgb;
 use crate::wheel_workspace::{
-    chrome_links, panel_presets, ring_geometry, slot_at, view_geometry, Preset, WheelScope,
-    RING_NAMES,
+    chrome_links, ring_geometry, slot_at, view_geometry, Preset, WheelScope, RING_NAMES,
+    WHEEL_PRESETS,
 };
 use crate::{
     button, caption, icon, small, theme,
@@ -654,7 +654,7 @@ impl Workspace {
             Some(cell) if self.wheel_slot_selected.is_some() && !self.wheel_replacing => {
                 self.wheel_edit_panel(&view, cell, &geometry, can_edit, cx)
             }
-            Some(cell) => self.wheel_add_panel(wheel, cell, &geometry, can_edit, cx),
+            Some(cell) => self.wheel_add_panel(&view, cell, &geometry, can_edit, cx),
             None if self.wheel_replacements.is_some() => self.wheel_external_panel(wheel, cx),
             None => self.wheel_home_panel(wheel, &view, can_edit, cx),
         };
@@ -1271,24 +1271,21 @@ impl Workspace {
     /// 空格子或更换动作：常用动作一键放入，也可填写快捷键、本地动作或复制已有触发器。
     fn wheel_add_panel(
         &self,
-        wheel: &WheelDefinition,
+        view: &WheelDefinition,
         (ring, sector): (u8, u8),
         geometry: &crate::radial_wheel::RingGeometry,
         can_edit: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tint = accent_color(wheel.accent);
+        let tint = accent_color(view.accent);
         let place = format!(
             "{} · {}",
             RING_NAMES[usize::from(ring)],
             direction_name(sector, geometry[usize::from(ring)])
         );
         let mut presets = div().grid().grid_cols(2).gap(px(8.));
-        let replacing = self.wheel_replacing;
-        let target = Rc::new((wheel.id.clone(), self.wheel_scope.clone()));
-        for (index, (name, preset)) in panel_presets(wheel, self.wheel_scope.as_ref()) {
-            let target = Rc::clone(&target);
-            let hint = match &preset {
+        for (index, (name, preset)) in WHEEL_PRESETS.iter().enumerate() {
+            let hint = match preset {
                 Preset::Keys(keys) => *keys,
                 Preset::Window(_) => "窗口",
                 Preset::SearchSelection => "Google",
@@ -1309,7 +1306,7 @@ impl Workspace {
                         matches!(preset, Preset::SearchSelection | Preset::OpenSelection),
                         |el| {
                             let ActionSpec::Selection(action) =
-                                crate::wheel_workspace::preset_action(&preset)
+                                crate::wheel_workspace::preset_action(preset)
                             else {
                                 return el;
                             };
@@ -1327,7 +1324,7 @@ impl Workspace {
                                 )))
                         })
                     })
-                    .child(div().min_w_0().truncate().child(name))
+                    .child(div().min_w_0().truncate().child(*name))
                     .child(
                         div()
                             .flex_none()
@@ -1336,13 +1333,7 @@ impl Workspace {
                             .child(hint),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let (wheel_id, scope) = target.as_ref();
-                        if can_edit
-                            && this.wheel_selected.as_ref() == Some(wheel_id)
-                            && &this.wheel_scope == scope
-                            && this.wheel_cell == Some((ring, sector))
-                            && this.wheel_replacing == replacing
-                        {
+                        if can_edit {
                             this.put_wheel_preset(index, cx);
                         }
                     })),

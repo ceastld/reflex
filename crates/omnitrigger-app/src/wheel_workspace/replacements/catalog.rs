@@ -29,7 +29,6 @@ impl PresetKind {
 
 pub(super) struct Catalog<'a> {
     by_label: HashMap<&'a str, Vec<Saved<'a>>>,
-    scenes: Option<&'a CompiledScenes>,
 }
 
 struct Saved<'a> {
@@ -138,15 +137,7 @@ impl<'a> Catalog<'a> {
                 Origin::Binding(binding.spec.id),
             );
         }
-        Self {
-            by_label,
-            scenes: None,
-        }
-    }
-
-    pub(super) fn with_scenes(mut self, scenes: &'a CompiledScenes) -> Self {
-        self.scenes = Some(scenes);
-        self
+        Self { by_label }
     }
 
     fn matching<'b>(
@@ -185,9 +176,7 @@ impl<'a> Catalog<'a> {
         for saved in self.matching(group) {
             observe(Cow::Borrowed(saved.action));
         }
-        builtins(group, self.scenes, |_, action, _| {
-            observe(Cow::Owned(action))
-        });
+        builtins(group, |_, action, _| observe(Cow::Owned(action)));
         count
     }
 
@@ -207,7 +196,6 @@ impl<'a> Catalog<'a> {
         }
         let label = group.labels.iter().next()?;
         let action = match kind {
-            PresetKind::Native if group.pdf_bookmark(self.scenes) => preset_action(&PDF_BOOKMARK.1),
             PresetKind::Native => native_action(label)?,
             PresetKind::EaClip => unique_action(eaclip_actions(|name| name == label))?,
         };
@@ -232,7 +220,7 @@ impl<'a> Catalog<'a> {
                 return None;
             }
         }
-        builtins(group, self.scenes, |label, action, origin| {
+        builtins(group, |label, action, origin| {
             push(&mut choices, label, &action, &Origin::Builtin(origin));
         });
         (choices.len() <= limit).then_some(choices)
@@ -289,20 +277,9 @@ fn eaclip_actions(contains: impl Fn(&str) -> bool) -> impl Iterator<Item = Built
 }
 
 // 全量列表按预设、EaClip、Chrome 的顺序展示。手选和预选使用相同定义。
-fn builtins(
-    group: &ExternalGroup,
-    scenes: Option<&CompiledScenes>,
-    mut add: impl FnMut(&str, ActionSpec, &'static str),
-) {
+fn builtins(group: &ExternalGroup, mut add: impl FnMut(&str, ActionSpec, &'static str)) {
     for (label, action, origin) in presets(|name| group.labels.contains(name)) {
         add(label, action, origin);
-    }
-    if group.pdf_bookmark(scenes) {
-        add(
-            PDF_BOOKMARK.0,
-            preset_action(&PDF_BOOKMARK.1),
-            "PDF-XChange Editor · 原窗口快捷键",
-        );
     }
     for (label, action, origin) in eaclip_actions(|name| group.labels.contains(name)) {
         add(label, action, origin);
@@ -581,15 +558,10 @@ mod tests {
         moved.wheels[1].slots[0].position.as_mut().unwrap().ring = 1;
         for mut stale in [renamed, scoped, moved] {
             let before = stale.clone();
-            assert!(review
-                .apply(&mut stale, 0, &[], &CompiledScenes::default(), |_| None)
-                .is_err());
+            assert!(review.apply(&mut stale, 0, &[], |_| None).is_err());
             assert_eq!(stale, before);
         }
-        assert_eq!(
-            review.apply(&mut wheels, 0, &[], &CompiledScenes::default(), |_| None),
-            Ok(1)
-        );
+        assert_eq!(review.apply(&mut wheels, 0, &[], |_| None), Ok(1));
         assert_eq!(wheels.wheels[0].slots[0].action, ActionSpec::ShowSearch);
     }
 

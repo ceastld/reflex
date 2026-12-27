@@ -12,7 +12,7 @@ use self::{
     location::slot_position,
     overview::{ListFilter, Preview},
 };
-use super::{chrome_links, preset_action, WheelScope, PDF_BOOKMARK, PDF_EDITOR, WHEEL_PRESETS};
+use super::{chrome_links, preset_action, WheelScope, WHEEL_PRESETS};
 use crate::{
     action_detail, button, caption, card,
     eaclip::{Verb, WHEEL_VERBS},
@@ -204,25 +204,6 @@ impl ExternalGroup {
     fn mismatch(&self, scenes: &CompiledScenes, action: &ActionSpec) -> Option<&'static str> {
         (chrome_links::needs_chrome_page(action) && self.excludes_chrome(scenes))
             .then_some(chrome_links::PAGE_ONLY)
-    }
-
-    // 仅为原来就属于编辑器专属布局的“书签”提供快捷键建议。
-    // 不能用场景名称推断应用，也不能把用户已保存的 Ctrl+B 一律视作 PDF 操作。
-    fn pdf_bookmark(&self, scenes: Option<&CompiledScenes>) -> bool {
-        self.labels.len() == 1
-            && self.labels.contains(PDF_BOOKMARK.0)
-            && !self.layouts.is_empty()
-            && self
-                .layouts
-                .iter()
-                .all(|layout| layout.eq_ignore_ascii_case(PDF_EDITOR))
-            && self.scenes.iter().all(|name| {
-                scenes.is_some_and(|scenes| {
-                    crate::wheel_scenes::scene_scope(scenes, name).is_ok_and(|scope| {
-                        scope.matches(Some(PDF_EDITOR), omnitrigger_core::WindowRole::Application)
-                    })
-                })
-            })
     }
 
     fn provider(&self) -> String {
@@ -472,7 +453,7 @@ impl Offer {
     }
 }
 
-#[cfg(test)]
+/// 已保存的动作优先于预设。不同位置的同一动作只列一次，同名但步骤不同则分别列出。
 fn candidates(wheels: &Wheels, bindings: &[Binding], group: &ExternalGroup) -> Vec<Candidate> {
     Catalog::new(wheels, bindings).choices(group)
 }
@@ -522,7 +503,6 @@ impl Review {
         wheels: &mut Wheels,
         index: usize,
         bindings: &[Binding],
-        scenes: &CompiledScenes,
         unavailable: impl FnOnce(&ActionSpec) -> Option<String>,
     ) -> Result<usize, String> {
         let choice = self.choice.as_ref().ok_or("请先选择替换动作。")?;
@@ -532,10 +512,7 @@ impl Review {
                 .scope
                 .external_groups(&self.wheel)
                 .contains(&self.group)
-            || !Catalog::new(wheels, bindings)
-                .with_scenes(scenes)
-                .choices(&self.group)
-                .contains(choice)
+            || !candidates(wheels, bindings, &self.group).contains(choice)
         {
             return Err("轮盘或候选动作已更改，请返回重新选择。".into());
         }
@@ -624,10 +601,6 @@ fn candidate_summary(choice: &Candidate, unavailable: Option<&str>) -> Div {
 }
 
 impl Workspace {
-    fn replacement_catalog(&self) -> Catalog<'_> {
-        Catalog::new(&self.wheels, self.triggers.bindings()).with_scenes(&self.wheel_scenes)
-    }
-
     fn group_unavailable(&self, group: &ExternalGroup, action: &ActionSpec) -> Option<String> {
         group
             .mismatch(&self.wheel_scenes, action)
@@ -666,13 +639,9 @@ impl Workspace {
             ..Default::default()
         };
         let mut proposed = self.wheels.clone();
-        match review.apply(
-            &mut proposed,
-            index,
-            self.triggers.bindings(),
-            &self.wheel_scenes,
-            |action| self.group_unavailable(&review.group, action),
-        ) {
+        match review.apply(&mut proposed, index, self.triggers.bindings(), |action| {
+            self.group_unavailable(&review.group, action)
+        }) {
             Ok(count) => {
                 let from_binding = review
                     .choice
@@ -793,7 +762,7 @@ impl Workspace {
         if groups.is_empty() {
             return list.child(caption("所选范围内没有外部动作。"));
         }
-        let catalog = self.replacement_catalog();
+        let catalog = Catalog::new(&self.wheels, self.triggers.bindings());
         let offers: Vec<_> = groups
             .iter()
             .map(|group| {
@@ -953,7 +922,7 @@ impl Workspace {
                     }),
                 );
         } else {
-            let choices = self.replacement_catalog().choices(group);
+            let choices = candidates(&self.wheels, self.triggers.bindings(), group);
             if choices.is_empty() {
                 panel = panel.child(caption("暂无候选。可在轮盘中手动更换或移除原动作。"));
             } else {
@@ -1255,9 +1224,7 @@ mod tests {
             group,
             choice: Some(choice),
         };
-        assert!(review
-            .apply(&mut wheels, 0, &[], &CompiledScenes::default(), |_| None)
-            .is_err());
+        assert!(review.apply(&mut wheels, 0, &[], |_| None).is_err());
         assert_eq!(wheels, original);
     }
 
@@ -1302,7 +1269,7 @@ mod tests {
                 };
                 // 即便界面检查失效，底层也不能只写入排在前面的通用与 Chrome 格子。
                 assert_eq!(
-                    review.apply(&mut wheels, 0, &[], &CompiledScenes::default(), |_| None),
+                    review.apply(&mut wheels, 0, &[], |_| None),
                     Err(chrome_links::PAGE_ONLY.into())
                 );
                 assert_eq!(wheels, before);
@@ -1368,10 +1335,7 @@ mod tests {
             group,
             choice: choices.pop(),
         };
-        assert_eq!(
-            review.apply(&mut wheels, 0, &[], &CompiledScenes::default(), |_| None),
-            Ok(1)
-        );
+        assert_eq!(review.apply(&mut wheels, 0, &[], |_| None), Ok(1));
         let slot = &wheels.wheels[0].slots[0];
         assert_eq!(slot.label, "打开网页");
         assert_eq!(
@@ -1397,15 +1361,10 @@ mod tests {
                 choice: choices.pop(),
             };
             assert!(review
-                .apply(&mut wheels, 0, &[], &CompiledScenes::default(), |_| Some(
-                    "连接器未安装".into()
-                ))
+                .apply(&mut wheels, 0, &[], |_| Some("连接器未安装".into()))
                 .is_err());
             assert_eq!(wheels.wheels[0], review.wheel);
-            assert_eq!(
-                review.apply(&mut wheels, 0, &[], &CompiledScenes::default(), |_| None),
-                Ok(1)
-            );
+            assert_eq!(review.apply(&mut wheels, 0, &[], |_| None), Ok(1));
             assert_eq!(wheels.wheels[0].slots[0].action, expected);
             assert_eq!(wheels.wheels[0].slots[0].label, *name);
         }
@@ -1445,18 +1404,13 @@ mod tests {
                 group,
                 choice: choices.pop(),
             };
-            let blocked = review.apply(&mut wheels, 0, &[], &CompiledScenes::default(), |action| {
+            let blocked = review.apply(&mut wheels, 0, &[], |action| {
                 assert_eq!(action, &expected);
                 Some("EaClip 已停用".into())
             });
             assert_eq!(blocked, Err("EaClip 已停用".into()));
             assert_eq!(wheels, original);
-            assert_eq!(
-                review
-                    .apply(&mut wheels, 0, &[], &CompiledScenes::default(), |_| None)
-                    .unwrap(),
-                1
-            );
+            assert_eq!(review.apply(&mut wheels, 0, &[], |_| None).unwrap(), 1);
             assert_eq!(wheels.wheels[0].slots[0].action, expected);
         }
         for label in ["重开其他窗口", "云笔记", "同步笔记", "新建笔记并分享"] {
@@ -1556,16 +1510,9 @@ mod tests {
         };
         let mut proposed = wheels.clone();
         proposed.wheels[2].slots[0].action = search("edited.example");
-        assert!(review
-            .apply(&mut proposed, 0, &[], &CompiledScenes::default(), |_| None)
-            .is_err());
+        assert!(review.apply(&mut proposed, 0, &[], |_| None).is_err());
         proposed.wheels[2] = wheels.wheels[2].clone();
-        assert_eq!(
-            review
-                .apply(&mut proposed, 0, &[], &CompiledScenes::default(), |_| None)
-                .unwrap(),
-            4
-        );
+        assert_eq!(review.apply(&mut proposed, 0, &[], |_| None).unwrap(), 4);
         assert_eq!(proposed.wheels[0].slots[0].action, search("two.example"));
         assert_eq!(proposed.wheels[1..], wheels.wheels[1..]);
     }
@@ -1589,40 +1536,14 @@ mod tests {
             group,
             choice: Some(choice),
         };
-        assert!(review
-            .apply(
-                &mut wheels,
-                0,
-                &bindings,
-                &CompiledScenes::default(),
-                |_| None
-            )
-            .is_err());
-        assert!(review
-            .apply(&mut wheels, 1, &[], &CompiledScenes::default(), |_| None)
-            .is_err());
+        assert!(review.apply(&mut wheels, 0, &bindings, |_| None).is_err());
+        assert!(review.apply(&mut wheels, 1, &[], |_| None).is_err());
         assert_eq!(wheels, original);
         let mut changed = original.clone();
         changed.wheels[1].app_overrides[0].slots[0].label = "新名称".into();
-        assert!(review
-            .apply(
-                &mut changed,
-                1,
-                &bindings,
-                &CompiledScenes::default(),
-                |_| None
-            )
-            .is_err());
+        assert!(review.apply(&mut changed, 1, &bindings, |_| None).is_err());
         assert_eq!(
-            review
-                .apply(
-                    &mut wheels,
-                    1,
-                    &bindings,
-                    &CompiledScenes::default(),
-                    |_| None
-                )
-                .unwrap(),
+            review.apply(&mut wheels, 1, &bindings, |_| None).unwrap(),
             4
         );
         assert_eq!(wheels.wheels[0], original.wheels[0]);
