@@ -1468,6 +1468,7 @@ pub fn editor_stage(
     selected: Option<(u8, u8)>,
     hovered: Option<(u8, u8)>,
     moving: bool,
+    read_only: bool,
     ready: impl Fn(usize) -> bool,
     size: f32,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -1536,6 +1537,7 @@ pub fn editor_stage(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(if ready { theme::TEXT } else { theme::TEXT_DIM }))
                     .child(definition.slots[slot].label.clone()),
+                None if read_only => continue,
                 None => div()
                     .text_size(px(16.))
                     .font_weight(FontWeight::LIGHT)
@@ -1563,6 +1565,8 @@ pub fn editor_stage(
     let hub_radius = EDITOR_HUB * scale;
     let (title, subtitle) = if moving {
         ("移动中".into(), "点目标格子")
+    } else if read_only {
+        (definition.name.clone(), "仅预览")
     } else {
         (definition.name.clone(), "点选格子")
     };

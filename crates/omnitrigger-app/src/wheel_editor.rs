@@ -166,6 +166,9 @@ impl Workspace {
         let stage = (height - overhead)
             .min(width - PANEL_WIDTH - 262.)
             .clamp(STAGE_RANGE.0, STAGE_RANGE.1);
+        if let Some(picker) = &self.chrome_picker {
+            return self.render_chrome_picker(picker, stage, cx);
+        }
         if let Some((preview, view)) = self
             .wheel_preview
             .as_ref()
@@ -788,7 +791,7 @@ impl Workspace {
     }
 
     /// 三圈全部格子都可点击；空格显示“＋”，移动中点目标格完成移动。
-    fn wheel_cell_stage(
+    pub(crate) fn wheel_cell_stage(
         &self,
         view: &WheelDefinition,
         geometry: &crate::radial_wheel::RingGeometry,
@@ -805,20 +808,28 @@ impl Workspace {
                 .map_or(self.wheel_cell, |preview| preview.selected),
             self.wheel_hover,
             self.wheel_preview.is_none() && self.wheel_moving,
+            self.chrome_picker.is_some(),
             |index| {
-                view.slots
-                    .get(index)
-                    .is_some_and(|slot| self.wheel_editor_unavailable(&slot.action).is_none())
+                view.slots.get(index).is_some_and(|slot| {
+                    if self.chrome_picker.is_some() {
+                        self.action_unavailable_reason(&slot.action).is_none()
+                    } else {
+                        self.wheel_editor_unavailable(&slot.action).is_none()
+                    }
+                })
             },
             size,
             bounds.clone(),
         );
+        if self.chrome_picker.is_some() {
+            return div().id("chrome-picker-stage").flex_none().child(stage);
+        }
         let geometry = *geometry;
         let hover_bounds = bounds.clone();
         div()
             .id("wheel-cell-stage")
             .flex_none()
-            .cursor_pointer()
+            .when(can_edit, |el| el.cursor_pointer())
             .child(stage)
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 let cell = hover_bounds.get().and_then(|stage| {
@@ -1219,6 +1230,17 @@ impl Workspace {
             .child(common)
             .child(self.single_process_input("wheel-pick-process", &self.wheel_copy_target, cx));
         let input = self.wheel_copy_target.read(cx).text_ref().trim();
+        let panel = panel.when(self.can_begin_chrome_picker(cx), |el| {
+            el.child(
+                small(button(
+                    "choose-chrome-actions",
+                    "挑选 Chrome 动作…",
+                    Tone::Secondary,
+                    true,
+                ))
+                .on_click(cx.listener(|this, _, _, cx| this.begin_chrome_picker(cx))),
+            )
+        });
         if input.is_empty() || !can_edit {
             return panel.when(
                 can_edit && self.wheel_reset_pending.is_none() && self.has_layout_targets(),

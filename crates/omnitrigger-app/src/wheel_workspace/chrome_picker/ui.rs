@@ -1,0 +1,346 @@
+use super::{Picker, SCROLL};
+use crate::{
+    button, caption, icon, small, theme,
+    wheel_workspace::{position_slots, view_geometry},
+    ActionSpec, Context, Div, Icon, Tone, Workspace,
+};
+use gpui::{div, prelude::*, px, FontWeight};
+use std::rc::Rc;
+
+impl Workspace {
+    fn change_chrome_pick(&mut self, shown: &Rc<Picker>, index: usize, cx: &mut Context<Self>) {
+        if self.recording || !self.picker_shown(shown) {
+            return;
+        }
+        let Some(choice) = shown.choices.get(index) else {
+            return;
+        };
+        if !shown.picks()[index] && self.can_choose_chrome_action(choice).is_err() {
+            return;
+        }
+        if let Some(picker) = self.chrome_picker.as_mut() {
+            Rc::make_mut(picker).toggle(index);
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    fn chrome_picker_modes(&self, picker: &Rc<Picker>, cx: &mut Context<Self>) -> Div {
+        let current = if picker.has_layout() {
+            "补到空位"
+        } else {
+            "添加专属布局"
+        };
+        let mut bar = div().flex().flex_none().gap(px(6.));
+        for (separate, title) in [(false, current), (true, "独立新轮盘")] {
+            let active = separate == picker.separate;
+            let shown = picker.clone();
+            let tone = if active {
+                Tone::Primary
+            } else {
+                Tone::Secondary
+            };
+            bar = bar.child(
+                small(button(
+                    ("chrome-mode", usize::from(separate)),
+                    title,
+                    tone,
+                    true,
+                ))
+                .flex_1()
+                .when(!active, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.recording && this.picker_shown(&shown) {
+                            if let Some(picker) = this.chrome_picker.as_mut() {
+                                Rc::make_mut(picker).separate = separate;
+                                this.error = None;
+                                this.smooth_scroll.reset(SCROLL);
+                                cx.notify();
+                            }
+                        }
+                    }))
+                }),
+            );
+        }
+        bar
+    }
+
+    fn chrome_picker_choices(&self, picker: &Rc<Picker>, cx: &mut Context<Self>) -> Div {
+        let mut list = div().flex().flex_col().gap(px(13.));
+        let mut start = 0;
+        while start < picker.choices.len() {
+            let group = picker.choices[start].group;
+            let end = start
+                + picker.choices[start..]
+                    .iter()
+                    .take_while(|choice| choice.group == group)
+                    .count();
+            let mut grid = div().grid().grid_cols(2).gap(px(6.));
+            for index in start..end {
+                let choice = &picker.choices[index];
+                let picked = picker.picks()[index];
+                let present = picker.present(choice);
+                let unavailable = self.can_choose_chrome_action(choice).err();
+                let enabled = !present && (picked || unavailable.is_none());
+                let note = picker.reminder(choice);
+                let hint = if present {
+                    "普通格中已有相同动作，不会重复添加。".into()
+                } else if let Some(reason) = unavailable {
+                    reason
+                } else if matches!(note, Some("同名" | "近似")) {
+                    format!(
+                        "原布局中有同名或近似名称的动作。勾选会另占空格，原动作保留。{}",
+                        choice.hint
+                    )
+                } else {
+                    choice.hint.to_owned()
+                };
+                let shown = picker.clone();
+                let tint = if picked {
+                    theme::ACCENT_2
+                } else {
+                    theme::BORDER_HI
+                };
+                grid = grid.child(
+                    div()
+                        .id(("pick-chrome", index))
+                        .min_w_0()
+                        .h(px(34.))
+                        .px(px(8.))
+                        .rounded(px(7.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .bg(theme::rgb(if picked {
+                            theme::SURFACE_HI
+                        } else {
+                            theme::SURFACE
+                        }))
+                        .when(!enabled, |el| el.opacity(0.6))
+                        .tooltip(theme::text_tooltip(hint.into()))
+                        .child(
+                            div()
+                                .size(px(15.))
+                                .rounded(px(4.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .border_1()
+                                .border_color(theme::rgb(tint))
+                                .when(picked, |el| el.child(icon(Icon::Check, 12., tint))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .child(choice.label),
+                        )
+                        .when_some(note, |el, note| el.child(caption(note).flex_none()))
+                        .when(enabled, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.bg(theme::rgb(theme::SURFACE_HI)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.change_chrome_pick(&shown, index, cx)
+                                }))
+                        }),
+                );
+            }
+            let hint = match group {
+                "选区搜索" => Some("选中文字会发送到 Google，可在格子里改站点。"),
+                "Chrome 连接器" if !self.browser_connector_ui.installed() => {
+                    Some("可先选好，运行前请在扩展页连接 Chrome。")
+                }
+                "Chrome 连接器" => Some("链接会写入剪贴板。无痕打开会重新加载网址。"),
+                "EaClip" if self.test_data => Some("测试档不连接日常 EaClip。"),
+                "EaClip" => Some("需要启用 EaClip。网页收藏还需要 Chrome 连接器。"),
+                _ => None,
+            };
+            list = list.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(group),
+                    )
+                    .child(grid)
+                    .when_some(hint, |el, text| el.child(caption(text).w_full())),
+            );
+            start = end;
+        }
+        list
+    }
+
+    pub(crate) fn render_chrome_picker(
+        &self,
+        picker: &Rc<Picker>,
+        stage: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut view = crate::wheels::WheelDefinition {
+            id: picker.source.id.clone(),
+            name: "Chrome".into(),
+            accent: if picker.separate {
+                crate::wheels::WheelAccent::Mint
+            } else {
+                picker.source.accent
+            },
+            slots: Vec::new(),
+            app_overrides: Vec::new(),
+        };
+        let (slots, problem) = match picker.slots() {
+            Ok(slots) => (slots, None),
+            Err(error) => (picker.original().to_vec(), Some(error)),
+        };
+        view.slots = slots
+            .into_iter()
+            .filter(|slot| slot.scene.is_none())
+            .collect();
+        position_slots(&mut view.slots);
+        let reason = problem.or_else(|| {
+            picker
+                .choices
+                .iter()
+                .zip(picker.picks())
+                .filter(|(_, picked)| **picked)
+                .find_map(|(choice, _)| self.can_choose_chrome_action(choice).err())
+        });
+        let can_save = !self.recording
+            && self.wheels_error.is_none()
+            && reason.is_none()
+            && picker.count() > 0;
+        let status = if picker.separate {
+            "新轮盘的 Chrome 布局只放所选动作，需另设呼出组合。通用布局为复制、粘贴、全选和撤销。"
+        } else if picker.has_layout() {
+            "只向空位添加。原动作和场景格保留，同名格也不会替换。左侧只展示普通格。"
+        } else {
+            "为当前轮盘添加 Chrome 布局。原有呼出范围和其他布局不变。"
+        };
+        let verb = if picker.separate {
+            "新建轮盘"
+        } else if picker.has_layout() {
+            "补充动作"
+        } else {
+            "添加布局"
+        };
+        let mut preview = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Chrome 布局预览"),
+            );
+        if view.slots.is_empty() {
+            preview = preview.child(caption("在右侧勾选要放入的动作。"));
+        } else {
+            preview = preview.child(self.wheel_cell_stage(
+                &view,
+                &view_geometry(&view),
+                stage,
+                false,
+                cx,
+            ));
+        }
+        let needs_connector = view
+            .slots
+            .iter()
+            .any(|s| matches!(s.action, ActionSpec::Browser(_)));
+        preview = preview.child(caption(status).max_w(px(stage))).when(
+            needs_connector && !self.browser_connector_ui.installed(),
+            |el| el.child(caption("灰色网页动作需连接 Chrome 后使用。").max_w(px(stage))),
+        );
+        let shown = picker.clone();
+        let cancel = picker.clone();
+        let options = div()
+            .id(SCROLL)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pr(px(6.))
+            .child(self.chrome_picker_choices(picker, cx));
+        let panel = div()
+            .w(px(360.))
+            .flex_none()
+            .h_full()
+            .min_h_0()
+            .pl(px(22.))
+            .border_l_1()
+            .border_color(theme::rgb(theme::BORDER))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(px(19.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("挑选 Chrome 动作"),
+            )
+            .child(self.chrome_picker_modes(picker, cx))
+            .child(self.smooth_scroll.wrap(SCROLL, options).with_scrollbar())
+            .when_some(reason.or_else(|| self.error.clone()), |el, why| {
+                el.child(
+                    caption(why)
+                        .text_color(theme::rgb(theme::DANGER_TEXT))
+                        .w_full(),
+                )
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        button("chrome-picker-cancel", "取消", Tone::Secondary, true).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if this.picker_shown(&cancel) {
+                                    this.chrome_picker = None;
+                                    this.wheel_hover = None;
+                                    this.smooth_scroll.cancel(SCROLL);
+                                    this.error = None;
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        button(
+                            "chrome-picker-save",
+                            format!("{verb} · {} 格", picker.count()),
+                            Tone::Primary,
+                            can_save,
+                        )
+                        .flex_1()
+                        .when(can_save, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.save_chrome_picker(&shown, cx)
+                            }))
+                        }),
+                    ),
+            );
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .flex()
+            .gap(px(18.))
+            .p(px(20.))
+            .child(preview)
+            .child(panel)
+    }
+}

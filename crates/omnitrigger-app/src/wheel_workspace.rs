@@ -3,6 +3,7 @@
 mod app_scene_tests;
 mod application;
 pub(super) mod chrome_links;
+pub(super) mod chrome_picker;
 pub(super) mod history;
 pub(super) mod layout_copy;
 pub(super) mod replacements;
@@ -959,6 +960,7 @@ impl Workspace {
     }
 
     pub(super) fn replace_wheels(&mut self, wheels: Wheels, cx: &mut Context<Self>) {
+        self.chrome_picker = None;
         self.wheel_history_change = None;
         self.wheel_reset_pending = None;
         self.wheel_layout_copy = None;
@@ -1136,6 +1138,7 @@ impl Workspace {
 
     /// 按选中格子同步槽位序号与面板输入。
     fn load_wheel_cell(&mut self, cx: &mut Context<Self>) {
+        self.chrome_picker = None;
         self.wheel_history_change = None;
         self.wheel_reset_pending = None;
         self.wheel_replacements = None;
