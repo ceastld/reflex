@@ -74,21 +74,26 @@ pub(super) fn slot_location(layout: Option<&str>, index: usize, slot: &WheelSlot
 impl Draft {
     pub(super) fn start_review(&mut self, copy: &WheelDefinition) {
         self.remaining = Remaining::from_copy(copy, &self.scope);
+        self.selection_page = self.page;
         self.step = Step::Review;
         self.page = 0;
     }
 
-    pub(super) fn open_remaining(&mut self, area: Area) {
+    pub(super) fn open_remaining(&mut self, area: Area) -> bool {
         let review_page = match self.step {
             Step::Review => self.page,
-            Step::Remaining { review_page, .. } => review_page,
-            _ => return,
+            Step::Remaining {
+                area: current,
+                review_page,
+            } if current != area => review_page,
+            _ => return false,
         };
         if self.remaining.rows(area).is_empty() {
-            return;
+            return false;
         }
         self.step = Step::Remaining { area, review_page };
         self.page = 0;
+        true
     }
 
     pub(super) fn can_save(&self) -> bool {

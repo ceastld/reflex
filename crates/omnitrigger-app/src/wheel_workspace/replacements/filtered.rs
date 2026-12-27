@@ -120,6 +120,13 @@ enum Step {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PagePosition {
+    view: &'static str,
+    group: Option<usize>,
+    page: usize,
+}
+
 pub(super) struct Draft {
     source: WheelDefinition,
     scope: ReplacementScope,
@@ -128,6 +135,8 @@ pub(super) struct Draft {
     rows: Vec<Row>,
     step: Step,
     page: usize,
+    // 核对按逐格决定分页，不能从核对页序号反推进入前的组页。
+    selection_page: usize,
     remaining: Remaining,
 }
 
@@ -188,6 +197,7 @@ impl Draft {
             rows,
             step: Step::Select,
             page: 0,
+            selection_page: 0,
             remaining: Remaining::default(),
         })
     }
@@ -247,6 +257,32 @@ impl Draft {
         self.row_count().div_ceil(PAGE_SIZE)
     }
 
+    fn page_position(&self) -> PagePosition {
+        PagePosition {
+            view: self.scroll_id(),
+            group: match self.step {
+                Step::Cells(index) => Some(index),
+                _ => None,
+            },
+            page: self.page,
+        }
+    }
+
+    fn turn_page(&mut self, from: PagePosition, next: bool) -> bool {
+        // 旧页的回调不能影响新页，尤其不能从筛选页跳过核对首页。
+        if self.page_position() != from || matches!(self.step, Step::Candidates { .. }) {
+            return false;
+        }
+        if next && self.page + 1 < self.pages() {
+            self.page += 1;
+        } else if !next && self.page > 0 {
+            self.page -= 1;
+        } else {
+            return false;
+        }
+        true
+    }
+
     fn back(&mut self) {
         match self.step {
             Step::Candidates { parent, .. } => self.step = parent.map_or(Step::Select, Step::Cells),
@@ -257,7 +293,7 @@ impl Draft {
             Step::Review => {
                 self.remaining = Remaining::default();
                 self.step = Step::Select;
-                self.page = self.page.min(self.pages() - 1);
+                self.page = self.selection_page;
             }
             Step::Remaining { review_page, .. } => {
                 self.step = Step::Review;
@@ -544,6 +580,7 @@ impl Workspace {
             Ok(draft) => {
                 panel.filtered = Some(draft);
                 self.error = None;
+                self.reset_external_scroll();
             }
             Err(error) => self.error = Some(error),
         }
@@ -581,6 +618,7 @@ impl Workspace {
                 self.error = None;
                 if let Some(draft) = self.filtered_mut() {
                     draft.start_review(&copy);
+                    self.reset_external_scroll();
                 }
             }
             Ok(copy) => {

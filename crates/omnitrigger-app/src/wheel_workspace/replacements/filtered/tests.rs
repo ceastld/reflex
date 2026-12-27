@@ -776,10 +776,17 @@ fn split_pages_preserve_the_selected_cell_and_review_every_decision() {
     assert_eq!(draft.bulk_counts(), (2 * PAGE_SIZE - 1, 0));
     assert!(matches!(draft.rows[0].pick, Pick::Omit));
     draft.set_omitted(None, true);
-    draft.step = Step::Review;
+    draft.start_review(&build(&draft, &wheels, &[]).unwrap());
     assert_eq!(draft.row_count(), 2 * PAGE_SIZE + 1);
     assert_eq!(draft.pages(), 3);
-    draft.page = 2;
+    let first = draft.page_position();
+    assert!(!draft.turn_page(first, false));
+    assert!(draft.turn_page(first, true));
+    assert!(!draft.turn_page(first, true));
+    assert!(!draft.can_save());
+    assert!(draft.turn_page(draft.page_position(), true));
+    assert!(!draft.turn_page(draft.page_position(), true));
+    assert!(draft.can_save());
     draft.set_omitted(None, false);
     let copy = build(&draft, &wheels, &[]).unwrap();
     assert_eq!(copy.slots.len(), 1);
@@ -1259,6 +1266,54 @@ fn fully_filtered_copy_has_no_remaining_view() {
 }
 
 #[test]
+fn returning_from_review_restores_selection_page_instead_of_reusing_review_page() {
+    let mut wheels = Wheels::default();
+    wheels.wheels[0].slots = (0..=PAGE_SIZE)
+        .map(|index| WheelSlot {
+            label: "搜索选中".into(),
+            action: external(&index.to_string(), None),
+            position: Some(WheelPosition {
+                ring: 0,
+                sector: index as u8,
+                sectors: 16,
+                half_step: false,
+            }),
+            scene: None,
+        })
+        .collect();
+    wheels.wheels[0].validate().unwrap();
+    let mut draft = Draft::new(&wheels, 0, ReplacementScope::All, &[]).unwrap();
+    assert!(draft.turn_page(draft.page_position(), true));
+    let original = draft.scroll_id();
+    draft.set_omitted(Some(PAGE_SIZE), false);
+    draft.set_omitted(Some(0), true);
+    let preview = build(&draft, &wheels, &[]).unwrap();
+    draft.start_review(&preview);
+    assert_eq!(draft.page, 0);
+    assert!(draft.open_remaining(Area::Inside));
+    assert!(!draft.open_remaining(Area::Inside));
+    draft.back();
+    assert_eq!(draft.page, 0);
+    assert!(!draft.can_save());
+    draft.back();
+    assert_eq!(draft.page, 1);
+    assert_eq!(draft.scroll_id(), original);
+    assert!(matches!(draft.rows[PAGE_SIZE].pick, Pick::ManualKeep));
+    assert!(matches!(draft.rows[0].pick, Pick::Omit));
+    assert_eq!(build(&draft, &wheels, &[]).unwrap(), preview);
+
+    // 再从筛选首页开始，即使核对翻到末页，返回时也应回到首页。
+    assert!(draft.turn_page(draft.page_position(), false));
+    let list = draft.page_position();
+    draft.start_review(&preview);
+    assert!(!draft.turn_page(list, true));
+    assert!(!draft.can_save());
+    assert!(draft.turn_page(draft.page_position(), true));
+    draft.back();
+    assert_eq!(draft.page, 0);
+}
+
+#[test]
 fn remaining_pages_cannot_save_or_skip_the_original_review_page() {
     let mut wheels = Wheels::default();
     let source = &mut wheels.wheels[0];
@@ -1296,13 +1351,15 @@ fn remaining_pages_cannot_save_or_skip_the_original_review_page() {
         (Area::Inside, PAGE_SIZE + 1),
         (Area::Outside, PAGE_SIZE + 2),
     ] {
-        draft.open_remaining(area);
+        assert!(draft.open_remaining(area));
         assert!(matches!(draft.step, Step::Remaining { review_page: 1, .. }));
         assert_eq!(
             (draft.page, draft.row_count(), draft.pages()),
             (0, count, 2)
         );
-        draft.page = 1;
+        assert!(draft.turn_page(draft.page_position(), true));
+        assert!(!draft.open_remaining(area));
+        assert_eq!(draft.page, 1);
         assert!(!draft.can_save());
         draft.set_omitted(None, true);
     }

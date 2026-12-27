@@ -130,6 +130,7 @@ impl Workspace {
             self.wheel_scope.as_ref(),
             &Catalog::new(&self.wheels, self.triggers.bindings()),
         ));
+        self.reset_external_scroll();
         cx.notify();
     }
 
@@ -163,6 +164,7 @@ impl Workspace {
                     .any(|choice| choice.from_binding);
                 if self.commit_replacements(proposed, from_binding, cx) {
                     self.wheel_replacements = Some(ReplacementPanel::default());
+                    self.reset_external_scroll();
                     self.status = format!("已替换当前布局的 {count} 格，保留名称、位置和场景。");
                 }
             }
@@ -192,6 +194,7 @@ impl Workspace {
             b.on_click(cx.listener(|this, _, _, cx| {
                 if let Some(batch) = this.batch_mut() {
                     batch.confirming = true;
+                    this.reset_external_scroll();
                     cx.notify();
                 }
             }))
@@ -435,6 +438,40 @@ mod tests {
             &Catalog::new(&wheels, &bindings),
         );
         (wheels, bindings, batch)
+    }
+
+    #[test]
+    fn resetting_a_new_detail_or_review_does_not_target_its_parent_list() {
+        let (_, _, batch) = fixture();
+        let mut panel = ReplacementPanel::default();
+        let list = panel.scroll_id();
+        panel.review = Some(Review {
+            wheel: batch.wheel.clone(),
+            group: batch.rows[0].group.clone(),
+            choice: None,
+        });
+        let choices = panel.scroll_id();
+        panel.review.as_mut().unwrap().choice = Some(batch.rows[0].choices[0].clone());
+        let confirm = panel.scroll_id();
+        panel.review.as_mut().unwrap().choice = None;
+        assert_eq!(panel.scroll_id(), choices);
+        panel.review = None;
+        assert_eq!(panel.scroll_id(), list);
+
+        panel.batch = Some(batch);
+        let select = panel.scroll_id();
+        panel.batch.as_mut().unwrap().toggle(0, 0);
+        assert_eq!(panel.scroll_id(), select);
+        panel.batch.as_mut().unwrap().confirming = true;
+        let review = panel.scroll_id();
+        panel.batch.as_mut().unwrap().confirming = false;
+        assert_eq!(panel.scroll_id(), select);
+        panel.batch = None;
+        assert_eq!(panel.scroll_id(), list);
+        assert_eq!(
+            HashSet::from([list, choices, confirm, select, review]).len(),
+            5
+        );
     }
 
     #[test]

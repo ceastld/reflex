@@ -1,6 +1,8 @@
 //! 副本筛选页一次只展开一个调用的候选；分页、返回和核对均不写配置。
 use super::*;
 
+const DISCARDED: &str = "已退出筛选，未另存副本。";
+
 fn location(wheel: &WheelDefinition, group: &ExternalGroup) -> String {
     if !group.individual {
         return group.layouts.join("、");
@@ -26,6 +28,9 @@ impl Workspace {
                 draft.open_choices(index, &catalog)
             }
             .err();
+            if self.error.is_none() {
+                self.reset_external_scroll();
+            }
             cx.notify();
         }
     }
@@ -39,7 +44,11 @@ impl Workspace {
             Step::Remaining { .. } => "剩余外部动作",
         };
         let details = matches!(step, Step::Remaining { .. });
-        let back = if details { "返回核对" } else { "返回" };
+        let back = match step {
+            Step::Select => "返回列表",
+            Step::Remaining { .. } => "返回核对",
+            _ => "返回",
+        };
         div()
             .flex()
             .items_center()
@@ -51,6 +60,7 @@ impl Workspace {
                             if let Some(draft) = &mut panel.filtered {
                                 if matches!(draft.step, Step::Select) {
                                     panel.filtered = None;
+                                    this.status = DISCARDED.into();
                                 } else {
                                     draft.back();
                                 }
@@ -69,9 +79,10 @@ impl Workspace {
             )
             .when(!details, |header| {
                 header.child(
-                    small(button("filtered-close", "取消", Tone::Ghost, true)).on_click(
+                    small(button("filtered-close", "取消另存", Tone::Ghost, true)).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.wheel_replacements = None;
+                            this.status = DISCARDED.into();
                             this.error = None;
                             cx.notify();
                         }),
@@ -369,6 +380,7 @@ impl Workspace {
 
     fn filtered_pager(&self, draft: &Draft, position: usize, cx: &mut Context<Self>) -> Div {
         let pages = draft.pages();
+        let from = draft.page_position();
         let mut pager = div().flex().items_center().justify_between();
         for (id, label, next, active) in [
             ("filtered-prev", "上一页", false, draft.page > 0),
@@ -380,12 +392,11 @@ impl Workspace {
             pager = pager.child(
                 small(button((id, position), label, Tone::Secondary, active)).when(active, |el| {
                     el.on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(draft) = this.filtered_mut() {
-                            draft.page = if next {
-                                (draft.page + 1).min(pages - 1)
-                            } else {
-                                draft.page.saturating_sub(1)
-                            };
+                        if this
+                            .filtered_mut()
+                            .is_some_and(|draft| draft.turn_page(from, next))
+                        {
+                            this.reset_external_scroll();
                             cx.notify();
                         }
                     }))
@@ -393,6 +404,16 @@ impl Workspace {
             );
         }
         pager
+    }
+
+    fn show_remaining(&mut self, area: Area, cx: &mut Context<Self>) {
+        if self
+            .filtered_mut()
+            .is_some_and(|draft| draft.open_remaining(area))
+        {
+            self.reset_external_scroll();
+            cx.notify();
+        }
     }
 
     fn filtered_remaining(&self, draft: &Draft, area: Area, cx: &mut Context<Self>) -> Div {
@@ -419,10 +440,7 @@ impl Workspace {
                     target != area,
                     |tab| {
                         tab.on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(draft) = this.filtered_mut() {
-                                draft.open_remaining(target);
-                                cx.notify();
-                            }
+                            this.show_remaining(target, cx);
                         }))
                     },
                 ));
@@ -623,10 +641,7 @@ impl Workspace {
                         true,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(draft) = this.filtered_mut() {
-                            draft.open_remaining(area);
-                            cx.notify();
-                        }
+                        this.show_remaining(area, cx);
                     })),
                 );
             }

@@ -156,8 +156,13 @@ impl Workspace {
                     .px(px(4.))
                     .flex_1()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(panel) = &mut this.wheel_replacements {
+                        if let Some(panel) = this
+                            .wheel_replacements
+                            .as_mut()
+                            .filter(|panel| panel.filter != filter)
+                        {
                             panel.filter = filter;
+                            this.reset_external_scroll();
                             cx.notify();
                         }
                     })),

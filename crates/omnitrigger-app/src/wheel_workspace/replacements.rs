@@ -606,6 +606,13 @@ fn candidate_summary(choice: &Candidate, unavailable: Option<&str>) -> Div {
 }
 
 impl Workspace {
+    // 不同分组复用同一滚动区。进入新内容时回到顶部，返回上一级时保留原位置。
+    pub(crate) fn reset_external_scroll(&self) {
+        if let Some(panel) = &self.wheel_replacements {
+            self.smooth_scroll.reset(panel.scroll_id());
+        }
+    }
+
     fn group_unavailable(&self, group: &ExternalGroup, action: &ActionSpec) -> Option<String> {
         group
             .mismatch(&self.wheel_scenes, action)
@@ -654,6 +661,7 @@ impl Workspace {
                     .is_some_and(|choice| choice.from_binding);
                 if self.commit_replacements(proposed, from_binding, cx) {
                     self.wheel_replacements = Some(next_panel);
+                    self.reset_external_scroll();
                     self.status =
                         format!("已替换 {count} 个格子的外部动作，名称、位置和场景已保留。");
                 }
@@ -754,6 +762,7 @@ impl Workspace {
                             if panel.review.is_none() && panel.all_layouts != all {
                                 panel.all_layouts = all;
                                 panel.filter = ListFilter::All;
+                                this.reset_external_scroll();
                                 cx.notify();
                             }
                         }
@@ -869,6 +878,7 @@ impl Workspace {
                                 group: group.clone(),
                                 choice: None,
                             });
+                            this.reset_external_scroll();
                         }
                         cx.notify();
                     })),
@@ -879,6 +889,7 @@ impl Workspace {
 
     fn external_review(&self, review: &Review, cx: &mut Context<Self>) -> Div {
         let group = &review.group;
+        let locations = self.external_locations(review, cx);
         let mut panel = stack()
             .child(caption(group.scope.description()).w_full())
             .child(lines(
@@ -913,6 +924,7 @@ impl Workspace {
                         "复制的动作独立保存，确认后不会执行。"
                     },
                 ))
+                .child(locations)
                 .child(
                     small(button(
                         "external-apply",
@@ -953,13 +965,15 @@ impl Workspace {
                                 .and_then(|panel| panel.review.as_mut())
                             {
                                 review.choice = Some(choice.clone());
+                                this.reset_external_scroll();
                                 cx.notify();
                             }
                         })),
                 );
             }
+            panel = panel.child(locations);
         }
-        panel.child(self.external_locations(review, cx))
+        panel
     }
 }
 

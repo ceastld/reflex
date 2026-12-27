@@ -963,6 +963,7 @@ impl Workspace {
                             this.wheel_reset_pending = None;
                             this.wheel_replacements = Some(Default::default());
                             this.smooth_scroll.cancel("wheel-editor-content");
+                            this.reset_external_scroll();
                             cx.notify();
                         }))
                     }),
