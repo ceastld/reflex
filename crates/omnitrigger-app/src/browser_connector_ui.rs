@@ -45,6 +45,16 @@ impl BrowserConnectorUi {
         self.snapshot.installed && self.snapshot.registered && self.snapshot.enabled
     }
 
+    #[cfg(test)]
+    pub(crate) fn simulate_installed(&mut self, enabled: bool) {
+        self.update_installation(Snapshot {
+            installed: true,
+            registered: true,
+            enabled,
+            ..Snapshot::default()
+        });
+    }
+
     /// 仅当动作可用性改变时才需要重新注册组合，刷新浏览器配置不打断输入。
     fn update_installation(&mut self, snapshot: Snapshot) -> bool {
         let was_installed = self.installed();

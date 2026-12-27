@@ -221,6 +221,10 @@ impl Workspace {
         let old = clipboard(json!({"dataRoot": r"C:\Synthetic Data"}));
         triggers[0].action = old.clone();
         triggers[0].enabled = true;
+        triggers[1].action = ActionSpec::ShowWheel(crate::WheelActionRef {
+            wheel_id: self.wheels.wheels[0].id.clone(),
+        });
+        triggers[1].enabled = true;
         let id = triggers[0].spec.id;
         settings::save_synced_configuration(
             &path,
@@ -274,5 +278,22 @@ impl Workspace {
         triggers[0] = item;
         assert_eq!(settings::load_from(&path).unwrap(), triggers);
         assert_eq!(Wheels::load(&path).unwrap(), saved);
+
+        // 用户先保存快捷键，原轮盘仍旧时，重进首页也能补齐；不同数据目录不合并。
+        copy.save_changes(&path, &saved, &self.wheel_scenes)
+            .unwrap();
+        self.replace_wheels(copy.clone(), cx);
+        self.reload_home(cx);
+        assert!(self.home.draft.is_none());
+        assert!(self.home_wheel_routes(cx).is_some());
+        let mut mixed = source.clone();
+        mixed.app_overrides[0].slots[0].action = clipboard(json!({"dataRoot":"other"}));
+        assert!(self.remaining_history(&mixed).is_none());
+        let remaining = self.remaining_history(&source).unwrap();
+        self.save_direct_wheel(&remaining, cx).unwrap();
+        assert_eq!(Wheels::load(&path).unwrap(), saved);
+        assert!(self.home_wheel_routes(cx).is_none());
+        self.check_layout_saves(cx);
+        assert_eq!(settings::load_from(&path).unwrap(), triggers);
     }
 }

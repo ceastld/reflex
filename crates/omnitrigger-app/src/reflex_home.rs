@@ -879,6 +879,9 @@ impl Workspace {
                 );
             }
         }
+        if !busy && self.home.edit.is_none() && self.home.invalid.is_none() {
+            body = body.children(self.home_wheel_routes(cx));
+        }
         if free {
             let mut bindings: Vec<_> = self.triggers.bindings().iter().collect();
             bindings.sort_by_key(|b| {
