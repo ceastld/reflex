@@ -1,4 +1,4 @@
-use super::{Picker, SCROLL};
+use super::{Picker, SearchSite, SCROLL};
 use crate::{
     button, caption, icon, small, theme,
     wheel_workspace::{position_slots, view_geometry},
@@ -12,7 +12,7 @@ impl Workspace {
         if self.recording || !self.picker_shown(shown) {
             return;
         }
-        let Some(choice) = shown.choices.get(index) else {
+        let Some(choice) = shown.choices().get(index) else {
             return;
         };
         if !shown.picks()[index] && self.can_choose_chrome_action(choice).is_err() {
@@ -65,19 +65,42 @@ impl Workspace {
         bar
     }
 
+    fn chrome_search_sites(
+        picker: &Rc<Picker>,
+        current: SearchSite,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let shown = picker.clone();
+        Self::search_site_tabs(
+            "chrome-search-site",
+            Some(current),
+            cx,
+            move |this, site, cx| {
+                if this.picker_shown(&shown) {
+                    if let Some(picker) = this.chrome_picker.as_mut() {
+                        Rc::make_mut(picker).set_search_site(site);
+                        this.error = None;
+                        cx.notify();
+                    }
+                }
+            },
+        )
+    }
+
     fn chrome_picker_choices(&self, picker: &Rc<Picker>, cx: &mut Context<Self>) -> Div {
         let mut list = div().flex().flex_col().gap(px(13.));
+        let choices = picker.choices();
         let mut start = 0;
-        while start < picker.choices.len() {
-            let group = picker.choices[start].group;
+        while start < choices.len() {
+            let group = choices[start].group;
             let end = start
-                + picker.choices[start..]
+                + choices[start..]
                     .iter()
                     .take_while(|choice| choice.group == group)
                     .count();
             let mut grid = div().grid().grid_cols(2).gap(px(6.));
-            for index in start..end {
-                let choice = &picker.choices[index];
+            for (offset, choice) in choices[start..end].iter().enumerate() {
+                let index = start + offset;
                 let picked = picker.picks()[index];
                 let present = picker.present(choice);
                 let unavailable = self.can_choose_chrome_action(choice).err();
@@ -149,7 +172,10 @@ impl Workspace {
                 );
             }
             let hint = match group {
-                "选区搜索" => Some("选中文字会发送到 Google，可在格子里改站点。"),
+                "选区搜索" if picker.present(&choices[start]) => {
+                    Some("普通格已有相同搜索动作，切到此站点会取消勾选。")
+                }
+                "选区搜索" => Some("运行时会把选中文字发送到所选站点。"),
                 "Chrome 连接器" if !self.browser_connector_ui.installed() => {
                     Some("可先选好，运行前请在扩展页连接 Chrome。")
                 }
@@ -171,6 +197,9 @@ impl Workspace {
                             .child(group),
                     )
                     .child(grid)
+                    .when_some(choices[start].search_site(), |el, site| {
+                        el.child(Self::chrome_search_sites(picker, site, cx))
+                    })
                     .when_some(hint, |el, text| el.child(caption(text).w_full())),
             );
             start = end;
@@ -206,7 +235,7 @@ impl Workspace {
         position_slots(&mut view.slots);
         let reason = problem.or_else(|| {
             picker
-                .choices
+                .choices()
                 .iter()
                 .zip(picker.picks())
                 .filter(|(_, picked)| **picked)

@@ -139,7 +139,7 @@ impl Workspace {
             draft.direct = true;
             let count = draft.preselect(
                 PresetKind::Native,
-                &Catalog::new(&self.wheels, bindings),
+                &Catalog::new(&self.wheels, bindings).for_filter(draft.search_site),
                 &self.wheel_scenes,
                 |action| self.replacement_unavailable(action).is_none(),
             )?;

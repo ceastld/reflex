@@ -146,6 +146,31 @@ mod tests {
     const TEMPLATE: &str = "https://example.test/search?q=%s";
 
     #[test]
+    fn wheel_search_sites_resolve_to_the_displayed_host_and_keep_path_guards() {
+        use crate::selection_actions::{SearchSite, SelectionAction};
+        assert_eq!(SelectionAction::search(), SearchSite::Google.action());
+        assert_eq!(SearchSite::of(&SelectionAction::OpenLinks {}), None);
+        for site in SearchSite::ALL {
+            let action = site.action();
+            action.validate().unwrap();
+            assert_eq!(SearchSite::of(&action), Some(site));
+            assert_eq!(action.detail(), format!("搜索选中 · {}", site.host()));
+            assert_eq!(
+                resolve(" 词 & 1 ", site.template()).unwrap(),
+                Destination::Web(format!(
+                    "https://{}/search?q=%E8%AF%8D%20%26%201",
+                    site.host()
+                ))
+            );
+            assert!(resolve(r"C:\sample\tool.exe", site.template()).is_err());
+            let custom = SelectionAction::SearchOrOpenFile {
+                url: format!("{}&custom=1", site.template()),
+            };
+            assert_eq!(SearchSite::of(&custom), None);
+        }
+    }
+
+    #[test]
     fn encodes_the_complete_query_without_changing_the_site() {
         assert_eq!(
             resolve("  普通词 & 😀  ", TEMPLATE).unwrap(),

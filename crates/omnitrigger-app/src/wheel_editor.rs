@@ -2045,13 +2045,28 @@ impl Workspace {
                     _ => None,
                 },
                 |el, action| {
-                    el.child(caption(action.description())).when(
-                        matches!(
-                            action,
-                            crate::selection_actions::SelectionAction::SearchOrOpenFile { .. }
-                        ),
-                        |el| {
-                            el.child(Self::input_field(
+                    use crate::selection_actions::{SearchSite, SelectionAction};
+                    let SelectionAction::SearchOrOpenFile { .. } = action else {
+                        return el.child(caption(action.description()));
+                    };
+                    let draft = SelectionAction::SearchOrOpenFile { url: self.wheel_search_url.read(cx).text() };
+                    let current = SearchSite::of(&draft);
+                    let hint = if &draft == action {
+                        caption(action.description())
+                    } else if let Err(reason) = draft.validate() {
+                        caption(reason).text_color(rgb(theme::RECORD))
+                    } else {
+                        caption(format!("尚未保存。保存后{}", draft.description())).text_color(rgb(theme::ACCENT_2))
+                    };
+                    el.child(hint.w_full())
+                            .when(can_edit, |el| el.child(Self::search_site_tabs(
+                                "wheel-search-site", current, cx, move |this, site, cx| {
+                                    if this.wheel_cell == Some((ring, sector)) && this.wheels_error.is_none() {
+                                        this.wheel_search_url.update(cx, |input, cx| input.set_text(site.template(), cx));
+                                    }
+                                },
+                            )))
+                            .child(Self::input_field(
                                 "搜索网址",
                                 &self.wheel_search_url,
                                 Some("用 %s 表示搜索词，保存后生效。"),
@@ -2069,8 +2084,6 @@ impl Workspace {
                                     )
                                 }),
                             )
-                        },
-                    )
                 },
             )
             .when(local, |el| {

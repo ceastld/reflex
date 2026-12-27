@@ -40,6 +40,7 @@ pub(super) fn allows_layout(group: &ExternalGroup, action: &ActionSpec) -> bool 
 #[derive(Default)]
 pub(super) struct Pending {
     pub ready: usize,
+    pub search: usize,
     pub waiting: usize,
     pub connector: bool,
     pub names: Vec<String>,
@@ -197,6 +198,10 @@ impl Draft {
                 }
                 if *ready.get_or_insert_with(|| available(action)) {
                     pending.ready += 1;
+                    if matches!(action, ActionSpec::Selection(selection) if SearchSite::of(selection).is_some())
+                    {
+                        pending.search += 1;
+                    }
                 } else {
                     pending.waiting += 1;
                     pending.connector |= page;
@@ -313,7 +318,7 @@ impl Workspace {
             };
             let result = draft.preselect(
                 kind,
-                &Catalog::new(&self.wheels, self.triggers.bindings()),
+                &Catalog::new(&self.wheels, self.triggers.bindings()).for_filter(draft.search_site),
                 &self.wheel_scenes,
                 |action| self.replacement_unavailable(action).is_none(),
             );

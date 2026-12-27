@@ -1,6 +1,7 @@
 use crate::{
     eaclip::Verb,
     plugins::PluginActionRef,
+    selection_actions::SearchSite,
     wheel_workspace::{
         browser_slots,
         chrome_links::{BLANK, INCOGNITO, LINKS},
@@ -17,6 +18,15 @@ pub(super) struct Choice {
     pub hint: &'static str,
     pub ring: u8,
     pub sector: u8,
+}
+
+impl Choice {
+    pub(super) fn search_site(&self) -> Option<SearchSite> {
+        match &self.action {
+            ActionSpec::Selection(action) => SearchSite::of(action),
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn choices() -> Vec<Choice> {
@@ -50,7 +60,7 @@ pub(super) fn choices() -> Vec<Choice> {
         "搜索选中",
         preset_action(&Preset::SearchSelection),
         "选区搜索",
-        "选中文字发往 Google 搜索。支持的单个本地文档路径会直接打开。",
+        "选中文字会发往所选站点。支持的单个本地文档路径会直接打开。",
     );
     let [url, markdown, title_url] = LINKS;
     for (page, hint) in [

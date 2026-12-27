@@ -16,12 +16,13 @@ fn location(wheel: &WheelDefinition, group: &ExternalGroup) -> String {
 
 impl Workspace {
     fn open_filtered_row(&mut self, index: usize, by_cell: bool, cx: &mut Context<Self>) {
-        let catalog = Catalog::new(&self.wheels, self.triggers.bindings());
         if let Some(draft) = self
             .wheel_replacements
             .as_mut()
             .and_then(|panel| panel.filtered.as_mut())
         {
+            let catalog =
+                Catalog::new(&self.wheels, self.triggers.bindings()).for_filter(draft.search_site);
             self.error = if by_cell {
                 draft.open_cells(index, &catalog)
             } else {
@@ -580,6 +581,12 @@ impl Workspace {
             let offers = draft.pending_presets(kind, catalog, &self.wheel_scenes, |action| {
                 self.replacement_unavailable(action).is_none()
             });
+            if kind == PresetKind::Native {
+                panel = panel.when_some(
+                    self.filtered_search_sites(draft, offers.search, cx),
+                    |el, sites| el.child(sites),
+                );
+            }
             if kind == PresetKind::EaClip {
                 let verbs = draft.eaclip_matches(&self.wheel_scenes);
                 if verbs.iter().any(|(_, n)| *n == 0) {
@@ -755,12 +762,17 @@ impl Workspace {
                 format!("副本还会保留 {} 格外部调用。", counts.remaining())
             },
         ));
-        let catalog = (!review).then(|| Catalog::new(&self.wheels, self.triggers.bindings()));
+        let catalog = (!review).then(|| {
+            Catalog::new(&self.wheels, self.triggers.bindings()).for_filter(draft.search_site)
+        });
         if let Some(catalog) = &catalog {
             panel = panel
                 .child(caption("待选格默认保留。点“保留”或“省去”锁定，再点恢复默认。按格名预选和批量省去只处理各页待选格。").w_full())
                 .child(self.filtered_bulk_actions(draft, catalog, cx));
         } else {
+            panel = panel.when_some(self.filtered_search_sites(draft, 0, cx), |el, sites| {
+                el.child(sites)
+            });
             if let Some(area) = draft.remaining.first_area() {
                 panel = panel.child(
                     button(

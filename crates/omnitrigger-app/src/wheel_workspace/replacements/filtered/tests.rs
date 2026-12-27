@@ -893,6 +893,187 @@ fn undoing_presets_preserves_explicit_keeps_omissions_and_manual_reselection() {
 }
 
 #[test]
+fn changing_search_site_only_retargets_automatic_choices_and_future_searches() {
+    use crate::selection_actions::SelectionAction;
+    use PresetKind::Native;
+    use SearchSite::{Google, GoogleHk};
+    let google = ActionSpec::Selection(Google.action());
+    let hk = ActionSpec::Selection(GoogleHk.action());
+    let custom = ActionSpec::Selection(SelectionAction::SearchOrOpenFile {
+        url: format!("{}&custom=1", GoogleHk.template()),
+    });
+    let (mut wheels, mut bindings) = fixture();
+    let app = &mut wheels.wheels[0].app_overrides[0];
+    app.slots = (0..8)
+        .map(|index| WheelSlot {
+            label: if index == 6 {
+                "打开网页"
+            } else {
+                "搜索选中"
+            }
+            .into(),
+            action: if index == 7 {
+                custom.clone()
+            } else {
+                external("same", None)
+            },
+            position: None,
+            scene: None,
+        })
+        .collect();
+    bindings[0].message = "搜索选中".into();
+    bindings[0].action = hk.clone();
+    let original = wheels.clone();
+    let scenes = CompiledScenes::default();
+    let mut draft = Draft::new(&wheels, 0, chrome(), &bindings).unwrap();
+    draft.set_app_only(true, &wheels, &bindings).unwrap();
+    let catalog = Catalog::new(&wheels, &bindings).for_filter(Google);
+    assert_eq!(
+        draft
+            .pending_presets(Native, &catalog, &scenes, |_| true)
+            .search,
+        6
+    );
+    assert_eq!(
+        draft
+            .preselect(Native, &catalog, &scenes, |_| true)
+            .unwrap(),
+        7
+    );
+    draft.open_cells(0, &catalog).unwrap();
+    assert!(draft.set_search_site(GoogleHk, &wheels, &bindings).is_err());
+    for (index, action) in [(1, &google), (2, &custom)] {
+        draft.open_choices(index, &catalog).unwrap();
+        let Step::Candidates { choices, .. } = &draft.step else {
+            panic!()
+        };
+        assert_eq!(choices.len(), 3);
+        draft.choose(choices.iter().position(|c| c.action == *action).unwrap());
+    }
+    draft.set_omitted(Some(3), false);
+    draft.set_omitted(Some(4), true);
+    draft.set_omitted(Some(5), true);
+    draft.set_omitted(Some(5), true);
+    draft.set_omitted(None, true);
+    draft.back();
+    assert_eq!(draft.search_preset_count(), 1);
+    draft.set_search_site(GoogleHk, &wheels, &bindings).unwrap();
+    let catalog = Catalog::new(&wheels, &bindings).for_filter(GoogleHk);
+    assert!(
+        draft.rows[0].decisions()[0]
+            .pick
+            .replacement()
+            .unwrap()
+            .from_binding
+    );
+    assert!(matches!(
+        draft.rows[0].decisions()[3].pick,
+        Pick::ManualKeep
+    ));
+    assert!(matches!(draft.rows[0].decisions()[4].pick, Pick::Omit));
+    assert!(matches!(draft.rows[0].decisions()[5].pick, Pick::BulkOmit));
+    draft.set_omitted(None, false);
+    assert_eq!(
+        draft
+            .pending_presets(Native, &catalog, &scenes, |_| true)
+            .search,
+        1
+    );
+    assert_eq!(
+        draft
+            .preselect(Native, &catalog, &scenes, |_| true)
+            .unwrap(),
+        1
+    );
+    assert_eq!(draft.search_preset_count(), 2);
+    let copy = build(&draft, &wheels, &bindings).unwrap();
+    let slots = &copy.app_overrides[0].slots;
+    assert_eq!(slots.len(), 7);
+    assert_eq!(slots[0].action, hk);
+    assert_eq!(slots[1].action, google);
+    assert_eq!(slots[2].action, custom);
+    assert!(matches!(slots[3].action, ActionSpec::External(_)));
+    assert_eq!(slots[4].action, hk);
+    assert_eq!(
+        slots[5].action,
+        ActionSpec::Selection(SelectionAction::OpenLinks {})
+    );
+    assert_eq!(slots[6].action, custom);
+    draft.start_review(&copy);
+    assert!(draft.set_search_site(Google, &wheels, &bindings).is_err());
+    assert_eq!(draft.search_site, GoogleHk);
+    draft.back();
+    let mut changed = bindings.clone();
+    changed[0].spec.id += 1;
+    assert!(build(&draft, &wheels, &changed).is_err());
+    assert!(draft.set_search_site(Google, &wheels, &changed).is_err());
+    assert_eq!(build(&draft, &wheels, &bindings).unwrap(), copy);
+    draft.set_app_only(false, &wheels, &bindings).unwrap();
+    draft.undo_presets(Native);
+    assert_eq!(draft.search_preset_count(), 0);
+    assert_eq!(
+        draft
+            .preselect(Native, &catalog, &scenes, |_| true)
+            .unwrap(),
+        3
+    );
+    let full = build(&draft, &wheels, &bindings).unwrap();
+    assert_eq!(full.app_overrides[0], copy.app_overrides[0]);
+    assert_eq!(full.app_overrides[1], wheels.wheels[0].app_overrides[1]);
+    assert_eq!(wheels, original);
+    assert_eq!(bindings[0].action, hk);
+}
+
+#[test]
+fn search_switch_preserves_manual_site_when_a_group_splits_and_rejoins() {
+    use SearchSite::{Google, GoogleHk};
+    let (mut wheels, _) = fixture();
+    let app = &mut wheels.wheels[0].app_overrides[0];
+    for slot in &mut app.slots[..2] {
+        slot.label = "搜索选中".into();
+    }
+    let group = chrome().external_groups(&wheels.wheels[0]).remove(0);
+    let normal = Catalog::new(&wheels, &[]);
+    assert_eq!(normal.choices(&group).len(), 1);
+    let filtered = normal.for_filter(GoogleHk);
+    assert_eq!(filtered.choices(&group).len(), 2);
+    assert!(filtered
+        .preset_hint(PresetKind::Native, "搜索选中", 1)
+        .is_none());
+    assert_eq!(
+        filtered.preset_hint(PresetKind::Native, "搜索选中", 2),
+        Some(ActionSpec::Selection(GoogleHk.action()))
+    );
+    let mut draft = Draft::new(&wheels, 0, chrome(), &[]).unwrap();
+    draft.set_search_site(GoogleHk, &wheels, &[]).unwrap();
+    draft
+        .preselect(
+            PresetKind::Native,
+            &filtered,
+            &CompiledScenes::default(),
+            |_| true,
+        )
+        .unwrap();
+    assert_eq!(draft.search_preset_count(), 2);
+    draft.open_cells(0, &filtered).unwrap();
+    draft.open_choices(0, &filtered).unwrap();
+    draft.choose(1);
+    draft.back();
+    draft.set_search_site(Google, &wheels, &[]).unwrap();
+    draft.rejoin(0);
+    assert_eq!(draft.search_preset_count(), 1);
+    let copy = build(&draft, &wheels, &[]).unwrap();
+    assert_eq!(
+        copy.app_overrides[0].slots[0].action,
+        ActionSpec::Selection(GoogleHk.action())
+    );
+    assert_eq!(
+        copy.app_overrides[0].slots[1].action,
+        ActionSpec::Selection(Google.action())
+    );
+}
+
+#[test]
 fn preset_and_undo_span_pages_but_respect_the_current_group_and_layout() {
     let mut wheels = Wheels::default();
     let wheel = &mut wheels.wheels[0];
@@ -922,6 +1103,16 @@ fn preset_and_undo_span_pages_but_respect_the_current_group_and_layout() {
         total
     );
     assert_eq!(draft.preset_count(PresetKind::Native), total);
+    draft
+        .set_search_site(SearchSite::GoogleHk, &wheels, &[])
+        .unwrap();
+    let catalog = Catalog::new(&wheels, &[]).for_filter(draft.search_site);
+    let hk = ActionSpec::Selection(SearchSite::GoogleHk.action());
+    assert!(build(&draft, &wheels, &[])
+        .unwrap()
+        .slots
+        .iter()
+        .all(|slot| slot.action == hk));
     draft.open_cells(PAGE_SIZE, &catalog).unwrap();
     draft.page = 1;
     assert_eq!(draft.preset_count(PresetKind::Native), PAGE_SIZE + 1);

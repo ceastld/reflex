@@ -21,6 +21,45 @@ use std::{
 pub(crate) const DEFAULT_SEARCH: &str = "https://www.google.com/search?q=%s";
 const ORIGINAL: &str = "无法确认原窗口，请在选中文字的窗口中重新触发。";
 
+/// 只用于填写搜索模板。轮盘仍保存完整网址，自定义参数不按主机名归并。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SearchSite {
+    #[default]
+    Google,
+    GoogleHk,
+}
+
+impl SearchSite {
+    pub(crate) const ALL: [Self; 2] = [Self::Google, Self::GoogleHk];
+
+    pub(crate) fn template(self) -> &'static str {
+        match self {
+            Self::Google => DEFAULT_SEARCH,
+            Self::GoogleHk => "https://www.google.com.hk/search?q=%s",
+        }
+    }
+
+    pub(crate) fn host(self) -> &'static str {
+        match self {
+            Self::Google => "www.google.com",
+            Self::GoogleHk => "www.google.com.hk",
+        }
+    }
+
+    pub(crate) fn action(self) -> SelectionAction {
+        SelectionAction::SearchOrOpenFile {
+            url: self.template().into(),
+        }
+    }
+
+    pub(crate) fn of(action: &SelectionAction) -> Option<Self> {
+        let SelectionAction::SearchOrOpenFile { url } = action else {
+            return None;
+        };
+        Self::ALL.into_iter().find(|site| site.template() == url)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SelectionAction {
@@ -30,9 +69,7 @@ pub(crate) enum SelectionAction {
 
 impl SelectionAction {
     pub(crate) fn search() -> Self {
-        Self::SearchOrOpenFile {
-            url: DEFAULT_SEARCH.into(),
-        }
+        SearchSite::default().action()
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {

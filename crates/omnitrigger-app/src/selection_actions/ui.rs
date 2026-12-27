@@ -1,4 +1,4 @@
-use super::{SelectionAction, DEFAULT_SEARCH};
+use super::{SearchSite, SelectionAction, DEFAULT_SEARCH};
 use crate::{
     button, caption, card, icon_tile, theme, ActionSpec, Icon, MessageInput, Tone, Workspace,
 };
@@ -21,6 +21,31 @@ pub(crate) fn url_input(action: &ActionSpec, cx: &mut Context<Workspace>) -> Ent
 }
 
 impl Workspace {
+    pub(crate) fn search_site_tabs(
+        id: &'static str,
+        current: Option<SearchSite>,
+        cx: &mut Context<Self>,
+        select: impl Fn(&mut Self, SearchSite, &mut Context<Self>) + Clone + 'static,
+    ) -> Div {
+        let mut bar = theme::segments().w_full();
+        for (index, site) in SearchSite::ALL.into_iter().enumerate() {
+            let active = current == Some(site);
+            let select = select.clone();
+            bar = bar.child(
+                theme::segment((id, index), site.host(), active)
+                    .flex_1()
+                    .when(!active, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.recording {
+                                select(this, site, cx);
+                            }
+                        }))
+                    }),
+            );
+        }
+        bar
+    }
+
     pub(crate) fn selection_draft(
         &self,
         action: &SelectionAction,

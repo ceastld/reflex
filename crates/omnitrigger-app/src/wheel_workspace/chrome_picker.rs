@@ -7,6 +7,7 @@ mod ui;
 
 use super::{chrome_links, filtered_identity, WheelScope};
 use crate::{
+    selection_actions::SearchSite,
     settings::Binding,
     wheels::{WheelDefinition, WheelSlot, Wheels},
     ActionSpec, Context, Workspace,
@@ -24,9 +25,9 @@ pub(crate) struct Picker {
     scope: Option<WheelScope>,
     input: String,
     test_data: bool,
-    choices: Rc<[Choice]>,
     separate: bool,
-    // 在两个目标之间切换时保留彼此独立的勾选。
+    // 两个目标分别保留勾选和搜索站点，切换站点前共用同一份目录。
+    choices: [Rc<[Choice]>; 2],
     selected: [Vec<bool>; 2],
 }
 
@@ -37,7 +38,7 @@ impl Picker {
         input: String,
         test_data: bool,
     ) -> Self {
-        let choices = catalog::choices();
+        let choices: Rc<[Choice]> = catalog::choices().into();
         let defaults: Vec<bool> = choices.iter().map(|choice| choice.ring == 0).collect();
         let current = if wheel.override_for_process(Some(CHROME)).is_some() {
             vec![false; choices.len()]
@@ -49,7 +50,7 @@ impl Picker {
             scope,
             input,
             test_data,
-            choices: choices.into(),
+            choices: [choices.clone(), choices],
             separate: false,
             selected: [current, defaults],
         }
@@ -66,6 +67,10 @@ impl Picker {
         self.source
             .override_for_process(Some(CHROME))
             .map_or(&[], |app| &app.slots)
+    }
+
+    fn choices(&self) -> &[Choice] {
+        &self.choices[usize::from(self.separate)]
     }
 
     fn picks(&self) -> &[bool] {
@@ -111,14 +116,30 @@ impl Picker {
     }
 
     fn toggle(&mut self, index: usize) {
-        if self.choices.get(index).is_some_and(|c| !self.present(c)) {
+        if self.choices().get(index).is_some_and(|c| !self.present(c)) {
             let pick = &mut self.selected[usize::from(self.separate)][index];
             *pick = !*pick;
         }
     }
 
+    fn set_search_site(&mut self, site: SearchSite) {
+        let Some(index) = self
+            .choices()
+            .iter()
+            .position(|c| c.search_site().is_some())
+        else {
+            return;
+        };
+        let target = usize::from(self.separate);
+        Rc::make_mut(&mut self.choices[target])[index].action =
+            ActionSpec::Selection(site.action());
+        if self.present(&self.choices()[index]) {
+            self.selected[target][index] = false;
+        }
+    }
+
     fn slots(&self) -> Result<Vec<WheelSlot>, String> {
-        plan::arrange(self.original(), &self.choices, self.picks())
+        plan::arrange(self.original(), self.choices(), self.picks())
     }
 
     fn proposal(
@@ -246,7 +267,7 @@ impl Workspace {
             {
                 return Err(CHANGED.to_string());
             }
-            for (choice, &selected) in shown.choices.iter().zip(shown.picks()) {
+            for (choice, &selected) in shown.choices().iter().zip(shown.picks()) {
                 if selected {
                     self.can_choose_chrome_action(choice)?;
                 }

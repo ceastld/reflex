@@ -29,8 +29,8 @@ fn existing() -> Wheels {
 fn assert_choices(picker: &Picker, slots: &[WheelSlot], indices: &[usize]) {
     assert_eq!(slots.len(), indices.len());
     for (slot, &index) in slots.iter().zip(indices) {
-        assert_eq!(slot.label, picker.choices[index].label);
-        assert_eq!(slot.action, picker.choices[index].action);
+        assert_eq!(slot.label, picker.choices()[index].label);
+        assert_eq!(slot.action, picker.choices()[index].action);
         assert_eq!(slot.scene, None);
     }
 }
@@ -62,7 +62,7 @@ fn only_an_exact_shared_action_blocks_append() {
     assert!(picker.has_layout());
     assert_eq!(picker.count(), 0);
     for (index, note) in [(5, "已有"), (4, "同名"), (6, "近似"), (8, "场景已有")] {
-        assert_eq!(picker.reminder(&picker.choices[index]), Some(note));
+        assert_eq!(picker.reminder(&picker.choices()[index]), Some(note));
         picker.toggle(index);
     }
     assert_eq!(picker.count(), 3);
@@ -74,6 +74,67 @@ fn only_an_exact_shared_action_blocks_append() {
         .split_off(picker.original().len());
     assert_choices(&picker, &added, &[4, 6, 8]);
     assert_eq!(proposed, wheels);
+}
+
+#[test]
+fn search_site_follows_each_target_without_checking_or_repositioning_a_slot() {
+    let wheels = existing();
+    let mut picker = Rc::new(Picker::new(&wheels.wheels[0], None, CHROME.into(), false));
+    let shown = picker.clone();
+    Rc::make_mut(&mut picker).set_search_site(SearchSite::GoogleHk);
+    assert!(!Rc::ptr_eq(&shown, &picker));
+    assert_eq!(shown.choices()[4].search_site(), Some(SearchSite::Google));
+    let picker = Rc::make_mut(&mut picker);
+    assert_eq!(picker.count(), 0);
+    assert_eq!(picker.choices().len(), 12);
+    let choice = &picker.choices()[4];
+    assert_eq!(choice.search_site(), Some(SearchSite::GoogleHk));
+    assert_eq!((choice.ring, choice.sector), (1, 0));
+    assert_eq!(picker.reminder(choice), Some("同名"));
+    picker.toggle(4);
+    picker.separate = true;
+    assert_eq!(picker.choices()[4].search_site(), Some(SearchSite::Google));
+    assert!(!picker.picks()[4]);
+    picker.toggle(4);
+    let (mut proposed, _, _) = picker.proposal(&wheels, &[]).unwrap();
+    let fresh = proposed.wheels.pop().unwrap();
+    assert_choices(picker, &fresh.app_overrides[0].slots, &[0, 1, 2, 3, 4]);
+    assert_eq!(proposed, wheels);
+    picker.separate = false;
+    assert_eq!(
+        picker.choices()[4].search_site(),
+        Some(SearchSite::GoogleHk)
+    );
+    let (mut proposed, _, _) = picker.proposal(&wheels, &[]).unwrap();
+    let added = proposed.wheels[0].app_overrides[1]
+        .slots
+        .split_off(picker.original().len());
+    assert_choices(picker, &added, &[4]);
+    assert_eq!(proposed, wheels);
+}
+
+#[test]
+fn changing_site_unchecks_only_an_exact_non_scene_duplicate() {
+    let mut wheels = existing();
+    let slots = &mut wheels.wheels[0].app_overrides[1].slots;
+    slots[0].action = ActionSpec::Selection(SearchSite::Google.action());
+    slots[3].action = ActionSpec::Selection(SearchSite::GoogleHk.action());
+    let mut picker = Picker::new(&wheels.wheels[0], None, CHROME.into(), false);
+    assert_eq!(picker.reminder(&picker.choices()[4]), Some("已有"));
+    picker.set_search_site(SearchSite::GoogleHk);
+    assert_eq!(picker.reminder(&picker.choices()[4]), Some("场景已有"));
+    picker.toggle(4);
+    assert_eq!(picker.count(), 1);
+    picker.set_search_site(SearchSite::Google);
+    assert_eq!(picker.count(), 0);
+    assert!(picker.proposal(&wheels, &[]).is_err());
+    picker.set_search_site(SearchSite::GoogleHk);
+    assert!(!picker.picks()[4]);
+    picker.toggle(4);
+    picker.toggle(6);
+    picker.set_search_site(SearchSite::Google);
+    assert_eq!(picker.count(), 1);
+    assert!(picker.picks()[6]);
 }
 
 #[test]
@@ -92,7 +153,7 @@ fn switching_targets_preserves_picks_and_new_wheel_uses_no_source_actions_or_old
     picker.toggle(9);
     picker.separate = true;
     assert_eq!(picker.count(), 4);
-    assert_eq!(picker.reminder(&picker.choices[5]), None);
+    assert_eq!(picker.reminder(&picker.choices()[5]), None);
     for index in [0, 1, 2, 3, 5, 7] {
         picker.toggle(index);
     }

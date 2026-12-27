@@ -3,6 +3,7 @@ mod application;
 mod omit;
 mod preselect;
 mod remaining;
+mod search;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -10,6 +11,7 @@ mod ui;
 use super::catalog::PresetKind;
 use super::location::slot_location;
 use super::*;
+use crate::selection_actions::SearchSite;
 use crate::wheel_workspace::filtered_identity;
 use remaining::{Area, Remaining};
 use std::rc::Rc;
@@ -141,6 +143,7 @@ pub(super) struct Draft {
     selection_page: usize,
     remaining: Remaining,
     app_only: bool,
+    search_site: SearchSite,
     direct: bool,
     reviewed: Option<WheelDefinition>,
     preview: Option<WheelDefinition>,
@@ -206,6 +209,7 @@ impl Draft {
             selection_page: 0,
             remaining: Remaining::default(),
             app_only: false,
+            search_site: SearchSite::default(),
             direct: false,
             reviewed: None,
             preview: None,
@@ -501,7 +505,7 @@ impl Draft {
         if counts.changed() == 0 && !self.app_only {
             return Err("请先省去或替换至少一项外部动作。".into());
         }
-        let catalog = Catalog::new(wheels, bindings);
+        let catalog = Catalog::new(wheels, bindings).for_filter(self.search_site);
         let mut presets = preselect::PresetChoices::new(&catalog);
         let mut copy = self.source.clone();
         copy.id = id;

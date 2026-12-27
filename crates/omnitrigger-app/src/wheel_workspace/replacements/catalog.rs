@@ -1,6 +1,7 @@
 //! 一次索引所有已保存的候选。只在命中时复制动作并生成来源文字。
 use super::super::Preset;
 use super::*;
+use crate::selection_actions::SearchSite;
 use crate::wheels::WheelPosition;
 use std::borrow::Cow;
 
@@ -29,6 +30,8 @@ impl PresetKind {
 
 pub(super) struct Catalog<'a> {
     by_label: HashMap<&'a str, Vec<Saved<'a>>>,
+    // 仅筛选另存提供两种站点。普通替换和批量页沿用原来的预设及候选数。
+    filter_site: Option<SearchSite>,
 }
 
 struct Saved<'a> {
@@ -137,7 +140,15 @@ impl<'a> Catalog<'a> {
                 Origin::Binding(binding.spec.id),
             );
         }
-        Self { by_label }
+        Self {
+            by_label,
+            filter_site: None,
+        }
+    }
+
+    pub(super) fn for_filter(mut self, site: SearchSite) -> Self {
+        self.filter_site = Some(site);
+        self
     }
 
     fn matching<'b>(
@@ -175,7 +186,9 @@ impl<'a> Catalog<'a> {
         for saved in self.matching(&group.labels) {
             observe(Cow::Borrowed(saved.action));
         }
-        builtins(&group.labels, |_, action, _| observe(Cow::Owned(action)));
+        builtins(&group.labels, self.filter_site.is_some(), |_, action, _| {
+            observe(Cow::Owned(action))
+        });
         count
     }
 
@@ -194,7 +207,7 @@ impl<'a> Catalog<'a> {
             return None;
         }
         let label = group.labels.iter().next()?;
-        let action = preset_target(kind, label)?;
+        let action = preset_target(kind, label, self.filter_site)?;
         self.choices_up_to(group, limit)?
             .into_iter()
             .find(|choice| choice.action == action)
@@ -216,9 +229,12 @@ impl<'a> Catalog<'a> {
         label: &str,
         limit: usize,
     ) -> Option<ActionSpec> {
-        let action = preset_target(kind, label)?;
+        let action = preset_target(kind, label, self.filter_site)?;
         let saved = self.by_label.get(label).map_or(0, Vec::len);
-        if saved + WHEEL_PRESETS.len() + WHEEL_VERBS.len() + chrome_links::LINKS.len() + 1 > limit {
+        let extra = usize::from(self.filter_site.is_some());
+        if saved + WHEEL_PRESETS.len() + WHEEL_VERBS.len() + chrome_links::LINKS.len() + 1 + extra
+            > limit
+        {
             self.for_labels(&HashSet::from([label.to_owned()]), limit)?;
         }
         Some(action)
@@ -235,18 +251,32 @@ impl<'a> Catalog<'a> {
                 return None;
             }
         }
-        builtins(labels, |label, action, origin| {
-            push(&mut choices, label, &action, &Origin::Builtin(origin));
-        });
+        builtins(
+            labels,
+            self.filter_site.is_some(),
+            |label, action, origin| {
+                push(&mut choices, label, &action, &Origin::Builtin(origin));
+            },
+        );
         (choices.len() <= limit).then_some(choices)
     }
 }
 
 type Builtin = (&'static str, ActionSpec, &'static str);
 
-fn preset_target(kind: PresetKind, label: &str) -> Option<ActionSpec> {
+fn preset_target(kind: PresetKind, label: &str, site: Option<SearchSite>) -> Option<ActionSpec> {
     match kind {
-        PresetKind::Native => native_action(label),
+        PresetKind::Native => {
+            let action = native_action(label)?;
+            match (site, &action) {
+                (Some(site), ActionSpec::Selection(selection))
+                    if SearchSite::of(selection).is_some() =>
+                {
+                    Some(ActionSpec::Selection(site.action()))
+                }
+                _ => Some(action),
+            }
+        }
         PresetKind::EaClip => unique_action(eaclip_actions(|name| name == label)),
     }
 }
@@ -299,8 +329,15 @@ fn eaclip_actions(contains: impl Fn(&str) -> bool) -> impl Iterator<Item = Built
 }
 
 // 全量列表按预设、EaClip、Chrome 的顺序展示。手选和预选使用相同定义。
-fn builtins(labels: &HashSet<String>, mut add: impl FnMut(&str, ActionSpec, &'static str)) {
+fn builtins(
+    labels: &HashSet<String>,
+    filtered: bool,
+    mut add: impl FnMut(&str, ActionSpec, &'static str),
+) {
+    let mut include_search = false;
     for (label, action, origin) in presets(|name| labels.contains(name)) {
+        include_search |= filtered
+            && matches!(&action, ActionSpec::Selection(selection) if SearchSite::of(selection).is_some());
         add(label, action, origin);
     }
     for (label, action, origin) in eaclip_actions(|name| labels.contains(name)) {
@@ -310,6 +347,10 @@ fn builtins(labels: &HashSet<String>, mut add: impl FnMut(&str, ActionSpec, &'st
         chrome_actions(|choice| labels.iter().any(|name| choice.matches(name)))
     {
         add(label, action, origin);
+    }
+    if include_search {
+        let action = SearchSite::GoogleHk.action();
+        add(action.label(), ActionSpec::Selection(action), "内置预设");
     }
 }
 
