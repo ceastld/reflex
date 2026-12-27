@@ -1,6 +1,5 @@
 //! 从替换详情定位原格子。定位不更换或移除动作。
 use super::*;
-use crate::wheel_scenes::WheelSlotKey;
 use std::rc::Rc;
 
 /// 固定格按轮盘上的方位核对。旧均分布局使用原槽位序号。
@@ -179,6 +178,44 @@ mod tests {
             .copy_layout_to_application(None, "Chrome.exe")
             .unwrap();
         wheel
+    }
+
+    #[test]
+    fn matching_calls_keep_hidden_scene_keys_and_exclude_different_inputs() {
+        let mut wheel = wheel();
+        let call = ActionSpec::Invoke(omnitrigger_actions::ActionCall {
+            package_id: "example.history".into(),
+            action_id: "show".into(),
+            action_version: 1,
+            input: serde_json::json!({"profile": "original"}),
+        });
+        for slots in [&mut wheel.slots, &mut wheel.app_overrides[0].slots] {
+            for index in [0, 1, 4] {
+                slots[index].action.clone_from(&call);
+            }
+        }
+        let ActionSpec::Invoke(other) = &mut wheel.slots[1].action else {
+            panic!()
+        };
+        other.input["profile"] = "other".into();
+        wheel.app_overrides[0].slots[0].label = "另一个名字".into();
+        let cells: Vec<_> = matching_cells(&wheel, &call).collect();
+        assert_eq!(
+            cells.iter().copied().map(Cell::key).collect::<Vec<_>>(),
+            [(0, 0), (0, 4), (1, 0), (1, 1), (1, 4)]
+        );
+        let hidden = cells[4];
+        assert_eq!(
+            hidden.runtime_key(&wheel),
+            Some(WheelSlotKey::new(&wheel, Some("Chrome.exe"), 4))
+        );
+        assert_eq!(
+            hidden.description(&wheel).as_deref(),
+            Some("Chrome.exe · 内圈 1/4 · 场景 浏览")
+        );
+        hidden.get_mut(&mut wheel).unwrap().action = ActionSpec::Notification;
+        assert_eq!(wheel.app_overrides[0].slots[0].action, call);
+        assert_eq!(matching_cells(&wheel, &call).count(), 4);
     }
 
     #[test]

@@ -1,28 +1,94 @@
 //! 旧程序和动作包可能指定另一份资料库。只有用户确认后才改为标准历史入口。
-use super::{editor_slot_key, scope_view, slot_at, store_view, WheelScope};
+use super::{
+    editor_slot_key,
+    replacements::{matching_cells, Cell},
+    scope_view, slot_at, store_view, WheelScope,
+};
 use crate::{
     eaclip::{Verb, HISTORY_VERBS},
     plugins::PluginActionRef,
     scenes::CompiledScenes,
+    wheel_scenes::WheelSlotKey,
     wheels::{WheelDefinition, WheelSlot},
     ActionSpec, Context, Workspace,
 };
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 #[cfg(test)]
 mod tests;
+mod ui;
 
+#[derive(Clone)]
 pub(crate) struct Change {
-    wheel: WheelDefinition,
+    wheel: Rc<WheelDefinition>,
     pub(crate) scope: Option<WheelScope>,
     pub(crate) source: WheelSlot,
     pub(crate) verb: Verb,
     test_data: bool,
+    others: Rc<[Cell]>,
+    picked: BTreeSet<usize>,
+    page: usize,
 }
 
 const CHANGED: &str = "格子或布局已变化，请重新选择要更换的动作。";
 
 impl Change {
+    fn new(
+        wheel: &WheelDefinition,
+        scope: Option<WheelScope>,
+        source: WheelSlot,
+        verb: Verb,
+        test_data: bool,
+    ) -> Self {
+        let mut change = Self {
+            wheel: Rc::new(wheel.clone()),
+            scope,
+            source,
+            verb,
+            test_data,
+            others: Rc::default(),
+            picked: BTreeSet::new(),
+            page: 0,
+        };
+        // 沿用格没有属于当前场景的原始槽位，只能在本场景新增覆盖。
+        if !change.inherited() {
+            if let Some(primary) = editor_slot_key(wheel, change.scope.as_ref(), &change.source) {
+                change.others = matching_cells(wheel, &change.source.action)
+                    .filter(|cell| cell.runtime_key(wheel).is_some_and(|key| key != primary))
+                    .collect();
+            }
+        }
+        change
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        1 + self.picked.len()
+    }
+
+    fn toggle(&mut self, index: usize) {
+        if index < self.others.len() && !self.picked.remove(&index) {
+            self.picked.insert(index);
+        }
+    }
+
+    fn select_all(&mut self, checked: bool) {
+        self.picked.clear();
+        if checked {
+            self.picked.extend(0..self.others.len());
+        }
+    }
+
+    fn selected_keys(&self) -> impl Iterator<Item = WheelSlotKey> + '_ {
+        editor_slot_key(&self.wheel, self.scope.as_ref(), &self.source)
+            .filter(|_| !self.inherited())
+            .into_iter()
+            .chain(
+                self.picked
+                    .iter()
+                    .filter_map(|&i| self.others.get(i)?.runtime_key(&self.wheel)),
+            )
+    }
+
     pub(crate) fn inherited(&self) -> bool {
         matches!(&self.scope, Some(WheelScope::Scene(name)) if self.source.scene.as_ref() != Some(name))
     }
@@ -39,7 +105,10 @@ impl Change {
         scenes: &CompiledScenes,
         test_data: bool,
     ) -> Result<(), String> {
-        if *wheel != self.wheel || scope != self.scope.as_ref() || test_data != self.test_data {
+        if wheel != self.wheel.as_ref()
+            || scope != self.scope.as_ref()
+            || test_data != self.test_data
+        {
             return Err(CHANGED.into());
         }
         let (ring, sector) = cell.ok_or(CHANGED)?;
@@ -49,12 +118,22 @@ impl Change {
             return Err(CHANGED.into());
         }
         if self.inherited() {
+            if !self.picked.is_empty() {
+                return Err(CHANGED.into());
+            }
             // 沿用格只能在当前场景中覆盖，不改通用格或其他场景的来源。
             view.slots[index].action = self.action();
             return store_view(wheel, scope, view, scenes);
         }
         // 按原序号原位更新，保留均分布局及交错存放的场景格顺序。
         let key = editor_slot_key(wheel, scope, &self.source).ok_or(CHANGED)?;
+        for &index in &self.picked {
+            let cell = self.others.get(index).ok_or(CHANGED)?;
+            let (_, slot) = cell.get(wheel).ok_or(CHANGED)?;
+            if slot.action != self.source.action || cell.runtime_key(wheel).as_ref() == Some(&key) {
+                return Err(CHANGED.into());
+            }
+        }
         let slots = match scope {
             Some(WheelScope::App(process)) => {
                 &mut wheel
@@ -74,6 +153,13 @@ impl Change {
             return Err(CHANGED.into());
         }
         slot.action = self.action();
+        for &index in &self.picked {
+            // 上方已逐格核对，期间只写 action，不改变布局或下标。
+            self.others[index]
+                .get_mut(wheel)
+                .expect("已核对的格子")
+                .action = self.action();
+        }
         Ok(())
     }
 }
@@ -119,13 +205,13 @@ impl Workspace {
         ) {
             return false;
         }
-        self.wheel_history_change = Some(Rc::new(Change {
-            wheel: wheel.clone(),
-            scope: self.wheel_scope.clone(),
-            source: source.clone(),
+        self.wheel_history_change = Some(Rc::new(Change::new(
+            wheel,
+            self.wheel_scope.clone(),
+            source.clone(),
             verb,
-            test_data: self.test_data,
-        }));
+            self.test_data,
+        )));
         self.smooth_scroll.cancel("wheel-editor-content");
         self.smooth_scroll.reset("wheel-history-confirm");
         self.error = None;
@@ -151,6 +237,12 @@ impl Workspace {
         let scope = self.wheel_scope_for(wheel);
         if let Some(reason) = self.wheel_editor_unavailable(&change.action()) {
             self.error = Some(reason);
+        } else if change.selected_keys().any(|key| {
+            self.wheel_runtime_ids
+                .get(&key)
+                .is_some_and(|&id| self.action_running(id))
+        }) {
+            self.error = Some("所选格子中有动作正在执行，请等动作结束后再确认。".into());
         } else if let Err(error) = change.apply(
             wheel,
             scope.as_ref(),
@@ -164,11 +256,12 @@ impl Workspace {
             self.wheel_replacing = false;
             self.load_wheel_cell(cx);
             self.smooth_scroll.reset("wheel-editor-content");
-            self.status = format!(
-                "“{}”已改用 EaClip · {}。",
-                change.source.label,
-                change.verb.wheel_label()
-            );
+            let target = if change.count() > 1 {
+                format!("{} 格", change.count())
+            } else {
+                format!("“{}”", change.source.label)
+            };
+            self.status = format!("{target}已改用 EaClip · {}。", change.verb.wheel_label());
         }
         cx.notify();
     }

@@ -54,14 +54,10 @@ fn only_the_reviewed_command_changes_in_place() {
         Some(WheelScope::Scene("work".into())),
     ] {
         let mut wheel = command_wheel();
-        let change = Change {
-            source: scope_view(&wheel, scope.as_ref(), &scenes).slots.remove(0),
-            wheel: wheel.clone(),
-            scope: scope.clone(),
-            verb: Verb::ClipToggle,
-            test_data: false,
-        };
+        let source = scope_view(&wheel, scope.as_ref(), &scenes).slots.remove(0);
+        let change = Change::new(&wheel, scope.clone(), source, Verb::ClipToggle, false);
         assert!(!change.inherited());
+        assert_eq!((change.others.len(), change.count()), (3, 1));
         let mut expected = wheel.clone();
         let target = match &scope {
             None => &mut expected.slots[1],
@@ -77,6 +73,74 @@ fn only_the_reviewed_command_changes_in_place() {
 }
 
 #[test]
+fn optional_commands_match_arguments_and_directory_but_not_labels() {
+    let scenes = scenes(json!({"work": {"process_scope": {"allow": ["chrome"]}}}));
+    let mut wheel = command_wheel();
+    for sector in 4..=6 {
+        let mut extra = wheel.slots[1].clone();
+        extra.position.as_mut().unwrap().sector = sector;
+        let ActionSpec::Command(command) = &mut extra.action else {
+            unreachable!()
+        };
+        match sector {
+            4 => command.args[1] = "different".into(),
+            5 => extra.label = "另一个名称".into(),
+            _ => command.working_directory = None,
+        }
+        wheel.slots.push(extra);
+    }
+    wheel.validate().unwrap();
+    let mut change = Change::new(
+        &wheel,
+        None,
+        wheel.slots[1].clone(),
+        Verb::SearchToggle,
+        false,
+    );
+    // 可选顺序为通用布局的场景格、异名格，再到应用中的隐藏场景格和可见格。
+    assert_eq!((change.others.len(), change.count()), (4, 1));
+    let check = |change: &Change, expected: &WheelDefinition| {
+        let mut actual = wheel.clone();
+        change
+            .apply(&mut actual, None, Some((1, 3)), &scenes, false)
+            .unwrap();
+        assert_eq!(&actual, expected);
+    };
+    let replacement = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SearchToggle));
+    let mut primary = wheel.clone();
+    primary.slots[1].action = replacement.clone();
+    check(&change, &primary);
+    change.toggle(change.others.len());
+    assert_eq!(change.count(), 1);
+    change.toggle(1);
+    let mut expected = primary.clone();
+    expected.slots[3].action = replacement.clone();
+    check(&change, &expected);
+    change.toggle(2);
+    assert_eq!(change.count(), 3);
+    expected.app_overrides[0].slots[0].action = replacement.clone();
+    check(&change, &expected);
+    change.toggle(2);
+    assert_eq!(change.count(), 2);
+    change.select_all(true);
+    assert_eq!(change.count(), 5);
+    expected.slots[0].action = replacement.clone();
+    expected.app_overrides[0].slots[1].action = replacement;
+    check(&change, &expected);
+
+    let mut stale = wheel.clone();
+    stale.app_overrides[0].slots[0].label.push('甲');
+    let before = stale.clone();
+    assert!(change
+        .apply(&mut stale, None, Some((1, 3)), &scenes, false)
+        .is_err());
+    assert_eq!(stale, before);
+    change.select_all(false);
+    assert_eq!(change.count(), 1);
+    check(&change, &primary);
+}
+
+#[test]
 fn replacing_a_broader_scenes_command_creates_only_a_narrower_override() {
     let scenes = scenes(json!({
         "work": {"process_scope": {"identity": "shell_context", "deny": ["desktop"]}},
@@ -87,14 +151,17 @@ fn replacing_a_broader_scenes_command_creates_only_a_narrower_override() {
     wheel.slots[1].position.as_mut().unwrap().sector = 4;
     crate::wheel_scenes::check_wheel(&wheel, &scenes).unwrap();
     let scope = WheelScope::Scene("browser".into());
-    let change = Change {
-        wheel: wheel.clone(),
-        source: wheel.slots[0].clone(),
-        scope: Some(scope.clone()),
-        verb: Verb::SearchToggle,
-        test_data: false,
-    };
+    let mut change = Change::new(
+        &wheel,
+        Some(scope.clone()),
+        wheel.slots[0].clone(),
+        Verb::SearchToggle,
+        false,
+    );
     assert!(change.inherited());
+    assert!(change.others.is_empty());
+    change.select_all(true);
+    assert_eq!(change.count(), 1);
     let mut expected = wheel.clone();
     expected.slots.push(WheelSlot {
         scene: Some("browser".into()),
@@ -117,14 +184,18 @@ fn package_changes_recheck_input_scope_cell_and_profile_and_keep_implicit_positi
         action_version: 1,
         input: json!({"profile":"other"}),
     });
-    let scenes = CompiledScenes::default();
-    let change = Change {
-        source: scope_view(&wheel, None, &scenes).slots.remove(2),
-        wheel: wheel.clone(),
-        scope: None,
-        verb: Verb::SearchToggle,
-        test_data: true,
+    wheel.slots[0].action = wheel.slots[2].action.clone();
+    wheel.slots[1] = wheel.slots[2].clone();
+    let ActionSpec::Invoke(other) = &mut wheel.slots[1].action else {
+        unreachable!()
     };
+    other.input["profile"] = "different".into();
+    let scenes = CompiledScenes::default();
+    let source = scope_view(&wheel, None, &scenes).slots.remove(2);
+    let mut change = Change::new(&wheel, None, source, Verb::SearchToggle, true);
+    assert_eq!((change.others.len(), change.count()), (1, 1));
+    change.toggle(0);
+    assert_eq!(change.count(), 2);
     let cell = Some((0, 2));
     let reject = |original: &WheelDefinition, scope: Option<&WheelScope>, at, test_data| {
         let mut candidate = original.clone();
@@ -145,6 +216,7 @@ fn package_changes_recheck_input_scope_cell_and_profile_and_keep_implicit_positi
     reject(&stale, None, cell, true);
     let mut expected = wheel.clone();
     expected.slots[2].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SearchToggle));
+    expected.slots[0].action = expected.slots[2].action.clone();
     change.apply(&mut wheel, None, cell, &scenes, true).unwrap();
     assert_eq!(wheel, expected);
 }

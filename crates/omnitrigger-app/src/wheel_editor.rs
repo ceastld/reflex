@@ -1326,8 +1326,16 @@ impl Workspace {
         };
         let effect = if change.inherited() {
             "保留格名，另存为当前场景专属动作。"
+        } else if change.count() > 1 {
+            "同时更换下方勾选的格子，分别保留格名和位置。"
         } else {
             "只更换这一格，保留格名和位置。"
+        };
+        let matches = self.history_matches(change, can_edit, cx);
+        let confirm = if matches.is_some() {
+            format!("确认更换 {} 格", change.count())
+        } else {
+            "确认更换".into()
         };
         let setup = self.wheel_eaclip_setup(cx);
         let unavailable = self.wheel_editor_unavailable(&change.action());
@@ -1366,7 +1374,7 @@ impl Workspace {
                     .child(
                         small(button(
                             "confirm-wheel-history",
-                            "确认更换",
+                            confirm,
                             Tone::Primary,
                             enabled,
                         ))
@@ -1380,6 +1388,7 @@ impl Workspace {
                         cx.listener(|this, _, _, cx| this.set_wheel_replacing(false, cx)),
                     )),
             )
+            .when_some(matches, |el, list| el.child(divider()).child(list))
     }
 
     fn wheel_eaclip_choices(&self, can_edit: bool, cx: &mut Context<Self>) -> Div {

@@ -26,6 +26,7 @@ use crate::{
     section_title,
     settings::{ActionSpec, Binding},
     small, theme,
+    wheel_scenes::WheelSlotKey,
     wheels::{WheelDefinition, WheelSlot, Wheels},
     Tone, Workspace,
 };
@@ -66,7 +67,7 @@ fn external_key(action: &ActionSpec) -> Option<ExternalKey<'_>> {
 
 /// 原始布局中的序号，不能用筛选后的显示顺序或场景可能重叠的方位定位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Cell {
+pub(super) struct Cell {
     layout: usize,
     slot: usize,
 }
@@ -76,7 +77,7 @@ impl Cell {
         (self.layout, self.slot)
     }
 
-    fn get(self, wheel: &WheelDefinition) -> Option<(Option<&str>, &WheelSlot)> {
+    pub(super) fn get(self, wheel: &WheelDefinition) -> Option<(Option<&str>, &WheelSlot)> {
         if self.layout == 0 {
             return Some((None, wheel.slots.get(self.slot)?));
         }
@@ -84,7 +85,7 @@ impl Cell {
         Some((Some(&app.process), app.slots.get(self.slot)?))
     }
 
-    fn get_mut(self, wheel: &mut WheelDefinition) -> Option<&mut WheelSlot> {
+    pub(super) fn get_mut(self, wheel: &mut WheelDefinition) -> Option<&mut WheelSlot> {
         if self.layout == 0 {
             return wheel.slots.get_mut(self.slot);
         }
@@ -93,6 +94,17 @@ impl Cell {
             .get_mut(self.layout - 1)?
             .slots
             .get_mut(self.slot)
+    }
+
+    // 应用布局中的场景格不能从编辑视图定位，但仍有独立的运行标识。
+    pub(super) fn runtime_key(self, wheel: &WheelDefinition) -> Option<WheelSlotKey> {
+        let (layout, _) = self.get(wheel)?;
+        Some(WheelSlotKey::new(wheel, layout, self.slot))
+    }
+
+    pub(super) fn description(self, wheel: &WheelDefinition) -> Option<String> {
+        let (layout, slot) = self.get(wheel)?;
+        Some(location::slot_location(layout, self.slot, slot))
     }
 }
 
@@ -230,6 +242,20 @@ fn layouts(wheel: &WheelDefinition) -> impl Iterator<Item = (Option<&str>, &[Whe
             .iter()
             .map(|app| (Some(app.process.as_str()), app.slots.as_slice())),
     )
+}
+
+/// 按原始配置顺序列出完全相同的动作，包括隐藏场景格。名称不参与匹配。
+pub(super) fn matching_cells<'a>(
+    wheel: &'a WheelDefinition,
+    source: &'a ActionSpec,
+) -> impl Iterator<Item = Cell> + 'a {
+    layouts(wheel)
+        .enumerate()
+        .flat_map(move |(layout, (_, slots))| {
+            slots.iter().enumerate().filter_map(move |(slot, item)| {
+                (item.action == *source).then_some(Cell { layout, slot })
+            })
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
