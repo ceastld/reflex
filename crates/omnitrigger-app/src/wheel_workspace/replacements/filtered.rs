@@ -20,6 +20,7 @@ enum Pick {
     Keep,
     ManualKeep,
     Omit,
+    BulkOmit,
     Replace(Rc<Candidate>),
     Preset(PresetKind, Rc<Candidate>),
     Individual(Vec<Row>),
@@ -64,6 +65,8 @@ impl Row {
             Some(Pick::ManualKeep)
         } else if parts.iter().all(|row| matches!(row.pick, Pick::Omit)) {
             Some(Pick::Omit)
+        } else if parts.iter().all(|row| matches!(row.pick, Pick::BulkOmit)) {
+            Some(Pick::BulkOmit)
         } else {
             None
         }
@@ -76,26 +79,27 @@ impl Row {
         }
     }
 
-    fn set_omitted(&mut self, omit: bool, bulk: bool) {
-        if let Pick::Individual(rows) = &mut self.pick {
-            for row in rows {
-                row.set_omitted(omit, true);
-            }
-            return;
-        }
-        // 批量省去保留所有替换。批量恢复只还原已省去项，不能解除手动保留。
-        if bulk
-            && (self.pick.replacement().is_some() || (!omit && !matches!(self.pick, Pick::Omit)))
-        {
-            return;
-        }
-        self.pick = if omit {
-            Pick::Omit
-        } else if bulk || matches!(self.pick, Pick::ManualKeep) {
-            Pick::Keep
-        } else {
-            Pick::ManualKeep
+    fn toggle_manual(&mut self, omit: bool) {
+        // 已拆分的行只能逐格编辑。点批量省去项的“省去”可转为手选。
+        self.pick = match (&self.pick, omit) {
+            (Pick::Individual(_), _) => return,
+            (Pick::ManualKeep, false) | (Pick::Omit, true) => Pick::Keep,
+            (_, true) => Pick::Omit,
+            (_, false) => Pick::ManualKeep,
         };
+    }
+
+    fn set_bulk_omission(&mut self, omit: bool) {
+        match (&mut self.pick, omit) {
+            (Pick::Individual(rows), _) => {
+                for row in rows {
+                    row.set_bulk_omission(omit);
+                }
+            }
+            (Pick::Keep, true) => self.pick = Pick::BulkOmit,
+            (Pick::BulkOmit, false) => self.pick = Pick::Keep,
+            _ => {}
+        }
     }
 }
 
@@ -136,7 +140,7 @@ impl Counts {
             match row.pick {
                 Pick::Keep | Pick::ManualKeep => counts.kept += n,
                 Pick::Replace(_) | Pick::Preset(..) => counts.replaced += n,
-                Pick::Omit => counts.omitted += n,
+                Pick::Omit | Pick::BulkOmit => counts.omitted += n,
                 Pick::Individual(_) => unreachable!("只允许拆分整组"),
             }
         }
@@ -269,6 +273,7 @@ impl Draft {
                     Pick::Keep => Pick::Keep,
                     Pick::ManualKeep => Pick::ManualKeep,
                     Pick::Omit => Pick::Omit,
+                    Pick::BulkOmit => Pick::BulkOmit,
                     Pick::Replace(choice) | Pick::Preset(_, choice) => {
                         if labels.insert(group.label.clone())
                             && !catalog
@@ -323,17 +328,30 @@ impl Draft {
         }
     }
 
+    /// 当前范围所有页的待选格和可撤销格。手选、预选均不计入。
+    fn bulk_counts(&self) -> (usize, usize) {
+        let (mut pending, mut bulk) = (0, 0);
+        for row in self.selection().iter().flat_map(Row::decisions) {
+            match row.pick {
+                Pick::Keep => pending += row.group.count,
+                Pick::BulkOmit => bulk += row.group.count,
+                _ => {}
+            }
+        }
+        (pending, bulk)
+    }
+
     fn set_omitted(&mut self, index: Option<usize>, omit: bool) {
         let Some(rows) = self.editable_rows() else {
             return;
         };
         if let Some(index) = index {
             if let Some(row) = rows.get_mut(index) {
-                row.set_omitted(omit, false);
+                row.toggle_manual(omit);
             }
         } else {
             for row in rows {
-                row.set_omitted(omit, true);
+                row.set_bulk_omission(omit);
             }
         }
     }
@@ -442,7 +460,7 @@ impl Draft {
             match &row.pick {
                 Pick::Individual(_) => unreachable!("分格选择已核对并展开"),
                 Pick::Keep | Pick::ManualKeep => {}
-                Pick::Omit => omissions.push(group),
+                Pick::Omit | Pick::BulkOmit => omissions.push(group),
                 Pick::Replace(choice) | Pick::Preset(_, choice) => {
                     let current = if let Pick::Preset(kind, _) = row.pick {
                         preselect::allows_layout(group, &choice.action)

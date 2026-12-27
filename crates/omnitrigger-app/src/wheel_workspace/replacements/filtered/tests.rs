@@ -98,6 +98,36 @@ fn selection_defaults_to_keep_and_bulk_toggles_preserve_replacements() {
 }
 
 #[test]
+fn bulk_omission_and_undo_only_change_undecided_cells() {
+    let (wheels, _) = fixture();
+    let mut draft = Draft::new(&wheels, 0, chrome(), &[]).unwrap();
+    assert_eq!(draft.bulk_counts(), (4, 0));
+    draft.set_omitted(Some(0), false);
+    draft.set_omitted(Some(1), true);
+    assert_eq!(draft.bulk_counts(), (1, 0));
+    draft.set_omitted(None, true);
+    assert!(matches!(draft.rows[0].pick, Pick::ManualKeep));
+    assert!(matches!(draft.rows[1].pick, Pick::Omit));
+    assert_eq!(draft.bulk_counts(), (0, 1));
+    let mut expected = wheels.wheels[0].app_overrides[0].clone();
+    crate::wheel_workspace::position_slots(&mut expected.slots);
+    expected.slots.remove(3);
+    expected.slots.remove(2);
+    assert_eq!(
+        build(&draft, &wheels, &[]).unwrap().app_overrides[0],
+        expected
+    );
+
+    draft.set_omitted(None, false);
+    assert_eq!(draft.bulk_counts(), (1, 0));
+    assert!(matches!(draft.rows[0].pick, Pick::ManualKeep));
+    assert!(matches!(draft.rows[1].pick, Pick::Omit));
+    draft.set_omitted(Some(1), true);
+    assert!(matches!(draft.rows[1].pick, Pick::Keep));
+    assert_eq!(draft.counts().changed(), 0);
+}
+
+#[test]
 fn copy_preserves_other_layouts_and_uses_the_original_sector_numbers() {
     let (wheels, bindings) = fixture();
     let original = wheels.clone();
@@ -456,8 +486,44 @@ fn rejoining_preserves_uniform_choices_and_cannot_erase_individual_decisions() {
     draft.set_omitted(Some(1), true);
     draft.back();
     draft.rejoin(1);
+    // 三格同为省去，但最后一格仍能批量撤销，不能合并为手动决定。
+    assert!(matches!(draft.rows[1].pick, Pick::Individual(_)));
+    draft.set_omitted(Some(1), false);
+    assert_eq!(draft.bulk_counts(), (9, 1));
+    draft.open_cells(1, &catalog).unwrap();
+    draft.set_omitted(Some(2), true);
+    assert!(matches!(draft.selection()[2].pick, Pick::Omit));
+    draft.back();
+    draft.rejoin(1);
     assert!(matches!(draft.rows[1].pick, Pick::Omit));
+    draft.set_omitted(None, false);
     assert_eq!(draft.counts().omitted, 3);
+}
+
+#[test]
+fn regrouping_bulk_omissions_keeps_them_reversible_within_each_scope() {
+    let (wheels, _) = fixture();
+    let catalog = Catalog::new(&wheels, &[]);
+    let mut draft = Draft::new(&wheels, 0, ReplacementScope::All, &[]).unwrap();
+    draft.set_omitted(None, true);
+    draft.open_cells(0, &catalog).unwrap();
+    assert_eq!(draft.bulk_counts(), (0, 6));
+    assert!(draft
+        .selection()
+        .iter()
+        .all(|row| matches!(row.pick, Pick::BulkOmit)));
+    draft.back();
+    draft.rejoin(0);
+    assert!(matches!(draft.rows[0].pick, Pick::BulkOmit));
+    assert_eq!(draft.bulk_counts(), (0, 12));
+    draft.open_cells(0, &catalog).unwrap();
+    draft.set_omitted(None, false);
+    assert_eq!(draft.bulk_counts(), (6, 0));
+    draft.back();
+    assert_eq!(draft.bulk_counts(), (6, 6));
+    draft.set_omitted(None, false);
+    assert_eq!(draft.bulk_counts(), (12, 0));
+    assert_eq!(draft.counts().changed(), 0);
 }
 
 #[test]
@@ -493,6 +559,19 @@ fn only_the_chrome_cell_can_be_replaced_after_splitting_a_mixed_group() {
     expected_code.slots.remove(2);
     assert_eq!(copy.app_overrides[1], expected_code);
 
+    draft.set_omitted(None, true);
+    assert_eq!(draft.bulk_counts(), (0, 9));
+    let guarded = build(&draft, &wheels, &bindings).unwrap();
+    assert_eq!(guarded.slots.len(), 2);
+    assert_eq!(guarded.slots[0].action, wheels.wheels[0].slots[2].action);
+    assert_eq!(guarded.slots[0].position.unwrap().sector, 2);
+    draft.set_omitted(None, false);
+    assert_eq!(build(&draft, &wheels, &bindings).unwrap(), copy);
+
+    // 明确解除通用格的手动保留后，再批量省去其余项。
+    draft.open_cells(1, &catalog).unwrap();
+    draft.set_omitted(Some(0), false);
+    draft.back();
     draft.set_omitted(None, true);
     assert_eq!(
         draft.counts(),
@@ -661,13 +740,18 @@ fn split_pages_preserve_the_selected_cell_and_review_every_decision() {
     let catalog = Catalog::new(&wheels, &[]);
     let mut draft = Draft::new(&wheels, 0, ReplacementScope::All, &[]).unwrap();
     draft.page = 1;
+    assert_eq!(draft.bulk_counts(), (2 * PAGE_SIZE + 1, 0));
     draft.open_cells(PAGE_SIZE, &catalog).unwrap();
     assert_eq!((draft.page, draft.pages()), (0, 2));
     draft.page = 1;
+    assert_eq!(draft.bulk_counts(), (PAGE_SIZE + 1, 0));
     draft.set_omitted(None, true);
+    assert_eq!(draft.bulk_counts(), (0, PAGE_SIZE + 1));
     assert_eq!(draft.counts().omitted, PAGE_SIZE + 1);
     draft.open_choices(PAGE_SIZE, &catalog).unwrap();
+    draft.set_omitted(None, false);
     draft.back();
+    assert_eq!(draft.bulk_counts(), (0, PAGE_SIZE + 1));
     assert_eq!(draft.page, 1);
     assert!(matches!(draft.step, Step::Cells(PAGE_SIZE)));
     draft.open_choices(PAGE_SIZE, &catalog).unwrap();
@@ -682,6 +766,15 @@ fn split_pages_preserve_the_selected_cell_and_review_every_decision() {
     assert_eq!(draft.counts().omitted, 2 * PAGE_SIZE);
     draft.set_omitted(None, false);
     assert_eq!(draft.counts().kept, 2 * PAGE_SIZE);
+    // 第一页手动锁定的省去项不会被第二页的批量撤销恢复。
+    draft.page = 0;
+    draft.set_omitted(None, true);
+    draft.set_omitted(Some(0), true);
+    draft.page = 1;
+    assert_eq!(draft.bulk_counts(), (0, 2 * PAGE_SIZE - 1));
+    draft.set_omitted(None, false);
+    assert_eq!(draft.bulk_counts(), (2 * PAGE_SIZE - 1, 0));
+    assert!(matches!(draft.rows[0].pick, Pick::Omit));
     draft.set_omitted(None, true);
     draft.step = Step::Review;
     assert_eq!(draft.row_count(), 2 * PAGE_SIZE + 1);
@@ -770,6 +863,10 @@ fn undoing_presets_preserves_explicit_keeps_omissions_and_manual_reselection() {
     draft.choose(0);
     assert_eq!(draft.preset_count(PresetKind::Native), 1);
     draft.back();
+    assert_eq!(draft.bulk_counts(), (0, 0));
+    draft.set_omitted(None, true);
+    draft.set_omitted(None, false);
+    assert_eq!(draft.preset_count(PresetKind::Native), 1);
     draft.undo_presets(PresetKind::Native);
     draft.open_cells(0, &catalog).unwrap();
     assert!(matches!(draft.selection()[0].pick, Pick::ManualKeep));

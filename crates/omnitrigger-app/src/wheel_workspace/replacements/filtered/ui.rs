@@ -230,27 +230,36 @@ impl Workspace {
         let preview = Preview::for_group(catalog, group, |_| {});
         let matched = preview.count != Multiplicity::None;
         let mut segments = theme::segments();
-        let manual = matches!(row.pick, Pick::ManualKeep);
-        let keep = if manual { "手动保留" } else { "保留" };
+        let keep = if matches!(row.pick, Pick::ManualKeep) {
+            "手动保留"
+        } else {
+            "保留"
+        };
+        let omit_label = match row.pick {
+            Pick::Omit => "手动省去",
+            Pick::BulkOmit => "批量省去",
+            _ => "省去",
+        };
         for (id, label, omit) in [
             ("filtered-keep", keep, false),
-            ("filtered-omit", "省去", true),
+            ("filtered-omit", omit_label, true),
         ] {
             let chosen = matches!(
                 (&row.pick, omit),
-                (Pick::Keep | Pick::ManualKeep, false) | (Pick::Omit, true)
+                (Pick::Keep | Pick::ManualKeep, false) | (Pick::Omit | Pick::BulkOmit, true)
             );
+            let hint = match (&row.pick, omit) {
+                (Pick::ManualKeep, false) | (Pick::Omit, true) => {
+                    "已手动选择，再点一次恢复默认保留。"
+                }
+                (Pick::BulkOmit, true) => "点此改为手动省去，撤销批量时仍会省去。",
+                (_, true) => "手动省去，撤销批量时仍会省去。",
+                (_, false) => "手动保留，跳过预选和批量省去。",
+            };
             segments = segments.child(
                 theme::segment((id, index), label, chosen)
                     .flex_1()
-                    .when(!omit, |el| {
-                        let hint = if manual {
-                            "跳过预选，仍可批量省去。再点恢复默认保留。"
-                        } else {
-                            "点击手动保留，预选内置时跳过此项。"
-                        };
-                        el.tooltip(theme::text_tooltip(hint.into()))
-                    })
+                    .tooltip(theme::text_tooltip(hint.into()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(draft) = this.filtered_mut() {
                             draft.set_omitted(Some(index), omit);
@@ -299,7 +308,8 @@ impl Workspace {
 
     fn filtered_review_row(&self, draft: &Draft, row: &Row) -> Div {
         let verb = match row.pick {
-            Pick::Omit => "省去",
+            Pick::Omit => "手动省去",
+            Pick::BulkOmit => "批量省去",
             Pick::Replace(_) => "替换",
             Pick::Preset(PresetKind::Native, _) => "内置预选",
             Pick::Preset(PresetKind::EaClip, _) => "EaClip 预选",
@@ -330,7 +340,7 @@ impl Workspace {
         if row.group.individual {
             return item;
         }
-        if matches!(row.pick, Pick::Keep | Pick::ManualKeep) {
+        if matches!(row.pick, Pick::Keep) {
             return item.child(caption(location(&draft.source, &row.group)).w_full());
         }
         for (layout, slots) in layouts(&draft.source) {
@@ -391,8 +401,9 @@ impl Workspace {
         pager
     }
 
-    fn filtered_bulk_actions(&self, draft: &Draft, counts: &Counts, cx: &mut Context<Self>) -> Div {
+    fn filtered_bulk_actions(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
         let enabled = !self.recording && self.wheels_error.is_none();
+        let (pending, bulk) = draft.bulk_counts();
         let mut actions = div().w_full().flex().gap(px(6.));
         let mut panel = stack().gap(px(6.));
         let verbs = draft.eaclip_matches(&self.wheel_scenes);
@@ -432,7 +443,9 @@ impl Workspace {
             if kind == PresetKind::EaClip && verbs.is_empty() && count == 0 {
                 continue;
             }
-            let active = enabled && (kind == PresetKind::Native || count > 0 || blocked.is_none());
+            let active = enabled
+                && (count > 0
+                    || (pending > 0 && (kind == PresetKind::Native || blocked.is_none())));
             let label = if count > 0 {
                 format!("撤销 {} {count}", kind.label())
             } else if kind == PresetKind::EaClip {
@@ -451,29 +464,38 @@ impl Workspace {
                         }),
                 );
         }
-        let restore = counts.kept == 0 && counts.omitted > 0;
-        let editable = counts.kept + counts.omitted > 0;
-        let omit = small(button(
-            "filtered-bulk",
-            if restore {
-                "撤销省去"
-            } else {
-                "省去未替换项"
-            },
-            Tone::Secondary,
-            editable,
-        ))
-        .flex_1()
-        .when(editable, |button| {
-            button.on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(draft) = this.filtered_mut() {
-                    draft.set_omitted(None, !restore);
-                    this.error = None;
-                    cx.notify();
-                }
-            }))
-        });
-        panel.child(actions.child(omit))
+        // 从逐格页返回或撤销预选后，两种操作可能同时可用。不能以新增省去代替撤销。
+        if pending > 0 && bulk > 0 {
+            panel = panel.child(actions);
+            actions = div().w_full().flex().gap(px(6.));
+        }
+        for (id, label, n, omit) in [
+            ("filtered-bulk", "省去待选", pending, true),
+            ("filtered-undo-bulk", "撤销批量", bulk, false),
+        ] {
+            if n == 0 {
+                continue;
+            }
+            actions = actions.child(
+                small(button(
+                    id,
+                    format!("{label} {n} 格"),
+                    Tone::Secondary,
+                    enabled,
+                ))
+                .flex_1()
+                .when(enabled, |button| {
+                    button.on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(draft) = this.filtered_mut() {
+                            draft.set_omitted(None, omit);
+                            this.error = None;
+                            cx.notify();
+                        }
+                    }))
+                }),
+            );
+        }
+        panel.child(actions)
     }
 
     pub(in crate::wheel_workspace::replacements) fn filtered_panel(
@@ -534,8 +556,8 @@ impl Workspace {
                 );
         } else {
             panel = panel
-                .child(caption("按格名预选各页可用动作，跳过手动选择。预选只改草稿。").w_full())
-                .child(self.filtered_bulk_actions(draft, &counts, cx));
+                .child(caption("待选格默认保留。点“保留”或“省去”锁定，再点恢复默认。按格名预选和批量省去只处理各页待选格。").w_full())
+                .child(self.filtered_bulk_actions(draft, cx));
         }
         let enabled = counts.changed() > 0 && !self.recording && self.wheels_error.is_none();
         if matches!(draft.step, Step::Select) && draft.rows.len() > 3 {
