@@ -2,8 +2,61 @@
 use super::WheelScope;
 use crate::{
     browser_actions::{BrowserAction, BrowserCommand},
+    eaclip::Verb,
+    scenes::CompiledScenes,
     ActionSpec, Context, Workspace,
 };
+
+pub(super) const PAGE_ONLY: &str = "此布局不适用，请在 Chrome 布局中配置当前网页操作。";
+pub(crate) const BOOKMARK_HINT: &str =
+    "书签菜单需要浏览器连接器和扩展的书签权限。多个配置在线时，请在 EaClip 选择“书签来源”。";
+
+pub(crate) fn needs_chrome_page(action: &ActionSpec) -> bool {
+    match action {
+        ActionSpec::Browser(browser) => browser.command.needs_target(),
+        ActionSpec::Plugin(reference) => {
+            Verb::from_wheel_action(reference) == Some(Verb::CollectPage)
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn uses_connector(action: &ActionSpec) -> bool {
+    matches!(action, ActionSpec::Browser(_))
+        || matches!(action, ActionSpec::Plugin(reference)
+            if matches!(Verb::from_wheel_action(reference), Some(Verb::CollectPage | Verb::Bookmarks)))
+}
+
+pub(super) fn is_other_app(process: &str) -> bool {
+    !process.eq_ignore_ascii_case("chrome.exe")
+}
+
+pub(super) fn layout_mismatch(process: Option<&str>, action: &ActionSpec) -> Option<&'static str> {
+    (process.is_some_and(is_other_app) && needs_chrome_page(action)).then_some(PAGE_ONLY)
+}
+
+pub(super) fn scene_excludes_chrome(scenes: &CompiledScenes, name: &str) -> bool {
+    crate::wheel_scenes::scene_scope(scenes, name).is_ok_and(|scope| {
+        !scope.matches(
+            Some("chrome.exe"),
+            omnitrigger_core::WindowRole::Application,
+        )
+    })
+}
+
+// 通用布局和允许多个应用的场景可以放置网页操作，运行时再看实际的前台窗口。
+pub(super) fn scope_mismatch(
+    scope: Option<&WheelScope>,
+    scenes: &CompiledScenes,
+    action: &ActionSpec,
+) -> Option<&'static str> {
+    match scope? {
+        WheelScope::App(process) => layout_mismatch(Some(process), action),
+        WheelScope::Scene(name) => {
+            (needs_chrome_page(action) && scene_excludes_chrome(scenes, name)).then_some(PAGE_ONLY)
+        }
+    }
+}
 
 pub(crate) struct PageChoice {
     pub label: &'static str,
@@ -71,11 +124,21 @@ pub(super) fn is_link(action: &ActionSpec) -> bool {
 
 impl WheelScope {
     pub(crate) fn is_chrome(&self) -> bool {
-        matches!(self, Self::App(name) if name.eq_ignore_ascii_case("chrome.exe"))
+        matches!(self, Self::App(name) if !is_other_app(name))
     }
 }
 
 impl Workspace {
+    pub(crate) fn wheel_page_mismatch(&self, action: &ActionSpec) -> Option<&'static str> {
+        scope_mismatch(self.wheel_scope.as_ref(), &self.wheel_scenes, action)
+    }
+
+    pub(crate) fn wheel_editor_unavailable(&self, action: &ActionSpec) -> Option<String> {
+        self.wheel_page_mismatch(action)
+            .map(String::from)
+            .or_else(|| self.action_unavailable_reason(action))
+    }
+
     pub(crate) fn put_chrome_page(&mut self, choice: &PageChoice, cx: &mut Context<Self>) {
         if self.recording
             || self.wheels_error.is_some()
@@ -90,6 +153,72 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::PluginActionRef;
+
+    #[test]
+    fn connector_and_foreground_page_are_distinct_requirements() {
+        let plugin = |verb| ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+        for action in LINKS
+            .iter()
+            .chain([&INCOGNITO])
+            .map(PageChoice::action)
+            .chain([plugin(Verb::CollectPage)])
+        {
+            assert!(uses_connector(&action) && needs_chrome_page(&action));
+            assert_eq!(layout_mismatch(None, &action), None);
+            assert_eq!(layout_mismatch(Some("CHROME.exe"), &action), None);
+            for process in ["@desktop", "msedge.exe", "code.exe", "chrome"] {
+                assert_eq!(layout_mismatch(Some(process), &action), Some(PAGE_ONLY));
+            }
+        }
+        let new_tab = ActionSpec::Browser(BrowserAction {
+            command: BrowserCommand::NewTab { url: None },
+            profile: None,
+        });
+        for action in [plugin(Verb::Bookmarks), new_tab] {
+            assert!(uses_connector(&action));
+            assert!(!needs_chrome_page(&action));
+            assert_eq!(layout_mismatch(Some("code.exe"), &action), None);
+        }
+        for verb in [
+            Verb::CollectSelection,
+            Verb::FileMenu,
+            Verb::SearchFavorites,
+        ] {
+            assert!(!uses_connector(&plugin(verb)) && !needs_chrome_page(&plugin(verb)));
+        }
+    }
+
+    #[test]
+    fn named_scenes_use_their_foreground_rule_and_not_their_display_name() {
+        let scenes = crate::scenes::compile(
+            &serde_json::from_value(serde_json::json!({
+                "chrome": {"process_scope":{"deny":["CHROME"]}},
+                "office": {"process_scope":{"allow":["code.exe","chrome"]}},
+                "desktop": {"process_scope":{"identity":"shell_context","allow":["desktop"]}},
+                "pointer": {"pointer_scope":{"allow":["code.exe"]}}
+            }))
+            .unwrap(),
+            &crate::app_sets::AppSets::new(),
+        )
+        .unwrap();
+        for (name, denied) in [
+            ("chrome", true),
+            ("office", false),
+            ("desktop", true),
+            ("pointer", false),
+            ("missing", false),
+        ] {
+            let scope = WheelScope::Scene(name.into());
+            assert_eq!(
+                scope_mismatch(Some(&scope), &scenes, &INCOGNITO.action()).is_some(),
+                denied,
+                "{name}"
+            );
+            let bookmark = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::Bookmarks));
+            assert_eq!(scope_mismatch(Some(&scope), &scenes, &bookmark), None);
+        }
+    }
 
     #[test]
     fn only_chrome_layouts_offer_the_three_distinct_page_formats() {

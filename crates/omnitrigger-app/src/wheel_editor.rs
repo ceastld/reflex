@@ -1,7 +1,8 @@
 //! 自定义轮盘的管理页：轮盘本身就是编辑器，点格子添加或修改动作；保存与验证由应用层统一处理。
 use crate::theme::rgb;
 use crate::wheel_workspace::{
-    ring_geometry, slot_at, view_geometry, Preset, WheelScope, RING_NAMES, WHEEL_PRESETS,
+    chrome_links, ring_geometry, slot_at, view_geometry, Preset, WheelScope, RING_NAMES,
+    WHEEL_PRESETS,
 };
 use crate::{
     button, caption, icon, small, theme,
@@ -172,7 +173,7 @@ impl Workspace {
         {
             let slot = preview.selected_slot(&view);
             let hint = match slot {
-                Some(slot) => match self.action_unavailable_reason(&slot.action) {
+                Some(slot) => match self.wheel_editor_unavailable(&slot.action) {
                     Some(reason) => caption(reason).text_color(rgb(theme::RECORD)),
                     None if self.wheel_scope.is_some() => {
                         caption("仅预览布局。请在目标应用里呼出轮盘以执行动作。")
@@ -729,7 +730,7 @@ impl Workspace {
             |index| {
                 view.slots
                     .get(index)
-                    .is_some_and(|slot| self.action_unavailable_reason(&slot.action).is_none())
+                    .is_some_and(|slot| self.wheel_editor_unavailable(&slot.action).is_none())
             },
             size,
             bounds.clone(),
@@ -1175,8 +1176,9 @@ impl Workspace {
             .child(caption(if self.browser_connector_ui.installed() {
                 "在普通网页中触发，复制结果会替换剪贴板。"
             } else {
-                "可以先放入格子，使用前请在扩展页安装浏览器连接器。"
+                "可以先放入格子，使用前需连接 Chrome。"
             }))
+            .when_some(self.inline_browser_setup(cx), |el, setup| el.child(setup))
             .child(divider())
             .child(
                 div()
@@ -1201,23 +1203,32 @@ impl Workspace {
     }
 
     fn wheel_eaclip_choices(&self, can_edit: bool, cx: &mut Context<Self>) -> Div {
+        use crate::eaclip::Verb;
         let rows = div().flex().flex_col().gap(px(8.)).child(label("EaClip"));
         let setup = self.inline_eaclip_setup(cx);
         let ready = setup.is_none() && !self.test_data;
         let mut buttons = div().flex().flex_wrap().gap(px(6.));
-        for (index, verb) in crate::eaclip::WHEEL_VERBS.into_iter().enumerate() {
+        let mut verbs = crate::eaclip::WHEEL_VERBS;
+        if self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome) {
+            verbs.sort_by_key(|verb| match verb {
+                Verb::CollectPage => 0,
+                Verb::CollectSelection => 1,
+                _ => 2,
+            });
+        }
+        for (index, verb) in verbs.into_iter().enumerate() {
             let reference = crate::plugins::PluginActionRef::eaclip(verb);
-            let reason = self.eaclip_verb(&reference).err();
+            let reason = self.wheel_editor_unavailable(&ActionSpec::Plugin(reference));
             let enabled = can_edit && ready && reason.is_none();
+            let hint = reason
+                .or_else(|| (verb == Verb::Bookmarks).then(|| chrome_links::BOOKMARK_HINT.into()));
             let button = small(button(
                 ("wheel-eaclip", index as u64),
                 verb.wheel_label(),
                 Tone::Secondary,
                 enabled,
             ))
-            .when_some(reason.filter(|_| ready), |el, why| {
-                el.tooltip(theme::text_tooltip(why.into()))
-            })
+            .when_some(hint, |el, why| el.tooltip(theme::text_tooltip(why.into())))
             .when(enabled, |el| {
                 el.on_click(cx.listener(move |this, _, _, cx| this.put_wheel_eaclip(verb, cx)))
             });
@@ -1231,7 +1242,9 @@ impl Workspace {
                 ))
             })
             .when(ready, |el| {
-                el.child(caption("选中收藏和网页收藏会先打开文字草稿。"))
+                el.child(caption(
+                    "网页收藏仅适用于 Chrome 普通网页。书签菜单需扩展的书签权限。",
+                ))
             })
     }
 
@@ -1326,6 +1339,8 @@ impl Workspace {
             .gap(px(4.));
         for binding in &candidates {
             let id = binding.spec.id;
+            let mismatch = self.wheel_page_mismatch(&binding.action);
+            let selectable = can_edit && mismatch.is_none();
             sources = sources.child(
                 div()
                     .id(("wheel-source-binding", id))
@@ -1336,7 +1351,10 @@ impl Workspace {
                     .items_center()
                     .gap(px(8.))
                     .text_size(px(12.))
-                    .when(can_edit, |el| {
+                    .when_some(mismatch, |el, reason| {
+                        el.opacity(0.5).tooltip(theme::text_tooltip(reason.into()))
+                    })
+                    .when(selectable, |el| {
                         el.cursor_pointer()
                             .hover(|style| style.bg(rgb(theme::SURFACE)))
                     })
@@ -1356,12 +1374,13 @@ impl Workspace {
                             .child(action_text(&binding.action)),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if can_edit {
+                        if selectable {
                             this.put_wheel_binding(id, cx);
                         }
                     })),
             );
         }
+        let chrome = self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome);
         div()
             .flex()
             .flex_col()
@@ -1378,10 +1397,10 @@ impl Workspace {
                     }))
                     .child(label(place)),
             )
-            .when(
-                self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome),
-                |el| el.child(self.wheel_chrome_actions(can_edit, cx)),
-            )
+            .when(chrome, |el| {
+                el.child(self.wheel_chrome_actions(can_edit, cx))
+                    .child(self.wheel_eaclip_choices(can_edit, cx))
+            })
             .child(
                 div()
                     .flex()
@@ -1390,7 +1409,9 @@ impl Workspace {
                     .child(label("常用，点一下就放好"))
                     .child(presets),
             )
-            .child(self.wheel_eaclip_choices(can_edit, cx))
+            .when(!chrome, |el| {
+                el.child(self.wheel_eaclip_choices(can_edit, cx))
+            })
             .child(
                 div()
                     .flex()
@@ -1453,6 +1474,24 @@ impl Workspace {
             })
     }
 
+    /// 单格和替换确认共用准备入口。先解决动作宿主，再处理浏览器连接。
+    pub(crate) fn wheel_action_setup(
+        &self,
+        action: &ActionSpec,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if matches!(action, ActionSpec::Plugin(reference) if reference.plugin_id == crate::eaclip::ID)
+        {
+            if let Some(setup) = self.inline_eaclip_setup(cx) {
+                return Some(setup);
+            }
+        }
+        if chrome_links::uses_connector(action) {
+            return self.inline_browser_setup(cx);
+        }
+        None
+    }
+
     /// 已有动作的格子：改名（离开时自动保存）、更换、移动或移除。
     fn wheel_edit_panel(
         &self,
@@ -1472,6 +1511,11 @@ impl Workspace {
         );
         let local = matches!(slot.action, ActionSpec::Local(_));
         let can_remove = can_edit && view.slots.len() > 1;
+        let setup = if self.wheel_page_mismatch(&slot.action).is_none() {
+            self.wheel_action_setup(&slot.action, cx)
+        } else {
+            None
+        };
         div()
             .flex()
             .flex_col()
@@ -1507,12 +1551,11 @@ impl Workspace {
                                     .child(action_text(&slot.action)),
                             )
                             .when_some(
-                                self.action_unavailable_reason(&slot.action),
+                                self.wheel_editor_unavailable(&slot.action),
                                 |el, error| {
                                     el.child(
                                         div()
                                             .text_size(px(11.))
-                                            .truncate()
                                             .text_color(rgb(theme::RECORD))
                                             .child(error),
                                     )
@@ -1533,6 +1576,10 @@ impl Workspace {
                         })),
                     ),
             )
+            .when_some(setup, |el, setup| el.child(setup))
+            .when(matches!(&slot.action, ActionSpec::Plugin(reference)
+                if crate::eaclip::Verb::from_wheel_action(reference) == Some(crate::eaclip::Verb::Bookmarks)),
+                |el| el.child(caption(chrome_links::BOOKMARK_HINT)))
             .when_some(
                 match &slot.action {
                     ActionSpec::Selection(action) => Some(action),

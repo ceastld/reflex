@@ -11,7 +11,9 @@ use crate::{
     external_action::ExternalAction,
     local_action::LocalStep,
     plugins::PluginActionRef,
-    rgb, section_title,
+    rgb,
+    scenes::CompiledScenes,
+    section_title,
     settings::{ActionSpec, Binding},
     small, theme,
     wheels::{WheelDefinition, WheelSlot, Wheels},
@@ -28,10 +30,26 @@ pub(crate) struct ExternalGroup {
     pub layouts: Vec<String>,
     first_slot: usize,
     labels: HashSet<String>,
+    other_app: bool,
+    scenes: HashSet<String>,
     scope: ReplacementScope,
 }
 
 impl ExternalGroup {
+    // 同一项会替换范围内的全部格子，包括应用专用布局里未单独展示的场景格。
+    fn excludes_chrome(&self, scenes: &CompiledScenes) -> bool {
+        self.other_app
+            || self
+                .scenes
+                .iter()
+                .any(|name| chrome_links::scene_excludes_chrome(scenes, name))
+    }
+
+    fn mismatch(&self, scenes: &CompiledScenes, action: &ActionSpec) -> Option<&'static str> {
+        (chrome_links::needs_chrome_page(action) && self.excludes_chrome(scenes))
+            .then_some(chrome_links::PAGE_ONLY)
+    }
+
     fn provider(&self) -> String {
         match &self.action {
             ActionSpec::External(action) if action.disabled_reason.is_some() => {
@@ -116,6 +134,8 @@ impl ReplacementScope {
                         layouts: Vec::new(),
                         first_slot: slot_index + 1,
                         labels: HashSet::new(),
+                        other_app: false,
+                        scenes: HashSet::new(),
                         scope: self.clone(),
                     });
                     groups.len() - 1
@@ -123,6 +143,10 @@ impl ReplacementScope {
                 let group = &mut groups[index];
                 group.count += 1;
                 group.labels.insert(slot.label.trim().to_owned());
+                group.other_app |= layout.is_some_and(chrome_links::is_other_app);
+                if let Some(scene) = &slot.scene {
+                    group.scenes.insert(scene.clone());
+                }
                 let layout = layout.unwrap_or("通用");
                 if !group.layouts.iter().any(|name| name == layout) {
                     group.layouts.push(layout.to_owned());
@@ -178,6 +202,9 @@ impl ReplacementScope {
                     .enumerate()
                     .find(|(_, (source, _))| *source == &slot.action)
                 {
+                    if let Some(reason) = chrome_links::layout_mismatch(layout, replacement) {
+                        return Err(reason.into());
+                    }
                     slot.action.clone_from(replacement);
                     counts[index] += 1;
                 }
@@ -206,7 +233,7 @@ fn eaclip_summary(verb: Verb) -> &'static str {
         Verb::SearchFavorites => "在聚合搜索中只查找 EaClip 收藏",
         Verb::OpenFavorites => "打开 EaClip 收藏页并聚焦搜索框，可能沿用上次的文件夹",
         Verb::FileMenu => "打开 EaClip 文件菜单，在资源管理器中会附带选中路径",
-        Verb::Bookmarks => "打开 EaClip 书签菜单",
+        Verb::Bookmarks => chrome_links::BOOKMARK_HINT,
         Verb::Reopen => "按 EaClip 偏好设置中的默认方式重开",
         Verb::CollectSelection => "将选中文本交给 EaClip，核对后保存",
         Verb::CollectPage => {
@@ -241,23 +268,47 @@ struct Candidate {
 #[derive(Default)]
 struct Offer {
     matched: bool,
+    compatible: bool,
     available: bool,
     eaclip: bool,
     connector: bool,
 }
 
 impl Offer {
+    fn for_group(
+        catalog: &Catalog<'_>,
+        group: &ExternalGroup,
+        scenes: &CompiledScenes,
+        available: impl Fn(&ActionSpec) -> bool,
+    ) -> Self {
+        let mut offer = Self::default();
+        let excludes_chrome = group.excludes_chrome(scenes);
+        catalog.visit(group, |action| {
+            // 不适配的候选仍可查看，但不能影响其他可选方案的依赖提示。
+            if excludes_chrome && chrome_links::needs_chrome_page(action) {
+                offer.matched = true;
+            } else {
+                offer.include(action, available(action));
+            }
+        });
+        offer
+    }
+
     fn include(&mut self, action: &ActionSpec, available: bool) {
         self.available |= available;
         let verb = eaclip_choice(action);
         // 只提示每个候选都要求的依赖。两个可选方案的依赖不能合并成必需项。
-        self.eaclip = (!self.matched || self.eaclip) && verb.is_some();
-        self.connector = (!self.matched || self.connector)
-            && (verb == Some(Verb::CollectPage) || chrome_links::is_link(action));
+        self.eaclip = (!self.compatible || self.eaclip) && verb.is_some();
+        self.connector =
+            (!self.compatible || self.connector) && chrome_links::needs_chrome_page(action);
         self.matched = true;
+        self.compatible = true;
     }
 
     fn hint(&self, test_data: bool) -> &'static str {
+        if self.matched && !self.compatible {
+            return "仅限 Chrome 布局";
+        }
         match (self.matched, self.available, self.eaclip, self.connector) {
             (false, ..) => "无候选",
             (_, true, ..) => "可选择",
@@ -424,6 +475,13 @@ fn candidate_summary(choice: &Candidate, unavailable: Option<&str>) -> Div {
 }
 
 impl Workspace {
+    fn group_unavailable(&self, group: &ExternalGroup, action: &ActionSpec) -> Option<String> {
+        group
+            .mismatch(&self.wheel_scenes, action)
+            .map(str::to_owned)
+            .or_else(|| self.replacement_unavailable(action))
+    }
+
     fn replacement_unavailable(&self, action: &ActionSpec) -> Option<String> {
         if self.test_data && eaclip_choice(action).is_some() {
             return Some("测试档不能使用此 EaClip 动作，请在日常配置中操作。".into());
@@ -456,7 +514,7 @@ impl Workspace {
         };
         let mut proposed = self.wheels.clone();
         match review.apply(&mut proposed, index, self.triggers.bindings(), |action| {
-            self.replacement_unavailable(action)
+            self.group_unavailable(&review.group, action)
         }) {
             Ok(count) => {
                 let from_binding = review
@@ -579,11 +637,9 @@ impl Workspace {
         let offers: Vec<_> = groups
             .iter()
             .map(|group| {
-                let mut offer = Offer::default();
-                catalog.visit(group, |action| {
-                    offer.include(action, self.replacement_unavailable(action).is_none());
-                });
-                offer
+                Offer::for_group(&catalog, group, &self.wheel_scenes, |action| {
+                    self.replacement_unavailable(action).is_none()
+                })
             })
             .collect();
         let matched = offers.iter().filter(|offer| offer.matched).count();
@@ -679,9 +735,13 @@ impl Workspace {
                 group.provider(),
             ));
         if let Some(choice) = &review.choice {
-            let unavailable = self.replacement_unavailable(&choice.action);
+            let unavailable = self.group_unavailable(group, &choice.action);
             let can_edit = self.wheels_error.is_none() && !self.recording && unavailable.is_none();
-            let setup = eaclip_choice(&choice.action).and_then(|_| self.inline_eaclip_setup(cx));
+            let setup = if group.mismatch(&self.wheel_scenes, &choice.action).is_none() {
+                self.wheel_action_setup(&choice.action, cx)
+            } else {
+                None
+            };
             panel = panel
                 .child(section_title("将统一改为"))
                 .child(
@@ -723,7 +783,7 @@ impl Workspace {
                     .child(caption("名称相同也可能效果不同，请核对步骤。"));
             }
             for (i, choice) in choices.into_iter().enumerate() {
-                let unavailable = self.replacement_unavailable(&choice.action);
+                let unavailable = self.group_unavailable(group, &choice.action);
                 panel = panel.child(
                     card()
                         .id(("external-choice", i as u64))
@@ -908,6 +968,91 @@ mod tests {
         slot.label = label.into();
         slot.action = external("old", None);
         wheels
+    }
+
+    #[test]
+    fn an_incompatible_layout_blocks_the_whole_group_but_keeps_its_preview() {
+        let scenes = CompiledScenes::default();
+        for process in ["msedge.exe", "@desktop"] {
+            for name in ["网页收藏", "获取网址", "超链接md", "超链接两行"] {
+                let mut wheels = plugin_wheel(name);
+                let wheel = &mut wheels.wheels[0];
+                wheel
+                    .copy_layout_to_application(None, "Chrome.EXE")
+                    .unwrap();
+                wheel.copy_layout_to_application(None, process).unwrap();
+                let before = wheels.clone();
+                let group = ReplacementScope::All
+                    .external_groups(&wheels.wheels[0])
+                    .remove(0);
+                assert_eq!(group.count, 3);
+                let catalog = Catalog::new(&wheels, &[]);
+                let offer = Offer::for_group(&catalog, &group, &scenes, |_| true);
+                assert!(offer.matched && !offer.available);
+                assert_eq!(offer.hint(false), "仅限 Chrome 布局");
+                let choice = catalog.choices(&group).remove(0);
+                assert_eq!(
+                    group.mismatch(&scenes, &choice.action),
+                    Some(chrome_links::PAGE_ONLY)
+                );
+                let review = Review {
+                    wheel: wheels.wheels[0].clone(),
+                    group,
+                    choice: Some(choice),
+                };
+                // 即便界面检查失效，底层也不能只写入排在前面的通用与 Chrome 格子。
+                assert_eq!(
+                    review.apply(&mut wheels, 0, &[], |_| None),
+                    Err(chrome_links::PAGE_ONLY.into())
+                );
+                assert_eq!(wheels, before);
+                let scope = ReplacementScope::Current(Some(WheelScope::App("Chrome.EXE".into())));
+                let chrome = scope.external_groups(&wheels.wheels[0]).remove(0);
+                assert!(
+                    Offer::for_group(&Catalog::new(&wheels, &[]), &chrome, &scenes, |_| true)
+                        .available
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn renamed_saved_actions_follow_the_destination_and_bookmarks_remain_optional() {
+        let mut wheels = plugin_wheel("自定义名称");
+        let wheel = &mut wheels.wheels[0];
+        wheel
+            .copy_layout_to_application(None, "editor.exe")
+            .unwrap();
+        let scope = ReplacementScope::Current(Some(WheelScope::App("editor.exe".into())));
+        let group = scope.external_groups(wheel).remove(0);
+        let scenes = CompiledScenes::default();
+        wheel.slots[1].label = group.label.clone();
+        wheel.slots[1].action = chrome_links::LINKS[0].action();
+        let mut binding = crate::settings::defaults().remove(0);
+        binding.message = group.label.clone();
+        binding.action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::CollectPage));
+        let bindings = [binding];
+        let catalog = Catalog::new(&wheels, &bindings);
+        assert_eq!(catalog.choices(&group).len(), 2);
+        let offer = Offer::for_group(&catalog, &group, &scenes, |_| true);
+        assert_eq!(offer.hint(false), "仅限 Chrome 布局");
+
+        let bookmarks = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::Bookmarks));
+        wheels.wheels[0].slots[2].label = group.label.clone();
+        wheels.wheels[0].slots[2].action = bookmarks.clone();
+        let catalog = Catalog::new(&wheels, &bindings);
+        assert_eq!(catalog.choices(&group).len(), 3);
+        assert_eq!(
+            Offer::for_group(&catalog, &group, &scenes, |_| false).hint(false),
+            "需 EaClip"
+        );
+        let offer = Offer::for_group(&catalog, &group, &scenes, |a| a == &bookmarks);
+        assert_eq!(offer.hint(false), "可选择");
+        assert_eq!(group.mismatch(&scenes, &bookmarks), None);
+        assert_eq!(
+            scope.replace_external(&mut wheels.wheels[0], &group.action, &bookmarks),
+            Ok(1)
+        );
     }
 
     #[test]

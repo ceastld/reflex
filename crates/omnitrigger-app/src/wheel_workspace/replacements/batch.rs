@@ -81,7 +81,7 @@ impl Batch {
         index: usize,
         scope: &ReplacementScope,
         bindings: &[Binding],
-        unavailable: impl Fn(&ActionSpec) -> Option<String>,
+        unavailable: impl Fn(&ExternalGroup, &ActionSpec) -> Option<String>,
     ) -> Result<usize, String> {
         if !self.confirming || self.counts().0 == 0 {
             return Err("请先勾选并核对替换动作。".into());
@@ -102,7 +102,7 @@ impl Batch {
             {
                 return Err(format!("“{}”的候选已改变，本批未保存。", row.group.label));
             }
-            if let Some(reason) = unavailable(&choice.action) {
+            if let Some(reason) = unavailable(&row.group, &choice.action) {
                 return Err(format!("“{}”不可用，本批未保存。{reason}", row.group.label));
             }
             changes.push((&row.group.action, &choice.action));
@@ -153,7 +153,7 @@ impl Workspace {
             index,
             &scope,
             self.triggers.bindings(),
-            |action| self.replacement_unavailable(action),
+            |group, action| self.group_unavailable(group, action),
         ) {
             Ok(count) => {
                 let from_binding = batch
@@ -300,7 +300,7 @@ impl Workspace {
                 if confirming && !selected {
                     continue;
                 }
-                let unavailable = self.replacement_unavailable(&choice.action);
+                let unavailable = self.group_unavailable(group, &choice.action);
                 if selected && unavailable.is_some() {
                     can_save = false;
                 }
@@ -347,6 +347,9 @@ impl Workspace {
                                 .child(select),
                         )
                         .child(caption(choice.origin.clone()).w_full());
+                    if eaclip_choice(&choice.action) == Some(Verb::Bookmarks) {
+                        content = content.child(caption(chrome_links::BOOKMARK_HINT).w_full());
+                    }
                     if let Some(reason) = unavailable {
                         content = content
                             .child(caption(reason).w_full().text_color(rgb(theme::DANGER_TEXT)));
@@ -443,7 +446,7 @@ mod tests {
         assert_eq!(batch.counts(), (6, 6));
         batch.toggle(2, 0);
         assert!(batch
-            .apply(&mut wheels, 0, &batch.scope, &bindings, |_| None)
+            .apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None)
             .is_err());
         assert_eq!(wheels, expected);
         batch.confirming = true;
@@ -453,12 +456,12 @@ mod tests {
                 batch.rows[i].choice().unwrap().action.clone();
         }
         assert_eq!(
-            batch.apply(&mut wheels, 0, &batch.scope, &bindings, |_| None),
+            batch.apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None),
             Ok(7)
         );
         assert_eq!(wheels, expected);
         assert!(batch
-            .apply(&mut wheels, 0, &batch.scope, &bindings, |_| None)
+            .apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None)
             .is_err());
         assert_eq!(wheels, expected);
     }
@@ -469,7 +472,7 @@ mod tests {
         let before = wheels.clone();
         batch.confirming = true;
         assert!(batch
-            .apply(&mut wheels, 0, &batch.scope, &bindings, |_| None)
+            .apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None)
             .is_err());
         batch.confirming = false;
         for i in [0, 1, 3, 6] {
@@ -477,21 +480,23 @@ mod tests {
         }
         batch.confirming = true;
         assert!(batch
-            .apply(&mut wheels, 0, &batch.scope, &bindings, |a| {
+            .apply(&mut wheels, 0, &batch.scope, &bindings, |_, a| {
                 chrome_links::is_link(a).then(|| "连接器已停用".into())
             })
             .is_err());
         assert!(batch
-            .apply(&mut wheels, 0, &batch.scope, &[], |_| None)
+            .apply(&mut wheels, 0, &batch.scope, &[], |_, _| None)
             .is_err());
         assert!(batch
-            .apply(&mut wheels, 0, &ReplacementScope::All, &bindings, |_| None)
+            .apply(&mut wheels, 0, &ReplacementScope::All, &bindings, |_, _| {
+                None
+            })
             .is_err());
         assert_eq!(wheels, before);
         wheels.wheels[0].app_overrides[0].slots.swap(1, 2);
         let changed = wheels.clone();
         assert!(batch
-            .apply(&mut wheels, 0, &batch.scope, &bindings, |_| None)
+            .apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None)
             .is_err());
         assert_eq!(wheels, changed);
     }
@@ -516,13 +521,86 @@ mod tests {
         let choice = batch.rows[0].choices[1].action.clone();
         batch.confirming = true;
         assert_eq!(
-            batch.apply(&mut wheels, 0, &batch.scope, &bindings, |_| None),
+            batch.apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None),
             Ok(2)
         );
         let slots = &wheels.wheels[0].app_overrides[0].slots;
         assert_eq!(slots[0].action, choice);
         assert_eq!(slots[8].action, choice);
         assert_eq!(slots[8].scene.as_deref(), Some("writing"));
+    }
+
+    #[test]
+    fn a_later_page_action_cannot_partially_rewrite_another_application() {
+        let (mut wheels, bindings, _) = fixture();
+        let before = wheels.clone();
+        let mut batch = Batch::new(
+            &wheels.wheels[0],
+            Some(&WheelScope::App("code.exe".into())),
+            &Catalog::new(&wheels, &bindings),
+        );
+        batch.toggle(0, 0);
+        batch.toggle(4, 0);
+        assert_eq!(batch.counts(), (2, 2));
+        batch.confirming = true;
+        assert_eq!(
+            batch.apply(&mut wheels, 0, &batch.scope, &bindings, |_, _| None),
+            Err(chrome_links::PAGE_ONLY.into())
+        );
+        assert_eq!(wheels, before);
+    }
+
+    #[test]
+    fn hidden_scene_is_rechecked_before_single_and_batch_confirmation() {
+        let (mut wheels, bindings, _) = fixture();
+        let slots = &mut wheels.wheels[0].app_overrides[0].slots;
+        let mut hidden = slots[1].clone();
+        hidden.scene = Some("writing".into());
+        slots.push(hidden);
+        let before = wheels.clone();
+        let mut batch = Batch::new(
+            &wheels.wheels[0],
+            Some(&WheelScope::App("chrome.exe".into())),
+            &Catalog::new(&wheels, &bindings),
+        );
+        batch.toggle(0, 0);
+        batch.toggle(1, 0);
+        assert_eq!(batch.counts(), (2, 3));
+        let row = &batch.rows[1];
+        let review = Review {
+            wheel: batch.wheel.clone(),
+            group: row.group.clone(),
+            choice: row.choice().cloned(),
+        };
+        let compile = |process| {
+            let definitions = serde_json::from_value(serde_json::json!({
+                "writing": {"process_scope":{"deny":[process]}}
+            }))
+            .unwrap();
+            crate::scenes::compile(&definitions, &crate::app_sets::AppSets::new()).unwrap()
+        };
+        let allowed = compile("code");
+        let excluded = compile("chrome");
+        let catalog = Catalog::new(&wheels, &bindings);
+        assert!(Offer::for_group(&catalog, &row.group, &allowed, |_| true).available);
+        let offer = Offer::for_group(&catalog, &row.group, &excluded, |_| true);
+        assert_eq!(offer.hint(false), "仅限 Chrome 布局");
+        let blocked = |group: &ExternalGroup, action: &ActionSpec| {
+            group.mismatch(&excluded, action).map(str::to_owned)
+        };
+        assert_eq!(
+            review.apply(&mut wheels, 0, &bindings, |action| blocked(
+                &review.group,
+                action
+            )),
+            Err(chrome_links::PAGE_ONLY.into())
+        );
+        batch.confirming = true;
+        let error = batch
+            .apply(&mut wheels, 0, &batch.scope, &bindings, blocked)
+            .unwrap_err();
+        assert!(error.contains(chrome_links::PAGE_ONLY));
+        assert_eq!(wheels, before);
     }
 
     #[test]

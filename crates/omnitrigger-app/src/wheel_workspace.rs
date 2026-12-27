@@ -119,6 +119,7 @@ fn remap_wheel_runtime_ids(old: &Wheels, new: &Wheels, ids: &mut HashMap<WheelSl
 pub(super) struct ActiveWheel {
     definition: WheelDefinition,
     runtime_ids: Vec<u64>,
+    outside_chrome: bool,
 }
 
 impl ActiveWheel {
@@ -141,17 +142,35 @@ impl ActiveWheel {
             };
             runtime_ids.push(id);
         }
+        let outside_chrome = process.is_some_and(chrome_links::is_other_app)
+            || context.process.is_some_and(chrome_links::is_other_app)
+            || matches!(
+                context.role,
+                omnitrigger_core::WindowRole::Desktop | omnitrigger_core::WindowRole::Taskbar
+            );
         Ok(Self {
             definition,
             runtime_ids,
+            outside_chrome,
         })
     }
 
-    fn selection(&self, index: usize) -> Option<(u64, String, WheelSlot)> {
-        Some((
-            *self.runtime_ids.get(index)?,
+    fn page_error(&self, slot: &WheelSlot) -> Option<&'static str> {
+        (self.outside_chrome && chrome_links::needs_chrome_page(&slot.action))
+            .then_some("请在 Chrome 普通网页中使用此动作。")
+    }
+
+    fn selection(&self, index: usize) -> Result<(u64, String, WheelSlot), &'static str> {
+        let missing = "这个轮盘格子已不存在。";
+        let slot = self.definition.slots.get(index).ok_or(missing)?;
+        // 快拖结束可能早于首帧绘制，不能只依赖浮窗的禁用状态。
+        if let Some(reason) = self.page_error(slot) {
+            return Err(reason);
+        }
+        Ok((
+            *self.runtime_ids.get(index).ok_or(missing)?,
             self.definition.name.clone(),
-            self.definition.slots.get(index)?.clone(),
+            slot.clone(),
         ))
     }
 }
@@ -1087,9 +1106,20 @@ impl Workspace {
                 .expect("刚追加的布局")
                 .slots = browser_slots();
         }
+        let incompatible = proposed.wheels[index]
+            .override_for_process(Some(&target))
+            .is_some_and(|app| {
+                app.slots.iter().any(|slot| {
+                    chrome_links::layout_mismatch(Some(&target), &slot.action).is_some()
+                })
+            });
         if self.commit_wheels(proposed, cx) {
             self.set_wheel_scope(Some(WheelScope::App(target.clone())), cx);
-            self.status = format!("已创建 {target} 的应用布局。");
+            self.status = if incompatible {
+                format!("已创建 {target} 布局。仅限 Chrome 的网页动作已保留，请更换灰色格子。")
+            } else {
+                format!("已创建 {target} 的应用布局。")
+            };
         }
     }
 
@@ -1121,6 +1151,11 @@ impl Workspace {
         let Some(cell) = self.wheel_cell else {
             return;
         };
+        if let Some(error) = self.wheel_page_mismatch(&action) {
+            self.error = Some(error.into());
+            cx.notify();
+            return;
+        }
         let status = format!("已放入“{label}”。");
         if self.edit_wheel_view(status, cx, |view| put_action(view, cell, label, action)) {
             self.wheel_replacing = false;
@@ -1135,7 +1170,7 @@ impl Workspace {
 
     pub(super) fn put_wheel_eaclip(&mut self, verb: crate::eaclip::Verb, cx: &mut Context<Self>) {
         let action = ActionSpec::Plugin(crate::plugins::PluginActionRef::eaclip(verb));
-        if let Some(error) = self.action_unavailable_reason(&action) {
+        if let Some(error) = self.wheel_editor_unavailable(&action) {
             self.error = Some(error);
             cx.notify();
             return;
@@ -1601,6 +1636,9 @@ impl Workspace {
                 if self.paused || !self.ready {
                     return Some("监听尚未就绪或已暂停。".into());
                 }
+                if let Some(reason) = wheel.page_error(slot) {
+                    return Some(reason.into());
+                }
                 self.action_unavailable_reason(&slot.action).or_else(|| {
                     self.action_busy(*runtime_id, &slot.action)
                         .then(|| "此动作仍在执行，请稍后重试。".into())
@@ -1976,8 +2014,11 @@ impl Workspace {
                     drag.scale,
                 );
                 if let Some(index) = selected {
-                    if let Some((id, name, entry)) = drag.wheel.selection(index) {
-                        self.execute_wheel_entry(id, name, entry, drag.target, cx);
+                    match drag.wheel.selection(index) {
+                        Ok((id, name, entry)) => {
+                            self.execute_wheel_entry(id, name, entry, drag.target, cx)
+                        }
+                        Err(reason) => self.error = Some(reason.into()),
                     }
                 } else {
                     self.status = "已回到起点，取消轮盘。".into();
@@ -2036,14 +2077,19 @@ impl Workspace {
                     let selected = self
                         .active_wheel
                         .as_ref()
-                        .and_then(|wheel| wheel.selection(slot));
+                        .map(|wheel| wheel.selection(slot));
                     self.hide_wheel(cx);
                     if self.paused || self.recording || !self.ready || !target_unchanged {
                         self.status = "轮盘已取消：前台、监听或录制状态已变化。".into();
                         continue;
                     }
-                    if let (Some((id, name, entry)), Some(target)) = (selected, target) {
-                        self.execute_wheel_entry(id, name, entry, target, cx);
+                    if let (Some(selected), Some(target)) = (selected, target) {
+                        match selected {
+                            Ok((id, name, entry)) => {
+                                self.execute_wheel_entry(id, name, entry, target, cx)
+                            }
+                            Err(reason) => self.error = Some(reason.into()),
+                        }
                     }
                 }
                 WheelRequest::Configure => {
@@ -2293,6 +2339,57 @@ mod tests {
     }
 
     #[test]
+    fn page_actions_respect_the_foreground_snapshot_even_before_the_wheel_is_drawn() {
+        use crate::{eaclip::Verb, plugins::PluginActionRef, wheel_scenes::TargetContext};
+        use omnitrigger_core::WindowRole;
+        let mut definition = wheel(&[at(0, 0, 8), at(0, 1, 8), at(0, 2, 8)]);
+        definition.slots[0].action = chrome_links::LINKS[0].action();
+        definition.slots[1].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::CollectPage));
+        definition.slots[2].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::Bookmarks));
+        let scenes = CompiledScenes::default();
+        let mut ids = HashMap::new();
+        let mut triggers =
+            crate::service::TriggerService::new(Vec::new(), crate::service::SettingsFile);
+        for (app, process, role, blocked) in [
+            (
+                Some("chrome.exe"),
+                Some("Chrome.exe"),
+                WindowRole::Application,
+                false,
+            ),
+            (
+                Some("code.exe"),
+                Some("code.exe"),
+                WindowRole::Application,
+                true,
+            ),
+            (None, Some("msedge.exe"), WindowRole::Application, true),
+            (Some("@desktop"), None, WindowRole::Unknown, true),
+            (None, None, WindowRole::Taskbar, true),
+            (None, None, WindowRole::Unknown, false),
+        ] {
+            let active = ActiveWheel::for_target(
+                &definition,
+                &scenes,
+                app,
+                TargetContext { process, role },
+                &mut ids,
+                &mut triggers,
+            )
+            .unwrap();
+            for i in 0..3 {
+                let expected = blocked && i != 2;
+                assert_eq!(
+                    active.page_error(&active.definition.slots[i]).is_some(),
+                    expected
+                );
+                assert_eq!(active.selection(i).is_err(), expected);
+            }
+            assert_eq!(active.definition.slots, definition.slots);
+        }
+    }
+
+    #[test]
     fn running_slots_follow_their_source_across_application_and_scene_changes() {
         use crate::{
             execution::{CommandAction, CommandExecutor},
@@ -2361,7 +2458,7 @@ mod tests {
         }
         assert_eq!(browser.runtime_ids, open("BROWSER.exe").runtime_ids);
         assert_eq!(global.runtime_ids, open("third.exe").runtime_ids);
-        assert!(browser.selection(1).is_none());
+        assert!(browser.selection(1).is_err());
         for (scope, snapshot, index) in [
             (None, &global, 0),
             (Some(WheelScope::Scene("edit".into())), &editor, 0),

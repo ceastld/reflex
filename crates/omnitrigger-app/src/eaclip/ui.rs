@@ -429,6 +429,7 @@ fn isolated_extension_ui() {
                 .update(cx, |v, w, cx| {
                     let action = PluginActionRef::eaclip(Verb::SearchToggle);
                     assert!(!v.plugins.eaclip_enabled());
+                    assert!(v.inline_browser_setup(cx).is_none());
                     assert!(v.inline_eaclip_setup(cx).is_none());
                     v.action_search
                         .update(cx, |input, cx| input.set_text("搜索收藏", cx));
@@ -493,6 +494,32 @@ fn isolated_extension_ui() {
                         assert!(!v.executor.is_plugin_running(ID));
                     }
                     assert_eq!(v.action_search.read(cx).text(), "搜索收藏");
+                    // 本档没有连接器。书签由 EaClip 自行发现连接，网页收藏必须先准备完成。
+                    let bookmarks = PluginActionRef::eaclip(Verb::Bookmarks);
+                    assert!(v.eaclip_verb(&bookmarks).is_ok());
+                    assert!(v
+                        .wheel_action_setup(&ActionSpec::Plugin(bookmarks), cx)
+                        .is_some());
+                    let page = PluginActionRef::eaclip(Verb::CollectPage);
+                    assert!(v.eaclip_verb(&page).unwrap_err().contains("连接器"));
+                    v.choose_wheel_application("code.exe", cx);
+                    v.copy_wheel_layout(false, cx);
+                    v.select_wheel_cell((1, 3), cx);
+                    let before = crate::wheels::Wheels::load(&settings::path()).unwrap();
+                    assert!(before.wheels[0]
+                        .override_for_process(Some("code.exe"))
+                        .is_some());
+                    v.put_wheel_eaclip(Verb::CollectPage, cx);
+                    assert!(v
+                        .error
+                        .as_deref()
+                        .is_some_and(|error| error.contains("Chrome 布局")));
+                    assert_eq!(
+                        before,
+                        crate::wheels::Wheels::load(&settings::path()).unwrap()
+                    );
+                    assert_eq!(v.wheel_cell, Some((1, 3)));
+                    assert!(v.install_events.is_none());
                     v.test_data = true;
                 })
                 .unwrap();

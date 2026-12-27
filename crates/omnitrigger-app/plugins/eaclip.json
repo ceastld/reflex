@@ -95,7 +95,7 @@
       "id": "bookmarks",
       "version": 1,
       "title": "书签菜单",
-      "description": "打开 EaClip 书签菜单，选择要访问的书签。",
+      "description": "打开 EaClip 书签菜单。需要浏览器连接器和扩展的书签权限。多个配置在线时，请在 EaClip 选择“书签来源”。",
       "parameters": [],
       "defaultTrigger": {
         "held": [ { "kind": "key", "value": 20 } ],

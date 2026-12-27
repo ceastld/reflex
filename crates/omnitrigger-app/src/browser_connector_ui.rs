@@ -3,7 +3,8 @@ use crate::theme::rgb;
 use crate::{
     action_library::extension_card,
     browser_connector::{self, ConnectorEvent, Operation, Snapshot},
-    caption, icon_button, settings, status_pill, theme, Context, Div, Icon, Tone, Workspace,
+    button, caption, icon_button, settings, small, status_pill, theme, Context, Div, Icon, Tone,
+    Workspace,
 };
 use gpui::{div, prelude::*, px};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -57,6 +58,63 @@ impl BrowserConnectorUi {
 }
 
 impl Workspace {
+    fn can_install_from_wheel(&self) -> bool {
+        !self.test_data
+            && !self.recording
+            && !self.legacy_close_requested
+            && self.install_events.is_none()
+            && self.browser_connector_ui.events.is_none()
+            && (!self.browser_connector_ui.installed() || self.browser_connector_ui.failed)
+    }
+
+    /// 仅准备本机连接器，不改变选中的格子、替换草稿或浏览器扩展权限。
+    pub(crate) fn inline_browser_setup(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ui = &self.browser_connector_ui;
+        if self.test_data || (ui.installed() && !ui.failed) {
+            return None;
+        }
+        if ui.events.is_some() {
+            return Some(caption(if ui.status.is_empty() {
+                "正在准备浏览器连接器…".to_owned()
+            } else {
+                ui.status.clone()
+            }));
+        }
+        let can_install = self.can_install_from_wheel();
+        let title = if ui.failed {
+            "重试安装浏览器连接器"
+        } else {
+            "安装浏览器连接器"
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    small(button(
+                        "wheel-browser-install",
+                        title,
+                        Tone::Primary,
+                        can_install,
+                    ))
+                    .when(can_install, |row| {
+                        row.on_click(cx.listener(|this, _, _, cx| {
+                            if this.can_install_from_wheel() {
+                                this.install_browser_connector(cx);
+                            }
+                        }))
+                    }),
+                )
+                .when(ui.failed && !ui.status.is_empty(), |panel| {
+                    panel.child(caption(ui.status.clone()).text_color(rgb(theme::RECORD_TEXT)))
+                })
+                .child(caption(
+                    "自动下载、校验并启动。Chrome 扩展需另行启用和授权。",
+                )),
+        )
+    }
+
     pub(super) fn refresh_browser_profiles(&mut self) {
         if !self.browser_connector_ui.installed() || self.browser_connector_ui.events.is_some() {
             return;
