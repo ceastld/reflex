@@ -142,10 +142,9 @@ impl<'a> Catalog<'a> {
 
     fn matching<'b>(
         &'b self,
-        group: &'b ExternalGroup,
+        labels: &'b HashSet<String>,
     ) -> impl Iterator<Item = &'b Saved<'a>> + 'b {
-        group
-            .labels
+        labels
             .iter()
             .filter_map(move |label| self.by_label.get(label.as_str()))
             .flatten()
@@ -173,10 +172,10 @@ impl<'a> Catalog<'a> {
                 count = Multiplicity::One;
             }
         };
-        for saved in self.matching(group) {
+        for saved in self.matching(&group.labels) {
             observe(Cow::Borrowed(saved.action));
         }
-        builtins(group, |_, action, _| observe(Cow::Owned(action)));
+        builtins(&group.labels, |_, action, _| observe(Cow::Owned(action)));
         count
     }
 
@@ -195,10 +194,7 @@ impl<'a> Catalog<'a> {
             return None;
         }
         let label = group.labels.iter().next()?;
-        let action = match kind {
-            PresetKind::Native => native_action(label)?,
-            PresetKind::EaClip => unique_action(eaclip_actions(|name| name == label))?,
-        };
+        let action = preset_target(kind, label)?;
         self.choices_up_to(group, limit)?
             .into_iter()
             .find(|choice| choice.action == action)
@@ -210,8 +206,27 @@ impl<'a> Catalog<'a> {
         group: &ExternalGroup,
         limit: usize,
     ) -> Option<Vec<Candidate>> {
+        self.for_labels(&group.labels, limit)
+    }
+
+    /// 格数提示只需目标动作。只有同名候选可能超限时才构造去重列表。
+    pub(super) fn preset_hint(
+        &self,
+        kind: PresetKind,
+        label: &str,
+        limit: usize,
+    ) -> Option<ActionSpec> {
+        let action = preset_target(kind, label)?;
+        let saved = self.by_label.get(label).map_or(0, Vec::len);
+        if saved + WHEEL_PRESETS.len() + WHEEL_VERBS.len() + chrome_links::LINKS.len() + 1 > limit {
+            self.for_labels(&HashSet::from([label.to_owned()]), limit)?;
+        }
+        Some(action)
+    }
+
+    fn for_labels(&self, labels: &HashSet<String>, limit: usize) -> Option<Vec<Candidate>> {
         // 别名集合无序。先恢复保存顺序，再按动作去重，留住最早出现的名称和来源。
-        let mut matching: Vec<_> = self.matching(group).collect();
+        let mut matching: Vec<_> = self.matching(labels).collect();
         matching.sort_unstable_by_key(|saved| saved.order);
         let mut choices = Vec::new();
         for saved in matching {
@@ -220,7 +235,7 @@ impl<'a> Catalog<'a> {
                 return None;
             }
         }
-        builtins(group, |label, action, origin| {
+        builtins(labels, |label, action, origin| {
             push(&mut choices, label, &action, &Origin::Builtin(origin));
         });
         (choices.len() <= limit).then_some(choices)
@@ -228,6 +243,13 @@ impl<'a> Catalog<'a> {
 }
 
 type Builtin = (&'static str, ActionSpec, &'static str);
+
+fn preset_target(kind: PresetKind, label: &str) -> Option<ActionSpec> {
+    match kind {
+        PresetKind::Native => native_action(label),
+        PresetKind::EaClip => unique_action(eaclip_actions(|name| name == label)),
+    }
+}
 
 fn presets(contains: impl Fn(&str) -> bool) -> impl Iterator<Item = Builtin> {
     WHEEL_PRESETS
@@ -277,15 +299,15 @@ fn eaclip_actions(contains: impl Fn(&str) -> bool) -> impl Iterator<Item = Built
 }
 
 // 全量列表按预设、EaClip、Chrome 的顺序展示。手选和预选使用相同定义。
-fn builtins(group: &ExternalGroup, mut add: impl FnMut(&str, ActionSpec, &'static str)) {
-    for (label, action, origin) in presets(|name| group.labels.contains(name)) {
+fn builtins(labels: &HashSet<String>, mut add: impl FnMut(&str, ActionSpec, &'static str)) {
+    for (label, action, origin) in presets(|name| labels.contains(name)) {
         add(label, action, origin);
     }
-    for (label, action, origin) in eaclip_actions(|name| group.labels.contains(name)) {
+    for (label, action, origin) in eaclip_actions(|name| labels.contains(name)) {
         add(label, action, origin);
     }
     for (label, action, origin) in
-        chrome_actions(|choice| group.labels.iter().any(|name| choice.matches(name)))
+        chrome_actions(|choice| labels.iter().any(|name| choice.matches(name)))
     {
         add(label, action, origin);
     }
@@ -374,6 +396,14 @@ mod tests {
         assert!(catalog
             .preset_choice(PresetKind::Native, &item, 1)
             .is_none());
+        for limit in [0, 1, 2, 192] {
+            assert_eq!(
+                catalog.preset_hint(PresetKind::Native, "搜索选中", limit),
+                catalog
+                    .preset_choice(PresetKind::Native, &item, limit)
+                    .map(|choice| choice.action)
+            );
+        }
 
         // 两个名称即使对应同一个内置动作，也要逐格判断。
         let aliases = group(&["空白页", "打开空白页"]);

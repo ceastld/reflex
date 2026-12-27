@@ -1115,6 +1115,147 @@ fn presets_of_either_kind_leave_the_other_kind_and_manual_choices_intact() {
 }
 
 #[test]
+fn pending_matches_chrome_replacements_before_and_after_setup() {
+    use PresetKind::{EaClip, Native};
+    let (mut wheels, _) = fixture();
+    let names = [
+        "搜索选中",
+        "获取网址",
+        "超链接md",
+        "超链接两行",
+        "空白页",
+        "选中收藏",
+        "网页收藏",
+        "设置菜单",
+    ];
+    wheels.wheels[0].app_overrides[0].slots = names
+        .into_iter()
+        .map(|label| WheelSlot {
+            label: label.into(),
+            action: external("group", None),
+            position: None,
+            scene: None,
+        })
+        .collect();
+    let catalog = Catalog::new(&wheels, &[]);
+    let scenes = CompiledScenes::default();
+    let mut draft = Draft::new(&wheels, 0, chrome(), &[]).unwrap();
+    let offline = |a: &ActionSpec| !chrome_links::needs_chrome_page(a);
+    let native = draft.pending_presets(Native, &catalog, &scenes, offline);
+    assert_eq!(
+        (native.ready, native.waiting, native.connector),
+        (1, 4, true)
+    );
+    assert_eq!(native.names, &names[1..5]);
+    assert_eq!(
+        draft.preselect(Native, &catalog, &scenes, offline).unwrap(),
+        native.ready
+    );
+    let clip = draft.pending_presets(EaClip, &catalog, &scenes, |_| false);
+    assert_eq!((clip.ready, clip.waiting, clip.connector), (0, 2, true));
+    assert_eq!(clip.names, &names[5..7]);
+    // 仅准备 EaClip 时可选中收藏。原有内置预选、手动保留和手动省去都保持原状。
+    let clip = draft.pending_presets(EaClip, &catalog, &scenes, offline);
+    assert_eq!((clip.ready, clip.waiting, clip.connector), (1, 1, true));
+    assert_eq!(
+        draft.preselect(EaClip, &catalog, &scenes, offline).unwrap(),
+        1
+    );
+    draft.open_cells(0, &catalog).unwrap();
+    draft.set_omitted(Some(1), false);
+    draft.set_omitted(Some(2), true);
+    let native = draft.pending_presets(Native, &catalog, &scenes, offline);
+    assert_eq!((native.ready, native.waiting), (0, 2));
+    draft.back();
+    for (kind, expected) in [(Native, 2), (EaClip, 1)] {
+        let ready = draft.pending_presets(kind, &catalog, &scenes, |_| true);
+        assert_eq!(
+            (ready.ready, ready.waiting, ready.connector),
+            (expected, 0, false)
+        );
+        assert_eq!(
+            draft.preselect(kind, &catalog, &scenes, |_| true).unwrap(),
+            expected
+        );
+        assert_eq!(draft.preset_count(kind), expected + 1);
+        assert_eq!(
+            draft
+                .pending_presets(kind, &catalog, &scenes, |_| true)
+                .ready,
+            0
+        );
+    }
+    assert_eq!(draft.bulk_counts(), (1, 0));
+    draft.set_omitted(None, true);
+    assert_eq!(draft.bulk_counts(), (0, 1));
+    let copy = build(&draft, &wheels, &[]).unwrap();
+    let slots = &copy.app_overrides[0].slots;
+    assert_eq!(slots.len(), 6);
+    assert_eq!(slots[1].label, "获取网址");
+    assert!(matches!(slots[1].action, ActionSpec::External(_)));
+    assert_eq!(eaclip_choice(&slots[5].action), Some(Verb::CollectPage));
+    assert!(draft
+        .build(&wheels, 0, &chrome(), &[], &scenes, |a| {
+            chrome_links::needs_chrome_page(a).then(|| "浏览器连接器已停用".into())
+        })
+        .is_err());
+    draft.undo_presets(Native);
+    assert_eq!(draft.preset_count(EaClip), 2);
+    assert_eq!(draft.bulk_counts(), (3, 1));
+    assert_eq!(
+        draft
+            .pending_presets(Native, &catalog, &scenes, |_| true)
+            .ready,
+        3
+    );
+}
+
+#[test]
+fn pending_excludes_wrong_layout_manual_and_omitted_groups_across_pages() {
+    let (mut wheels, _) = fixture();
+    let wheel = &mut wheels.wheels[0];
+    wheel.slots.clear();
+    for n in 0..PAGE_SIZE + 3 {
+        wheel.slots.push(WheelSlot {
+            label: "获取网址".into(),
+            action: external(&format!("copy-{n}"), None),
+            position: None,
+            scene: None,
+        });
+    }
+    for app in &mut wheel.app_overrides {
+        app.slots.clone_from(&wheel.slots);
+    }
+    let catalog = Catalog::new(&wheels, &[]);
+    let scenes = CompiledScenes::default();
+    let mut draft = Draft::new(&wheels, 0, ReplacementScope::All, &[]).unwrap();
+    let info =
+        |draft: &Draft| draft.pending_presets(PresetKind::Native, &catalog, &scenes, |_| false);
+    assert_eq!(info(&draft).waiting, (PAGE_SIZE + 3) * 2);
+    assert_eq!(info(&draft).names, ["获取网址"]);
+    draft.set_omitted(Some(0), false);
+    assert!(draft.turn_page(draft.page_position(), true));
+    draft.set_omitted(Some(PAGE_SIZE), true);
+    assert_eq!(info(&draft).waiting, (PAGE_SIZE + 1) * 2);
+    draft.set_omitted(None, true);
+    assert_eq!(info(&draft).waiting, 0);
+    draft.set_omitted(None, false);
+    draft.open_cells(PAGE_SIZE + 1, &catalog).unwrap();
+    assert_eq!(info(&draft).waiting, 2);
+    draft.set_omitted(Some(0), false);
+    assert_eq!(info(&draft).waiting, 1);
+    draft.back();
+    let expected = info(&draft).waiting;
+    assert_eq!(expected, (PAGE_SIZE + 1) * 2 - 1);
+    assert_eq!(
+        draft
+            .preselect(PresetKind::Native, &catalog, &scenes, |_| true)
+            .unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn only_page_collection_presets_require_both_chrome_layout_and_compatible_scene() {
     let (mut wheels, _) = fixture();
     let wheel = &mut wheels.wheels[0];
@@ -1145,6 +1286,13 @@ fn only_page_collection_presets_require_both_chrome_layout_and_compatible_scene(
     let catalog = Catalog::new(&wheels, &[]);
     let all = ReplacementScope::All;
     let mut draft = Draft::new(&wheels, 0, all.clone(), &[]).unwrap();
+    let pending = |scenes: &CompiledScenes| {
+        draft.pending_presets(PresetKind::EaClip, &catalog, scenes, |_| false)
+    };
+    assert_eq!(pending(&allowed).waiting, 5);
+    assert!(pending(&allowed).connector);
+    assert_eq!(pending(&scenes("reader")).waiting, 4);
+    assert!(!pending(&scenes("reader")).connector);
     assert_eq!(
         draft.eaclip_matches(&allowed),
         [(Verb::Bookmarks, 4), (Verb::CollectPage, 1)]

@@ -550,74 +550,133 @@ impl Workspace {
         )
     }
 
-    fn filtered_bulk_actions(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+    fn filtered_bulk_actions(
+        &self,
+        draft: &Draft,
+        catalog: &Catalog<'_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let enabled = !self.recording && self.wheels_error.is_none();
         let (pending, bulk) = draft.bulk_counts();
-        let mut actions = div().w_full().flex().gap(px(6.));
         let mut panel = stack().gap(px(6.));
-        let verbs = draft.eaclip_matches(&self.wheel_scenes);
-        let mut blocked = None;
-        if !verbs.is_empty() {
-            let total: usize = verbs.iter().map(|(_, n)| n).sum();
-            let labels = div().w_full().flex().flex_wrap().gap(px(8.)).children(
-                verbs
-                    .iter()
-                    .map(|(v, n)| caption(format!("{} {n}", v.wheel_label())).flex_none()),
-            );
-            panel = panel
-                .child(caption(format!("EaClip 匹配范围 · {total} 格")))
-                .child(labels);
-            for (verb, count) in &verbs {
-                if *count == 0 {
-                    blocked.get_or_insert_with(|| {
-                        "网页收藏只预选允许 Chrome 的专属格。通用格可手选。".to_owned()
-                    });
-                    continue;
-                }
-                blocked = self
-                    .replacement_unavailable(&ActionSpec::Plugin(PluginActionRef::eaclip(*verb)));
-                if blocked.is_none() {
-                    break;
-                }
-            }
-            if let Some(reason) = &blocked {
-                panel = panel.child(caption(reason.clone()).w_full());
-            }
-        }
-        for (id, kind) in [
-            ("filtered-presets", PresetKind::Native),
-            ("filtered-eaclip", PresetKind::EaClip),
+        let from = draft.page_position();
+        let mut browser_actions = false;
+        let mut collect_page = false;
+        let mut needs_eaclip = false;
+        let mut waiting = 0;
+        for (id, undo_id, kind) in [
+            (
+                "filtered-presets",
+                "filtered-undo-native",
+                PresetKind::Native,
+            ),
+            (
+                "filtered-eaclip",
+                "filtered-undo-eaclip",
+                PresetKind::EaClip,
+            ),
         ] {
             let count = draft.preset_count(kind);
-            if kind == PresetKind::EaClip && verbs.is_empty() && count == 0 {
-                continue;
+            let offers = draft.pending_presets(kind, catalog, &self.wheel_scenes, |action| {
+                self.replacement_unavailable(action).is_none()
+            });
+            if kind == PresetKind::EaClip {
+                let verbs = draft.eaclip_matches(&self.wheel_scenes);
+                if verbs.iter().any(|(_, n)| *n == 0) {
+                    panel = panel.child(
+                        caption("网页收藏只预选允许 Chrome 的专属格，通用格可手选。").w_full(),
+                    );
+                }
+                if verbs.iter().any(|(_, n)| *n > 0) {
+                    let labels = verbs
+                        .iter()
+                        .filter(|(_, n)| *n > 0)
+                        .map(|(v, n)| format!("{} {n}", v.wheel_label()))
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    panel = panel.child(caption(format!("EaClip 匹配范围 · {labels}")).w_full());
+                }
             }
-            let active = enabled
-                && (count > 0
-                    || (pending > 0 && (kind == PresetKind::Native || blocked.is_none())));
-            let label = if count > 0 {
-                format!("撤销 {} {count}", kind.label())
-            } else if kind == PresetKind::EaClip {
-                "预选 EaClip".into()
-            } else {
-                "预选内置".into()
-            };
-            actions =
-                actions.child(
-                    small(button(id, label, Tone::Secondary, active))
-                        .flex_1()
-                        .when(active, |button| {
-                            button.on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_filtered_presets(kind, cx)
-                            }))
-                        }),
+            if offers.ready + count > 0 {
+                let mut row = div().flex().gap(px(6.)).w_full();
+                let verb = if count > 0 { "补选" } else { "预选" };
+                for (key, action, n, undo) in [
+                    (id, verb, offers.ready, false),
+                    (undo_id, "撤销", count, true),
+                ] {
+                    if n == 0 {
+                        continue;
+                    }
+                    let label = match kind {
+                        PresetKind::Native => format!("{action}内置 {n} 格"),
+                        PresetKind::EaClip => format!("{action} EaClip {n} 格"),
+                    };
+                    row = row.child(
+                        small(button(key, label, Tone::Secondary, enabled))
+                            .flex_1()
+                            .when(enabled, |button| {
+                                button.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.change_filtered_presets(kind, undo, from, cx)
+                                }))
+                            }),
+                    );
+                }
+                panel = panel.child(row);
+            }
+            if offers.waiting > 0 {
+                match kind {
+                    PresetKind::Native => browser_actions = offers.connector,
+                    PresetKind::EaClip => {
+                        needs_eaclip = true;
+                        collect_page = offers.connector;
+                    }
+                }
+                waiting += offers.waiting;
+                let description = if kind == PresetKind::EaClip {
+                    if offers.ready > 0 && offers.connector {
+                        format!("网页收藏 · 待准备浏览器连接器 {} 格", offers.waiting)
+                    } else {
+                        format!("EaClip · 暂不可选 {} 格", offers.waiting)
+                    }
+                } else {
+                    let names = offers.names[..offers.names.len().min(4)].join("、");
+                    let more = if offers.names.len() > 4 { "等" } else { "" };
+                    let category = if offers.connector {
+                        "浏览器连接器"
+                    } else {
+                        "内置"
+                    };
+                    format!(
+                        "{category} · 暂不可选 {} 格 · {names}{more}",
+                        offers.waiting
+                    )
+                };
+                panel = panel.child(
+                    caption(description)
+                        .w_full()
+                        .text_color(rgb(theme::ACCENT_2)),
                 );
+            }
         }
-        // 从逐格页返回或撤销预选后，两种操作可能同时可用。不能以新增省去代替撤销。
-        if pending > 0 && bulk > 0 {
-            panel = panel.child(actions);
-            actions = div().w_full().flex().gap(px(6.));
+        if waiting > 0 {
+            if self.test_data {
+                panel = panel
+                    .child(caption("测试档不安装日常扩展，暂不可选的格子仍在待选中。").w_full());
+            } else {
+                let setup = needs_eaclip.then(|| self.inline_eaclip_setup(cx)).flatten();
+                if browser_actions || (collect_page && setup.is_none()) {
+                    panel =
+                        panel.when_some(self.inline_browser_setup(cx), |el, setup| el.child(setup));
+                }
+                panel = panel.when_some(setup, |el, setup| el.child(setup));
+                panel = panel.child(
+                    caption("准备好后再点预选或补选。取消另存不会撤销已安装或启用的扩展。")
+                        .w_full(),
+                );
+            }
+            panel = panel.child(caption(format!("批量省去也会移除这 {waiting} 格。")).w_full());
         }
+        let mut actions = div().w_full().flex().gap(px(6.));
         for (id, label, n, omit) in [
             ("filtered-bulk", "省去待选", pending, true),
             ("filtered-undo-bulk", "撤销批量", bulk, false),
@@ -696,7 +755,12 @@ impl Workspace {
                 format!("副本还会保留 {} 格外部调用。", counts.remaining())
             },
         ));
-        if review {
+        let catalog = (!review).then(|| Catalog::new(&self.wheels, self.triggers.bindings()));
+        if let Some(catalog) = &catalog {
+            panel = panel
+                .child(caption("待选格默认保留。点“保留”或“省去”锁定，再点恢复默认。按格名预选和批量省去只处理各页待选格。").w_full())
+                .child(self.filtered_bulk_actions(draft, catalog, cx));
+        } else {
             if let Some(area) = draft.remaining.first_area() {
                 panel = panel.child(
                     button(
@@ -720,10 +784,6 @@ impl Workspace {
                     caption("原轮盘不变，副本需另设呼出组合。省去格子后，数字键顺序可能变化。")
                         .w_full(),
                 );
-        } else {
-            panel = panel
-                .child(caption("待选格默认保留。点“保留”或“省去”锁定，再点恢复默认。按格名预选和批量省去只处理各页待选格。").w_full())
-                .child(self.filtered_bulk_actions(draft, cx));
         }
         let enabled = (counts.changed() > 0 || draft.app_only)
             && !self.recording
@@ -735,7 +795,6 @@ impl Workspace {
                 }),
             );
         }
-        let catalog = (!review).then(|| Catalog::new(&self.wheels, self.triggers.bindings()));
         let pages = draft.pages();
         if pages > 1 {
             panel = panel.child(self.filtered_pager(draft, 0, cx));

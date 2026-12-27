@@ -37,6 +37,31 @@ pub(super) fn allows_layout(group: &ExternalGroup, action: &ActionSpec) -> bool 
         || group.cells.iter().all(|cell| cell.layout != 0)
 }
 
+#[derive(Default)]
+pub(super) struct Pending {
+    pub ready: usize,
+    pub waiting: usize,
+    pub connector: bool,
+    pub names: Vec<String>,
+}
+
+fn page_in_scope(
+    layout: Option<&str>,
+    slot: &WheelSlot,
+    scenes: &CompiledScenes,
+    requires_app: bool,
+) -> bool {
+    match layout {
+        Some(process) if chrome_links::is_other_app(process) => return false,
+        None if requires_app => return false,
+        _ => {}
+    }
+    !slot
+        .scene
+        .as_deref()
+        .is_some_and(|scene| chrome_links::scene_excludes_chrome(scenes, scene))
+}
+
 impl Row {
     /// 多名称或跨布局的同一调用可能只有部分格子适合替换，不能拿其中一个名称套用整组。
     fn suggest(
@@ -127,13 +152,7 @@ impl Draft {
                 continue;
             };
             let count = counts[i].get_or_insert(0);
-            if WHEEL_VERBS[i] == Verb::CollectPage
-                && (layout.is_none_or(chrome_links::is_other_app)
-                    || slot
-                        .scene
-                        .as_ref()
-                        .is_some_and(|scene| chrome_links::scene_excludes_chrome(scenes, scene)))
-            {
+            if WHEEL_VERBS[i] == Verb::CollectPage && !page_in_scope(layout, slot, scenes, true) {
                 continue;
             }
             *count += 1;
@@ -143,6 +162,56 @@ impl Draft {
             .zip(counts)
             .filter_map(|(verb, count)| Some((verb, count?)))
             .collect()
+    }
+
+    /// 只借用原格判断范围，避免每帧为多名称的调用重建逐格分组、复制外部命令。
+    /// 安装状态可能变化。只在本次统计中复用同名候选的可用性。
+    pub(super) fn pending_presets(
+        &self,
+        kind: PresetKind,
+        catalog: &Catalog<'_>,
+        scenes: &CompiledScenes,
+        available: impl Fn(&ActionSpec) -> bool,
+    ) -> Pending {
+        let mut by_name = HashMap::new();
+        let mut pending = Pending::default();
+        for row in self.selection().iter().flat_map(Row::decisions) {
+            if !matches!(row.pick, Pick::Keep) {
+                continue;
+            }
+            for cell in &row.group.cells {
+                let Some((layout, slot)) = cell.get(&self.source) else {
+                    continue;
+                };
+                let label = slot.label.trim();
+                let Some((action, ready)) = by_name.entry(label).or_insert_with(|| {
+                    catalog
+                        .preset_hint(kind, label, MAX_CHOICES)
+                        .map(|action| (action, None))
+                }) else {
+                    continue;
+                };
+                let page = chrome_links::needs_chrome_page(action);
+                if page && !page_in_scope(layout, slot, scenes, kind == PresetKind::EaClip) {
+                    continue;
+                }
+                if *ready.get_or_insert_with(|| available(action)) {
+                    pending.ready += 1;
+                } else {
+                    pending.waiting += 1;
+                    pending.connector |= page;
+                    if pending.names.len() < 5
+                        && !pending
+                            .names
+                            .iter()
+                            .any(|name| name.eq_ignore_ascii_case(label))
+                    {
+                        pending.names.push(label.to_owned());
+                    }
+                }
+            }
+        }
+        pending
     }
 
     pub(super) fn preset_count(&self, kind: PresetKind) -> usize {
@@ -194,7 +263,13 @@ impl Draft {
 }
 
 impl Workspace {
-    pub(super) fn toggle_filtered_presets(&mut self, kind: PresetKind, cx: &mut Context<Self>) {
+    pub(super) fn change_filtered_presets(
+        &mut self,
+        kind: PresetKind,
+        undo: bool,
+        from: PagePosition,
+        cx: &mut Context<Self>,
+    ) {
         if self.recording || self.wheel_cell.is_some() || self.wheels_error.is_some() {
             return;
         }
@@ -207,7 +282,7 @@ impl Workspace {
         let Some(draft) = panel.filtered.as_ref() else {
             return;
         };
-        if !matches!(draft.step, Step::Select | Step::Cells(_)) {
+        if !matches!(draft.step, Step::Select | Step::Cells(_)) || draft.page_position() != from {
             return;
         }
         if panel.scope(self.wheel_scope.as_ref()) != draft.scope
@@ -219,7 +294,10 @@ impl Workspace {
         }
         let count = draft.preset_count(kind);
         self.error = None;
-        if count > 0 {
+        if undo {
+            if count == 0 {
+                return;
+            }
             if let Some(draft) = self.filtered_mut() {
                 draft.undo_presets(kind);
                 self.status = format!("已撤销 {count} 格{}预选，其他选择保留。", kind.label());
@@ -250,12 +328,16 @@ impl Workspace {
                     self.status =
                         "没有可预选的内置动作。请检查格名、布局和浏览器连接器，或手动选择。".into()
                 }
-                Ok(n) if kind == PresetKind::EaClip => {
-                    self.status = format!("已预选 {n} 格 EaClip 动作。请核对操作和浏览器权限，确认后另存副本。")
-                }
                 Ok(n) => {
-                    self.status =
-                        format!("已预选 {n} 格内置动作。请核对实际操作和搜索站点，确认后另存副本。")
+                    let note = match kind {
+                        PresetKind::Native => "请核对实际操作和搜索站点。",
+                        PresetKind::EaClip => "请核对操作和浏览器权限。",
+                    };
+                    self.status = if count == 0 {
+                        format!("已预选 {n} 格{}动作。{note}", kind.label())
+                    } else {
+                        format!("已补选 {n} 格，{}动作共预选 {} 格。{note}", kind.label(), count+n)
+                    };
                 }
                 Err(reason) => self.error = Some(reason),
             }
