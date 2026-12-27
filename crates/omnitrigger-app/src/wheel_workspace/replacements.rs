@@ -208,12 +208,17 @@ impl ExternalGroup {
 
     fn provider(&self) -> String {
         match &self.action {
-            ActionSpec::External(action) if action.disabled_reason.is_some() => {
-                format!("依赖 {} · 已停用", action.provider)
-            }
-            ActionSpec::External(action) => format!("依赖 {}", action.provider),
+            ActionSpec::External(action) => external_provider(action),
             _ => action_detail(&self.action),
         }
+    }
+}
+
+fn external_provider(action: &ExternalAction) -> String {
+    if action.disabled_reason.is_some() {
+        format!("依赖 {} · 已停用", action.provider)
+    } else {
+        format!("依赖 {}", action.provider)
     }
 }
 

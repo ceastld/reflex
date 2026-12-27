@@ -1,6 +1,7 @@
 //! 按完整外部调用筛选，始终另存整个轮盘。核对和提交都从原始快照重新生成副本。
 mod omit;
 mod preselect;
+mod remaining;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -8,6 +9,7 @@ mod ui;
 use super::catalog::PresetKind;
 use super::*;
 use crate::wheel_workspace::filtered_identity;
+use remaining::{slot_location, Area, Remaining};
 use std::rc::Rc;
 
 const PAGE_SIZE: usize = 12;
@@ -112,6 +114,10 @@ enum Step {
         choices: Vec<Candidate>,
     },
     Review,
+    Remaining {
+        area: Area,
+        review_page: usize,
+    },
 }
 
 pub(super) struct Draft {
@@ -122,6 +128,7 @@ pub(super) struct Draft {
     rows: Vec<Row>,
     step: Step,
     page: usize,
+    remaining: Remaining,
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -181,19 +188,22 @@ impl Draft {
             rows,
             step: Step::Select,
             page: 0,
+            remaining: Remaining::default(),
         })
     }
 
     pub(super) fn scroll_id(&self) -> &'static str {
-        match (&self.step, self.page % 2) {
-            (Step::Candidates { .. }, _) => "filter-copy-choices",
-            (Step::Cells(_), 0) => "filter-copy-cells-a",
-            (Step::Cells(_), _) => "filter-copy-cells-b",
-            (Step::Select, 0) => "filter-copy-rows-a",
-            (Step::Select, _) => "filter-copy-rows-b",
-            (Step::Review, 0) => "filter-copy-review-a",
-            (Step::Review, _) => "filter-copy-review-b",
-        }
+        let ids = match self.step {
+            Step::Candidates { .. } => return "filter-copy-choices",
+            Step::Cells(_) => ["filter-copy-cells-a", "filter-copy-cells-b"],
+            Step::Select => ["filter-copy-rows-a", "filter-copy-rows-b"],
+            Step::Review => ["filter-copy-review-a", "filter-copy-review-b"],
+            Step::Remaining { area, .. } => match area {
+                Area::Inside => ["filter-copy-inside-a", "filter-copy-inside-b"],
+                Area::Outside => ["filter-copy-outside-a", "filter-copy-outside-b"],
+            },
+        };
+        ids[self.page % 2]
     }
 
     fn counts(&self) -> Counts {
@@ -226,10 +236,10 @@ impl Draft {
     }
 
     fn row_count(&self) -> usize {
-        if matches!(self.step, Step::Review) {
-            self.rows.iter().map(|row| row.decisions().len()).sum()
-        } else {
-            self.selection().len()
+        match self.step {
+            Step::Remaining { area, .. } => self.remaining.rows(area).len(),
+            Step::Review => self.rows.iter().map(|row| row.decisions().len()).sum(),
+            _ => self.selection().len(),
         }
     }
 
@@ -245,8 +255,13 @@ impl Draft {
                 self.page = index / PAGE_SIZE;
             }
             Step::Review => {
+                self.remaining = Remaining::default();
                 self.step = Step::Select;
                 self.page = self.page.min(self.pages() - 1);
+            }
+            Step::Remaining { review_page, .. } => {
+                self.step = Step::Review;
+                self.page = review_page;
             }
             Step::Select => {}
         }
@@ -548,11 +563,7 @@ impl Workspace {
         let Some(draft) = &panel.filtered else {
             return;
         };
-        if !matches!(
-            (&draft.step, save),
-            (Step::Select, false) | (Step::Review, true)
-        ) || (save && draft.page + 1 != draft.pages())
-        {
+        if (save && !draft.can_save()) || (!save && !matches!(draft.step, Step::Select)) {
             return;
         }
         let scope = panel.scope(self.wheel_scope.as_ref());
@@ -566,11 +577,10 @@ impl Workspace {
         );
         match result {
             Err(error) => self.error = Some(error),
-            Ok(_) if !save => {
+            Ok(copy) if !save => {
                 self.error = None;
-                if let Some(copy) = self.filtered_mut() {
-                    copy.step = Step::Review;
-                    copy.page = 0;
+                if let Some(draft) = self.filtered_mut() {
+                    draft.start_review(&copy);
                 }
             }
             Ok(copy) => {

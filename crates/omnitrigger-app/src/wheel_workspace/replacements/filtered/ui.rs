@@ -9,18 +9,7 @@ fn location(wheel: &WheelDefinition, group: &ExternalGroup) -> String {
     let Some((layout, slot)) = cell.get(wheel) else {
         return "原格子已变化，请重新筛选。".into();
     };
-    let layout = match layout {
-        Some("@desktop") => "桌面",
-        Some(app) => app,
-        None => "通用",
-    };
-    let position = slot_position(cell.slot, slot);
-    let scene = slot
-        .scene
-        .as_ref()
-        .map(|name| format!(" · 场景 {name}"))
-        .unwrap_or_default();
-    format!("{layout} · {position}{scene}")
+    slot_location(layout, cell.slot, slot)
 }
 
 impl Workspace {
@@ -47,13 +36,16 @@ impl Workspace {
             Step::Cells(_) => "逐格选择",
             Step::Candidates { .. } => "选择替换动作",
             Step::Review => "核对副本",
+            Step::Remaining { .. } => "剩余外部动作",
         };
+        let details = matches!(step, Step::Remaining { .. });
+        let back = if details { "返回核对" } else { "返回" };
         div()
             .flex()
             .items_center()
             .gap(px(6.))
             .child(
-                small(button("filtered-back", "返回", Tone::Ghost, true)).on_click(cx.listener(
+                small(button("filtered-back", back, Tone::Ghost, true)).on_click(cx.listener(
                     |this, _, _, cx| {
                         if let Some(panel) = &mut this.wheel_replacements {
                             if let Some(draft) = &mut panel.filtered {
@@ -75,15 +67,17 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
-            .child(
-                small(button("filtered-close", "取消", Tone::Ghost, true)).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.wheel_replacements = None;
-                        this.error = None;
-                        cx.notify();
-                    },
-                )),
-            )
+            .when(!details, |header| {
+                header.child(
+                    small(button("filtered-close", "取消", Tone::Ghost, true)).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.wheel_replacements = None;
+                            this.error = None;
+                            cx.notify();
+                        }),
+                    ),
+                )
+            })
     }
 
     fn filtered_candidates(
@@ -401,6 +395,77 @@ impl Workspace {
         pager
     }
 
+    fn filtered_remaining(&self, draft: &Draft, area: Area, cx: &mut Context<Self>) -> Div {
+        let remaining = &draft.remaining;
+        let inside = remaining.rows(Area::Inside).len();
+        let outside = remaining.rows(Area::Outside).len();
+        let mut panel =
+            stack().child(caption(format!("本次筛选 · {}", draft.scope.description())).w_full());
+        if inside > 0 && outside > 0 {
+            let mut tabs = theme::segments();
+            for (id, label, target) in [
+                (
+                    "remaining-inside",
+                    format!("范围内 {inside} 格"),
+                    Area::Inside,
+                ),
+                (
+                    "remaining-outside",
+                    format!("范围外 {outside} 格"),
+                    Area::Outside,
+                ),
+            ] {
+                tabs = tabs.child(theme::segment(id, label, target == area).flex_1().when(
+                    target != area,
+                    |tab| {
+                        tab.on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(draft) = this.filtered_mut() {
+                                draft.open_remaining(target);
+                                cx.notify();
+                            }
+                        }))
+                    },
+                ));
+            }
+            panel = panel.child(tabs);
+        } else {
+            let summary = if outside > 0 {
+                format!("范围内已无外部动作，范围外还有 {outside} 格")
+            } else {
+                format!("剩余 {inside} 格外部动作，全部在筛选范围内")
+            };
+            panel = panel.child(div().font_weight(FontWeight::SEMIBOLD).child(summary));
+        }
+        panel = panel.child(
+            caption("按副本方位列出直接外部调用，含已停用的格子。脚本和插件的其他依赖未计入。")
+                .w_full(),
+        );
+        let rows = remaining.rows(area);
+        let first = draft.page * PAGE_SIZE;
+        let paged = draft.pages() > 1;
+        if paged {
+            panel = panel.child(self.filtered_pager(draft, 0, cx));
+        }
+        for row in rows.iter().skip(first).take(PAGE_SIZE) {
+            let item = lines(row.label.clone(), row.provider.clone())
+                .child(caption(row.location.clone()).w_full());
+            panel = panel.child(card().flex_none().p(px(10.)).child(item));
+        }
+        if paged && rows.len().saturating_sub(first) > 3 {
+            panel = panel.child(self.filtered_pager(draft, 1, cx));
+        }
+        panel.child(
+            button("remaining-back", "返回核对", Tone::Secondary, true).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if let Some(draft) = this.filtered_mut() {
+                        draft.back();
+                        cx.notify();
+                    }
+                },
+            )),
+        )
+    }
+
     fn filtered_bulk_actions(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
         let enabled = !self.recording && self.wheels_error.is_none();
         let (pending, bulk) = draft.bulk_counts();
@@ -506,6 +571,9 @@ impl Workspace {
         let mut panel = stack()
             .gap(px(12.))
             .child(self.filtered_header(&draft.step, cx));
+        if let Step::Remaining { area, .. } = draft.step {
+            return panel.child(self.filtered_remaining(draft, area, cx));
+        }
         if let Step::Candidates { index, choices, .. } = &draft.step {
             return panel.child(self.filtered_candidates(
                 draft,
@@ -539,11 +607,29 @@ impl Workspace {
                     counts.outside,
                     counts.remaining()
                 )
+            } else if counts.remaining() == 0 {
+                "副本已无直接外部调用。脚本和插件仍可能依赖其他程序。".into()
             } else {
                 format!("副本还会保留 {} 格外部调用。", counts.remaining())
             },
         ));
         if review {
+            if let Some(area) = draft.remaining.first_area() {
+                panel = panel.child(
+                    button(
+                        "filtered-show-remaining",
+                        format!("查看剩余外部动作 {} 格", counts.remaining()),
+                        Tone::Secondary,
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(draft) = this.filtered_mut() {
+                            draft.open_remaining(area);
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
             panel = panel
                 .child(
                     div()
@@ -593,7 +679,7 @@ impl Workspace {
         if pages > 1 && draft.row_count() - draft.page * PAGE_SIZE > 3 {
             panel = panel.child(self.filtered_pager(draft, 1, cx));
         }
-        if review && draft.page + 1 == pages {
+        if draft.can_save() {
             panel = panel.child(
                 button("filtered-save", "确认另存", Tone::Primary, enabled).when(enabled, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| this.check_filtered_copy(true, cx)))

@@ -1195,3 +1195,158 @@ fn only_page_collection_presets_require_both_chrome_layout_and_compatible_scene(
         .build(&wheels, 0, &shared, &[], &allowed, |_| None)
         .is_err());
 }
+
+#[test]
+fn remaining_details_use_the_built_copy_and_refresh_after_editing() {
+    let (wheels, bindings) = fixture();
+    let mut draft = Draft::new(&wheels, 0, chrome(), &bindings).unwrap();
+    draft
+        .open_choices(0, &Catalog::new(&wheels, &bindings))
+        .unwrap();
+    draft.choose(0);
+    draft.set_omitted(Some(1), true);
+    draft.set_omitted(Some(2), false);
+    let copy = build(&draft, &wheels, &bindings).unwrap();
+    draft.start_review(&copy);
+
+    // 两格已替换、一格已省去。原来均分的第四格在副本中有明确方位。
+    let inside = draft.remaining.rows(Area::Inside);
+    let outside = draft.remaining.rows(Area::Outside);
+    assert_eq!((inside.len(), outside.len()), (1, 8));
+    assert_eq!(inside.len() + outside.len(), draft.counts().remaining());
+    assert_eq!(inside[0].label, "原样保留");
+    assert_eq!(inside[0].provider, "依赖 测试工具 · 已停用");
+    assert_eq!(inside[0].location, "chrome.exe · 内圈 4/5");
+    assert!(outside
+        .iter()
+        .any(|row| row.location == "通用 · 槽位 1" && row.provider == "依赖 测试工具"));
+    assert!(
+        outside
+            .iter()
+            .any(|row| row.location == "code.exe · 槽位 4"
+                && row.provider == "依赖 测试工具 · 已停用")
+    );
+
+    draft.back();
+    assert!(matches!(draft.step, Step::Select));
+    assert!(draft.remaining.rows(Area::Inside).is_empty());
+    assert!(draft.remaining.rows(Area::Outside).is_empty());
+    draft.set_omitted(Some(2), true);
+    let next = build(&draft, &wheels, &bindings).unwrap();
+    draft.start_review(&next);
+    assert!(draft.remaining.rows(Area::Inside).is_empty());
+    assert_eq!(draft.remaining.rows(Area::Outside).len(), 8);
+    assert_eq!(draft.remaining.first_area(), Some(Area::Outside));
+    draft.open_remaining(Area::Inside);
+    assert!(matches!(draft.step, Step::Review));
+    assert!(draft.can_save());
+}
+
+#[test]
+fn fully_filtered_copy_has_no_remaining_view() {
+    let (wheels, bindings) = fixture();
+    let mut draft = Draft::new(&wheels, 0, ReplacementScope::All, &bindings).unwrap();
+    draft.set_omitted(None, true);
+    let copy = build(&draft, &wheels, &bindings).unwrap();
+    draft.start_review(&copy);
+    assert_eq!(draft.counts().remaining(), 0);
+    assert_eq!(draft.remaining.first_area(), None);
+    for area in [Area::Inside, Area::Outside] {
+        draft.open_remaining(area);
+        assert!(matches!(draft.step, Step::Review));
+    }
+    assert!(draft.can_save());
+}
+
+#[test]
+fn remaining_pages_cannot_save_or_skip_the_original_review_page() {
+    let mut wheels = Wheels::default();
+    let source = &mut wheels.wheels[0];
+    source.slots = (0..PAGE_SIZE + 2)
+        .map(|i| WheelSlot {
+            label: format!("外部 {i}"),
+            action: external(&i.to_string(), None),
+            position: Some(WheelPosition {
+                ring: 0,
+                sector: i as u8,
+                sectors: 16,
+                half_step: false,
+            }),
+            scene: None,
+        })
+        .collect();
+    source
+        .copy_layout_to_application(None, "editor.exe")
+        .unwrap();
+    let mut draft = Draft::new(&wheels, 0, ReplacementScope::Current(None), &[]).unwrap();
+    draft.set_omitted(Some(0), true);
+    draft.page = 1;
+    let copy = build(&draft, &wheels, &[]).unwrap();
+    draft.start_review(&copy);
+    assert_eq!((draft.page, draft.pages()), (0, 2));
+    assert!(!draft.can_save());
+    draft.open_remaining(Area::Inside);
+    draft.page = 1;
+    draft.back();
+    assert_eq!(draft.page, 0);
+    assert!(!draft.can_save());
+    draft.page = 1;
+    assert!(draft.can_save());
+    for (area, count) in [
+        (Area::Inside, PAGE_SIZE + 1),
+        (Area::Outside, PAGE_SIZE + 2),
+    ] {
+        draft.open_remaining(area);
+        assert!(matches!(draft.step, Step::Remaining { review_page: 1, .. }));
+        assert_eq!(
+            (draft.page, draft.row_count(), draft.pages()),
+            (0, count, 2)
+        );
+        draft.page = 1;
+        assert!(!draft.can_save());
+        draft.set_omitted(None, true);
+    }
+    draft.back();
+    assert!(matches!(draft.step, Step::Review));
+    assert_eq!(draft.page, 1);
+    assert!(draft.can_save());
+    assert_eq!(build(&draft, &wheels, &[]).unwrap(), copy);
+}
+
+#[test]
+fn remaining_details_separate_scene_slots_from_identical_shared_slots() {
+    let (mut wheels, bindings) = fixture();
+    let slots = &mut wheels.wheels[0].slots;
+    crate::wheel_workspace::position_slots(slots);
+    for index in [0, 3] {
+        slots.push(WheelSlot {
+            scene: Some("work".into()),
+            ..slots[index].clone()
+        });
+    }
+    let scenes = crate::scenes::compile(
+        &serde_json::from_value(serde_json::json!({
+            "work": {"process_scope": {"allow": ["editor"]}}
+        }))
+        .unwrap(),
+        &crate::app_sets::AppSets::new(),
+    )
+    .unwrap();
+    let scope = ReplacementScope::Current(Some(WheelScope::Scene("work".into())));
+    let mut draft = Draft::new(&wheels, 0, scope.clone(), &bindings).unwrap();
+    draft
+        .open_choices(0, &Catalog::new(&wheels, &bindings))
+        .unwrap();
+    draft.choose(0);
+    let copy = draft
+        .build(&wheels, 0, &scope, &bindings, &scenes, |_| None)
+        .unwrap();
+    draft.start_review(&copy);
+    let inside = draft.remaining.rows(Area::Inside);
+    let outside = draft.remaining.rows(Area::Outside);
+    assert_eq!((inside.len(), outside.len()), (1, 12));
+    assert_eq!(inside[0].location, "通用 · 内圈 4/5 · 场景 work");
+    assert!(outside
+        .iter()
+        .any(|row| row.label == inside[0].label && row.location == "通用 · 内圈 4/5"));
+}
