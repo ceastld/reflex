@@ -1,15 +1,52 @@
 //! 副本筛选页一次只展开一个调用的候选；分页、返回和核对均不写配置。
 use super::*;
 
+fn location(wheel: &WheelDefinition, group: &ExternalGroup) -> String {
+    if !group.individual {
+        return group.layouts.join("、");
+    }
+    let cell = group.cells[0];
+    let Some((layout, slot)) = cell.get(wheel) else {
+        return "原格子已变化，请重新筛选。".into();
+    };
+    let layout = match layout {
+        Some("@desktop") => "桌面",
+        Some(app) => app,
+        None => "通用",
+    };
+    let position = slot.position.map_or_else(
+        || format!("槽位 {}", cell.slot + 1),
+        |pos| {
+            format!(
+                "{} {}/{}",
+                crate::wheel_workspace::RING_NAMES[usize::from(pos.ring)],
+                pos.sector + 1,
+                pos.sectors
+            )
+        },
+    );
+    let scene = slot
+        .scene
+        .as_ref()
+        .map(|name| format!(" · 场景 {name}"))
+        .unwrap_or_default();
+    format!("{layout} · {position}{scene}")
+}
+
 impl Workspace {
-    fn filtered_choices(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn open_filtered_row(&mut self, index: usize, by_cell: bool, cx: &mut Context<Self>) {
         let catalog = Catalog::new(&self.wheels, self.triggers.bindings());
         if let Some(draft) = self
             .wheel_replacements
             .as_mut()
             .and_then(|panel| panel.filtered.as_mut())
         {
-            self.error = draft.open_choices(index, &catalog).err();
+            self.error = if by_cell {
+                draft.open_cells(index, &catalog)
+            } else {
+                draft.open_choices(index, &catalog)
+            }
+            .err();
             cx.notify();
         }
     }
@@ -17,6 +54,7 @@ impl Workspace {
     fn filtered_header(&self, step: &Step, cx: &mut Context<Self>) -> Div {
         let title = match step {
             Step::Select => "筛选另存",
+            Step::Cells(_) => "逐格选择",
             Step::Candidates { .. } => "选择替换动作",
             Step::Review => "核对副本",
         };
@@ -32,7 +70,7 @@ impl Workspace {
                                 if matches!(draft.step, Step::Select) {
                                     panel.filtered = None;
                                 } else {
-                                    draft.step = Step::Select;
+                                    draft.back();
                                 }
                                 this.error = None;
                                 cx.notify();
@@ -58,13 +96,30 @@ impl Workspace {
             )
     }
 
-    fn filtered_candidates(&self, row: &Row, choices: &[Candidate], cx: &mut Context<Self>) -> Div {
+    fn filtered_candidates(
+        &self,
+        draft: &Draft,
+        row: &Row,
+        choices: &[Candidate],
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut panel = stack().child(lines(
             format!("{} · {} 格", row.group.label, row.group.count),
-            row.group.layouts.join("、"),
+            location(&draft.source, &row.group),
         ));
         if choices.is_empty() {
             return panel.child(caption("暂无候选，请返回保留或省去此项。"));
+        }
+        if row.group.count > 1
+            && choices.iter().any(|choice| {
+                row.group
+                    .mismatch(&self.wheel_scenes, &choice.action)
+                    .is_some()
+            })
+        {
+            panel = panel.child(
+                caption("整组无法使用的网页动作，可返回点“逐格选择”，只替换适用的格子。").w_full(),
+            );
         }
         let mut setup = None;
         for (i, candidate) in choices.iter().enumerate() {
@@ -108,12 +163,70 @@ impl Workspace {
 
     fn filtered_row(
         &self,
+        draft: &Draft,
         index: usize,
         row: &Row,
         catalog: &Catalog<'_>,
         cx: &mut Context<Self>,
     ) -> Div {
         let group = &row.group;
+        let title = if group.individual {
+            location(&draft.source, group)
+        } else {
+            format!("{} · {} 格", group.label, group.count)
+        };
+        let adjusted = matches!(row.pick, Pick::Individual(_));
+        let mut heading = div().flex().items_center().gap(px(6.)).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        );
+        if group.count > 1 {
+            let label = if adjusted {
+                "调整各格"
+            } else {
+                "逐格选择"
+            };
+            heading = heading.child(
+                small(button(
+                    ("filtered-cells", index),
+                    label,
+                    Tone::Secondary,
+                    true,
+                ))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.open_filtered_row(index, true, cx)),
+                ),
+            );
+        }
+        let mut item = stack().gap(px(5.)).child(heading);
+        if let Pick::Individual(parts) = &row.pick {
+            let counts = Counts::from_rows(parts);
+            item = item.child(caption(format!(
+                "保留 {} 格 · 替换 {} 格 · 省去 {} 格",
+                counts.kept, counts.replaced, counts.omitted
+            )));
+            if row.uniform_pick().is_some() {
+                item = item.child(
+                    small(button(
+                        ("filtered-rejoin", index),
+                        "转回整组选择",
+                        Tone::Ghost,
+                        true,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(draft) = this.filtered_mut() {
+                            draft.rejoin(index);
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
+            return item;
+        }
         let mut matched = false;
         catalog.visit(group, |_| matched = true);
         let mut segments = theme::segments();
@@ -145,14 +258,15 @@ impl Workspace {
             el.opacity(0.45).cursor(gpui::CursorStyle::Arrow)
         })
         .when(matched, |el| {
-            el.on_click(cx.listener(move |this, _, _, cx| this.filtered_choices(index, cx)))
+            el.on_click(cx.listener(move |this, _, _, cx| this.open_filtered_row(index, false, cx)))
         });
-        let mut item = stack()
-            .gap(px(5.))
-            .child(lines(
-                format!("{} · {} 格", group.label, group.count),
-                format!("{} · {}", group.provider(), group.layouts.join("、")),
-            ))
+        let detail = if group.individual {
+            format!("{} · {}", group.label, group.provider())
+        } else {
+            format!("{} · {}", group.provider(), group.layouts.join("、"))
+        };
+        item = item
+            .child(caption(detail).w_full())
             .child(segments.child(replace));
         if let Pick::Replace(choice) = &row.pick {
             item = item.child(caption(format!("改为 {}", action_detail(&choice.action))).w_full());
@@ -165,11 +279,20 @@ impl Workspace {
             Pick::Omit => "省去",
             Pick::Replace(_) => "替换",
             Pick::Keep => "保留",
+            Pick::Individual(_) => unreachable!("核对页按原格子展开"),
         };
-        let mut item = stack().child(lines(
-            format!("{verb} · {} · {} 格", row.group.label, row.group.count),
-            row.group.provider(),
-        ));
+        let heading = if row.group.individual {
+            lines(
+                format!("{verb} · {}", location(&draft.source, &row.group)),
+                format!("{} · {}", row.group.label, row.group.provider()),
+            )
+        } else {
+            lines(
+                format!("{verb} · {} · {} 格", row.group.label, row.group.count),
+                row.group.provider(),
+            )
+        };
+        let mut item = stack().child(heading);
         if let Pick::Replace(choice) = &row.pick {
             let unavailable = self.group_unavailable(&row.group, &choice.action);
             item = item.child(
@@ -178,8 +301,11 @@ impl Workspace {
                     .child(candidate_summary(choice, unavailable.as_deref())),
             );
         }
+        if row.group.individual {
+            return item;
+        }
         if matches!(row.pick, Pick::Keep) {
-            return item.child(caption(row.group.layouts.join("、")).w_full());
+            return item.child(caption(location(&draft.source, &row.group)).w_full());
         }
         for (layout, slots) in layouts(&draft.source) {
             let positions: Vec<_> = slots
@@ -212,7 +338,7 @@ impl Workspace {
     }
 
     fn filtered_pager(&self, draft: &Draft, position: usize, cx: &mut Context<Self>) -> Div {
-        let pages = draft.rows.len().div_ceil(PAGE_SIZE);
+        let pages = draft.pages();
         let mut pager = div().flex().items_center().justify_between();
         for (id, label, next, active) in [
             ("filtered-prev", "上一页", false, draft.page > 0),
@@ -247,28 +373,43 @@ impl Workspace {
         let mut panel = stack()
             .gap(px(12.))
             .child(self.filtered_header(&draft.step, cx));
-        if let Step::Candidates { index, choices } = &draft.step {
-            return panel.child(self.filtered_candidates(&draft.rows[*index], choices, cx));
+        if let Step::Candidates { index, choices, .. } = &draft.step {
+            return panel.child(self.filtered_candidates(
+                draft,
+                &draft.selection()[*index],
+                choices,
+                cx,
+            ));
         }
         let review = matches!(draft.step, Step::Review);
-        let counts = draft.counts();
-        panel = panel
-            .child(caption(draft.scope.description()).w_full())
-            .child(lines(
+        let individual = matches!(draft.step, Step::Cells(_));
+        let (scope, counts) = match draft.step {
+            Step::Cells(parent) => {
+                let group = &draft.rows[parent].group;
+                (
+                    format!("{} · {} 格", group.label, group.count),
+                    Counts::from_rows(draft.selection()),
+                )
+            }
+            _ => (draft.scope.description(), draft.counts()),
+        };
+        panel = panel.child(caption(scope).w_full()).child(lines(
+            format!(
+                "保留 {} 格 · 替换 {} 格 · 省去 {} 格",
+                counts.kept, counts.replaced, counts.omitted
+            ),
+            if individual {
+                "仅调整这一组。返回后保留各格选择。".into()
+            } else if counts.outside > 0 {
                 format!(
-                    "保留 {} 格 · 替换 {} 格 · 省去 {} 格",
-                    counts.kept, counts.replaced, counts.omitted
-                ),
-                if counts.outside > 0 {
-                    format!(
-                        "另有 {} 格不在范围内，副本仍有 {} 格外部调用。",
-                        counts.outside,
-                        counts.remaining()
-                    )
-                } else {
-                    format!("副本还会保留 {} 格外部调用。", counts.remaining())
-                },
-            ));
+                    "另有 {} 格不在范围内，副本仍有 {} 格外部调用。",
+                    counts.outside,
+                    counts.remaining()
+                )
+            } else {
+                format!("副本还会保留 {} 格外部调用。", counts.remaining())
+            },
+        ));
         if review {
             panel = panel
                 .child(
@@ -284,7 +425,9 @@ impl Workspace {
             let restore = counts.kept == 0 && counts.omitted > 0;
             let editable = counts.kept + counts.omitted > 0;
             panel = panel
-                .child(caption("默认保留。原轮盘和呼出组合不变。").w_full())
+                .when(!individual, |panel| {
+                    panel.child(caption("默认保留。原轮盘和呼出组合不变。").w_full())
+                })
                 .child(
                     small(button(
                         "filtered-bulk",
@@ -308,7 +451,7 @@ impl Workspace {
                 );
         }
         let enabled = counts.changed() > 0 && !self.recording && self.wheels_error.is_none();
-        if !review && draft.rows.len() > 3 {
+        if matches!(draft.step, Step::Select) && draft.rows.len() > 3 {
             panel = panel.child(
                 button("filtered-check", "核对副本", Tone::Primary, enabled).when(enabled, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| this.check_filtered_copy(false, cx)))
@@ -316,24 +459,29 @@ impl Workspace {
             );
         }
         let catalog = (!review).then(|| Catalog::new(&self.wheels, self.triggers.bindings()));
-        let pages = draft.rows.len().div_ceil(PAGE_SIZE);
+        let pages = draft.pages();
         if pages > 1 {
             panel = panel.child(self.filtered_pager(draft, 0, cx));
         }
-        for (index, row) in draft
-            .rows
-            .iter()
+        let page_rows = draft.selection().iter().flat_map(|row| {
+            if review {
+                row.decisions()
+            } else {
+                std::slice::from_ref(row)
+            }
+        });
+        for (index, row) in page_rows
             .enumerate()
             .skip(draft.page * PAGE_SIZE)
             .take(PAGE_SIZE)
         {
             let item = match &catalog {
-                Some(catalog) => self.filtered_row(index, row, catalog, cx),
+                Some(catalog) => self.filtered_row(draft, index, row, catalog, cx),
                 None => self.filtered_review_row(draft, row),
             };
             panel = panel.child(card().flex_none().p(px(10.)).child(item));
         }
-        if pages > 1 && draft.rows.len() - draft.page * PAGE_SIZE > 3 {
+        if pages > 1 && draft.row_count() - draft.page * PAGE_SIZE > 3 {
             panel = panel.child(self.filtered_pager(draft, 1, cx));
         }
         if review && draft.page + 1 == pages {
@@ -341,6 +489,17 @@ impl Workspace {
                 button("filtered-save", "确认另存", Tone::Primary, enabled).when(enabled, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| this.check_filtered_copy(true, cx)))
                 }),
+            );
+        } else if individual {
+            panel = panel.child(
+                button("filtered-cells-done", "返回筛选", Tone::Primary, true).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(draft) = this.filtered_mut() {
+                            draft.back();
+                            cx.notify();
+                        }
+                    }),
+                ),
             );
         } else if !review {
             panel = panel.child(

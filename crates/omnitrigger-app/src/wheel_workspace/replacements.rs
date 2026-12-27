@@ -55,6 +55,38 @@ fn external_key(action: &ActionSpec) -> Option<ExternalKey<'_>> {
     ))
 }
 
+/// 原始布局中的序号，不能用筛选后的显示顺序或场景可能重叠的方位定位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Cell {
+    layout: usize,
+    slot: usize,
+}
+
+impl Cell {
+    fn key(self) -> (usize, usize) {
+        (self.layout, self.slot)
+    }
+
+    fn get(self, wheel: &WheelDefinition) -> Option<(Option<&str>, &WheelSlot)> {
+        if self.layout == 0 {
+            return Some((None, wheel.slots.get(self.slot)?));
+        }
+        let app = wheel.app_overrides.get(self.layout - 1)?;
+        Some((Some(&app.process), app.slots.get(self.slot)?))
+    }
+
+    fn get_mut(self, wheel: &mut WheelDefinition) -> Option<&mut WheelSlot> {
+        if self.layout == 0 {
+            return wheel.slots.get_mut(self.slot);
+        }
+        wheel
+            .app_overrides
+            .get_mut(self.layout - 1)?
+            .slots
+            .get_mut(self.slot)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExternalGroup {
     pub label: String,
@@ -66,9 +98,94 @@ pub(crate) struct ExternalGroup {
     other_app: bool,
     scenes: HashSet<String>,
     scope: ReplacementScope,
+    cells: Vec<Cell>,
+    individual: bool,
 }
 
 impl ExternalGroup {
+    fn new(scope: &ReplacementScope, first: Cell, slot: &WheelSlot) -> Self {
+        Self {
+            label: slot.label.clone(),
+            action: slot.action.clone(),
+            count: 0,
+            layouts: Vec::new(),
+            first_slot: first.slot + 1,
+            labels: HashSet::new(),
+            other_app: false,
+            scenes: HashSet::new(),
+            scope: scope.clone(),
+            cells: Vec::new(),
+            individual: false,
+        }
+    }
+
+    fn add_cell(&mut self, cell: Cell, layout: Option<&str>, slot: &WheelSlot) {
+        self.cells.push(cell);
+        self.count = self.cells.len();
+        self.labels.insert(slot.label.trim().to_owned());
+        self.other_app |= layout.is_some_and(chrome_links::is_other_app);
+        if let Some(scene) = &slot.scene {
+            self.scenes.insert(scene.clone());
+        }
+        let layout = layout.unwrap_or("通用");
+        if !self.layouts.iter().any(|name| name == layout) {
+            self.layouts.push(layout.to_owned());
+        }
+    }
+
+    fn source_cell<'a>(
+        &self,
+        wheel: &'a WheelDefinition,
+        cell: Cell,
+    ) -> Option<(Option<&'a str>, &'a WheelSlot)> {
+        let (layout, slot) = cell.get(wheel)?;
+        (self.scope.includes(layout, slot)
+            && matches!(slot.action, ActionSpec::External(_))
+            && slot.action == self.action)
+            .then_some((layout, slot))
+    }
+
+    fn for_cell(&self, wheel: &WheelDefinition, cell: Cell) -> Option<Self> {
+        // 分组时按布局、原始槽位顺序追加。逐格展开不能为每一格再遍历整组。
+        self.cells
+            .binary_search_by_key(&cell.key(), |c| c.key())
+            .ok()?;
+        let (layout, slot) = self.source_cell(wheel, cell)?;
+        let mut group = Self::new(&self.scope, cell, slot);
+        group.individual = true;
+        group.add_cell(cell, layout, slot);
+        Some(group)
+    }
+
+    /// 调用方已比对整盘快照。这里只重建本项声明的格子，其他格子可独立替换或省去。
+    fn matches_source(&self, wheel: &WheelDefinition, scope: &ReplacementScope) -> bool {
+        if &self.scope != scope
+            || self.count != self.cells.len()
+            || (self.individual && self.count != 1)
+        {
+            return false;
+        }
+        let Some((&first, rest)) = self.cells.split_first() else {
+            return false;
+        };
+        let Some(mut actual) = self.for_cell(wheel, first) else {
+            return false;
+        };
+        actual.individual = self.individual;
+        let mut previous = first;
+        for &cell in rest {
+            if cell.key() <= previous.key() {
+                return false;
+            }
+            let Some((layout, slot)) = self.source_cell(wheel, cell) else {
+                return false;
+            };
+            actual.add_cell(cell, layout, slot);
+            previous = cell;
+        }
+        self == &actual
+    }
+
     // 同一项会替换范围内的全部格子，包括应用专用布局里未单独展示的场景格。
     fn excludes_chrome(&self, scenes: &CompiledScenes) -> bool {
         self.other_app
@@ -139,7 +256,7 @@ impl ReplacementScope {
     fn external_groups(&self, wheel: &WheelDefinition) -> Vec<ExternalGroup> {
         let mut indices = HashMap::new();
         let mut groups = Vec::new();
-        for (layout, slots) in layouts(wheel) {
+        for (layout_index, (layout, slots)) in layouts(wheel).enumerate() {
             for (slot_index, slot) in slots.iter().enumerate() {
                 if !self.includes(layout, slot) {
                     continue;
@@ -147,31 +264,15 @@ impl ReplacementScope {
                 let Some(key) = external_key(&slot.action) else {
                     continue;
                 };
+                let cell = Cell {
+                    layout: layout_index,
+                    slot: slot_index,
+                };
                 let index = *indices.entry(key).or_insert_with(|| {
-                    groups.push(ExternalGroup {
-                        label: slot.label.clone(),
-                        action: slot.action.clone(),
-                        count: 0,
-                        layouts: Vec::new(),
-                        first_slot: slot_index + 1,
-                        labels: HashSet::new(),
-                        other_app: false,
-                        scenes: HashSet::new(),
-                        scope: self.clone(),
-                    });
+                    groups.push(ExternalGroup::new(self, cell, slot));
                     groups.len() - 1
                 });
-                let group = &mut groups[index];
-                group.count += 1;
-                group.labels.insert(slot.label.trim().to_owned());
-                group.other_app |= layout.is_some_and(chrome_links::is_other_app);
-                if let Some(scene) = &slot.scene {
-                    group.scenes.insert(scene.clone());
-                }
-                let layout = layout.unwrap_or("通用");
-                if !group.layouts.iter().any(|name| name == layout) {
-                    group.layouts.push(layout.to_owned());
-                }
+                groups[index].add_cell(cell, layout, slot);
             }
         }
         groups
@@ -914,6 +1015,124 @@ mod tests {
         assert_eq!(groups[1].count, 2);
         assert_eq!(groups[2].action, external("back", Some("未安装")));
         assert_eq!(groups[2].count, 2);
+    }
+
+    #[test]
+    fn individual_candidates_use_only_the_original_cells_label_layout_and_scene() {
+        let mut wheel = wheel();
+        wheel.copy_layout_to_application(None, "code.exe").unwrap();
+        let chrome = Cell { layout: 1, slot: 1 };
+        chrome.get_mut(&mut wheel).unwrap().label = " 网页收藏 ".into();
+        let group = ReplacementScope::All.external_groups(&wheel).remove(0);
+        assert!(!group.individual && group.other_app);
+        assert_eq!(
+            group.cells,
+            [
+                Cell { layout: 0, slot: 0 },
+                Cell { layout: 0, slot: 1 },
+                Cell { layout: 1, slot: 0 },
+                chrome,
+                Cell { layout: 2, slot: 0 },
+                Cell { layout: 2, slot: 1 },
+            ]
+        );
+        let page = group.for_cell(&wheel, chrome).unwrap();
+        assert!(page.individual && !page.other_app);
+        assert_eq!(page.count, 1);
+        assert_eq!(page.cells, [chrome]);
+        assert_eq!(page.first_slot, 2);
+        assert_eq!(page.layouts, ["chrome.exe"]);
+        assert_eq!(page.scenes, HashSet::from(["browser".into()]));
+        assert_eq!(page.label, " 网页收藏 ");
+        assert_eq!(page.labels, HashSet::from(["网页收藏".into()]));
+        let back = group.for_cell(&wheel, group.cells[0]).unwrap();
+        assert!(back.scenes.is_empty());
+        assert_eq!(back.layouts, ["通用"]);
+        let wheels = Wheels {
+            wheels: vec![wheel],
+        };
+        let catalog = Catalog::new(&wheels, &[]);
+        assert_eq!(catalog.choices(&group).len(), 2);
+        let choices = catalog.choices(&page);
+        assert_eq!(choices.len(), 1);
+        assert_eq!(eaclip_choice(&choices[0].action), Some(Verb::CollectPage));
+        assert!(matches!(
+            catalog.choices(&back)[0].action,
+            ActionSpec::SendShortcut(_)
+        ));
+    }
+
+    #[test]
+    fn cell_checks_reject_out_of_scope_missing_repeated_or_unordered_coordinates() {
+        let mut wheel = wheel();
+        let scope = ReplacementScope::Current(Some(WheelScope::App("chrome.exe".into())));
+        let group = scope.external_groups(&wheel).remove(0);
+        assert!(group.matches_source(&wheel, &scope));
+        assert!(!group.matches_source(&wheel, &ReplacementScope::All));
+        for cell in [
+            Cell {
+                layout: usize::MAX,
+                slot: 0,
+            },
+            Cell {
+                layout: 1,
+                slot: usize::MAX,
+            },
+        ] {
+            assert!(cell.get(&wheel).is_none());
+            assert!(cell.get_mut(&mut wheel).is_none());
+        }
+        for cell in [
+            Cell { layout: 0, slot: 0 },
+            Cell { layout: 1, slot: 2 },
+            Cell { layout: 1, slot: 3 },
+        ] {
+            assert!(group.for_cell(&wheel, cell).is_none());
+        }
+        let mut repeated = group.clone();
+        repeated.cells.push(group.cells[1]);
+        repeated.count += 1;
+        assert!(!repeated.matches_source(&wheel, &scope));
+        let mut unordered = group.clone();
+        unordered.cells.reverse();
+        assert!(!unordered.matches_source(&wheel, &scope));
+        let mut individual = group;
+        individual.individual = true;
+        assert!(!individual.matches_source(&wheel, &scope));
+    }
+
+    #[test]
+    fn single_cell_source_checks_its_command_and_metadata_but_not_its_peers() {
+        let wheel = wheel();
+        let scope = ReplacementScope::All;
+        let group = scope.external_groups(&wheel).remove(0);
+        let cell = Cell { layout: 1, slot: 1 };
+        let single = group.for_cell(&wheel, cell).unwrap();
+        assert!(single.matches_source(&wheel, &scope));
+        let mut changed = wheel.clone();
+        changed.slots[0].action = ActionSpec::Notification;
+        assert!(single.matches_source(&changed, &scope));
+        assert!(!group.matches_source(&changed, &scope));
+
+        for action in [
+            external("other", None),
+            external("back", Some("已停用")),
+            ActionSpec::Notification,
+        ] {
+            let mut changed = wheel.clone();
+            cell.get_mut(&mut changed).unwrap().action = action;
+            assert!(!single.matches_source(&changed, &scope));
+            assert!(group.for_cell(&changed, cell).is_none());
+        }
+        let mut changed = wheel.clone();
+        cell.get_mut(&mut changed).unwrap().scene = None;
+        assert!(!single.matches_source(&changed, &scope));
+        let mut changed = wheel.clone();
+        cell.get_mut(&mut changed).unwrap().label = "后退".into();
+        assert!(!single.matches_source(&changed, &scope));
+        let mut changed = wheel;
+        changed.app_overrides[0].process = "other.exe".into();
+        assert!(!single.matches_source(&changed, &scope));
     }
 
     #[test]

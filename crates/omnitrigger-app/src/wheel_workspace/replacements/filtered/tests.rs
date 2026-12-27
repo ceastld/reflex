@@ -312,3 +312,221 @@ fn selecting_an_item_on_the_second_page_survives_bulk_omission_and_review() {
         63
     );
 }
+
+#[test]
+fn rejoining_preserves_uniform_choices_and_cannot_erase_individual_decisions() {
+    let (wheels, bindings) = fixture();
+    let catalog = Catalog::new(&wheels, &bindings);
+    let mut draft = Draft::new(&wheels, 0, ReplacementScope::All, &bindings).unwrap();
+    draft.open_cells(1, &catalog).unwrap();
+    draft.back();
+    draft.rejoin(1);
+    assert!(matches!(draft.rows[1].pick, Pick::Keep));
+    draft.open_cells(1, &catalog).unwrap();
+    draft.set_omitted(Some(0), true);
+    draft.back();
+    draft.rejoin(1);
+    assert_eq!(draft.rows[1].decisions().len(), 3);
+    draft.open_cells(1, &catalog).unwrap();
+    draft.set_omitted(None, true);
+    draft.open_choices(1, &catalog).unwrap();
+    draft.choose(0);
+    draft.back();
+    draft.rejoin(1);
+    assert_eq!(draft.counts().replaced, 1);
+    draft.open_cells(1, &catalog).unwrap();
+    draft.set_omitted(Some(1), true);
+    draft.back();
+    draft.rejoin(1);
+    assert!(matches!(draft.rows[1].pick, Pick::Omit));
+    assert_eq!(draft.counts().omitted, 3);
+}
+
+#[test]
+fn only_the_chrome_cell_can_be_replaced_after_splitting_a_mixed_group() {
+    let (wheels, bindings) = fixture();
+    let catalog = Catalog::new(&wheels, &bindings);
+    let mut draft = Draft::new(&wheels, 0, ReplacementScope::All, &bindings).unwrap();
+    draft.open_choices(1, &catalog).unwrap();
+    draft.choose(0);
+    assert!(build(&draft, &wheels, &bindings)
+        .unwrap_err()
+        .contains(chrome_links::PAGE_ONLY));
+
+    // 整组先选省去，拆开仍保留决定。只给 Chrome 的原格子指定替换。
+    draft.set_omitted(Some(1), true);
+    draft.open_cells(1, &catalog).unwrap();
+    assert_eq!(draft.selection().len(), 3);
+    assert!(draft
+        .selection()
+        .iter()
+        .all(|row| matches!(row.pick, Pick::Omit)));
+    draft.open_choices(1, &catalog).unwrap();
+    draft.choose(0);
+    assert!(matches!(draft.step, Step::Cells(1)));
+    draft.set_omitted(Some(0), false);
+    draft.back();
+    let copy = build(&draft, &wheels, &bindings).unwrap();
+    let collect = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::CollectPage));
+    assert_eq!(copy.slots, wheels.wheels[0].slots);
+    assert_eq!(copy.app_overrides[0].slots[2].action, collect);
+    let mut expected_code = wheels.wheels[0].app_overrides[1].clone();
+    crate::wheel_workspace::position_slots(&mut expected_code.slots);
+    expected_code.slots.remove(2);
+    assert_eq!(copy.app_overrides[1], expected_code);
+
+    draft.set_omitted(None, true);
+    assert_eq!(
+        draft.counts(),
+        Counts {
+            omitted: 11,
+            replaced: 1,
+            ..Counts::default()
+        }
+    );
+    let minimal = build(&draft, &wheels, &bindings).unwrap();
+    assert_eq!(minimal.slots.len(), 1);
+    assert_eq!(minimal.app_overrides[1].slots.len(), 1);
+    let chrome_slots = &minimal.app_overrides[0].slots;
+    assert_eq!(chrome_slots.len(), 2);
+    assert_eq!(chrome_slots[0].action, collect);
+    assert_eq!(chrome_slots[0].position.unwrap().sector, 2);
+}
+
+#[test]
+fn identical_labels_and_calls_can_keep_omit_and_replace_in_one_application() {
+    let (mut wheels, bindings) = fixture();
+    let slots = &mut wheels.wheels[0].app_overrides[0].slots;
+    slots[1] = slots[0].clone();
+    crate::wheel_workspace::position_slots(slots);
+    slots.push(WheelSlot {
+        scene: Some("browser".into()),
+        ..slots[0].clone()
+    });
+    let scenes = crate::scenes::compile(
+        &serde_json::from_value(serde_json::json!({
+            "browser": {"process_scope": {"allow": ["chrome"]}}
+        }))
+        .unwrap(),
+        &crate::app_sets::AppSets::new(),
+    )
+    .unwrap();
+    let catalog = Catalog::new(&wheels, &bindings);
+    let mut draft = Draft::new(&wheels, 0, chrome(), &bindings).unwrap();
+    draft.open_cells(0, &catalog).unwrap();
+    draft.set_omitted(Some(1), true);
+    draft.open_choices(2, &catalog).unwrap();
+    draft.choose(0);
+    draft.back();
+    draft.step = Step::Review;
+    let preview = |draft: &Draft| draft.build(&wheels, 0, &chrome(), &bindings, &scenes, |_| None);
+    let mut expected = wheels.wheels[0].clone();
+    expected.id.clone_from(&draft.id);
+    expected.name.clone_from(&draft.name);
+    let chrome_slots = &mut expected.app_overrides[0].slots;
+    chrome_slots[5].action = ActionSpec::ShowSearch;
+    chrome_slots.remove(1);
+    assert_eq!(preview(&draft).unwrap(), expected);
+
+    // 标签和调用均相同，也不能将替换重定向到原来要保留的普通格。
+    let Pick::Individual(rows) = &mut draft.rows[0].pick else {
+        panic!()
+    };
+    rows[2].group.cells[0] = Cell { layout: 1, slot: 0 };
+    assert!(preview(&draft).is_err());
+}
+
+#[test]
+fn a_siblings_alias_cannot_supply_a_cell_candidate_or_silently_change_a_pick() {
+    let (wheels, bindings) = fixture();
+    let catalog = Catalog::new(&wheels, &bindings);
+    let mut draft = Draft::new(&wheels, 0, chrome(), &bindings).unwrap();
+    draft.open_choices(0, &catalog).unwrap();
+    draft.choose(0);
+    let grouped = build(&draft, &wheels, &bindings).unwrap();
+    assert!(draft.open_cells(0, &catalog).is_err());
+    assert!(matches!(draft.step, Step::Select));
+    assert!(matches!(draft.rows[0].pick, Pick::Replace(_)));
+    assert_eq!(build(&draft, &wheels, &bindings).unwrap(), grouped);
+
+    draft.set_omitted(Some(0), false);
+    draft.open_cells(0, &catalog).unwrap();
+    assert!(catalog.choices(&draft.selection()[1].group).is_empty());
+    draft.open_choices(0, &catalog).unwrap();
+    draft.choose(0);
+    draft.back();
+    draft.step = Step::Review;
+    let preview = build(&draft, &wheels, &bindings).unwrap();
+    let slots = &preview.app_overrides[0].slots;
+    assert_eq!(slots[0].action, ActionSpec::ShowSearch);
+    assert_eq!(slots[1], wheels.wheels[0].app_overrides[0].slots[1]);
+    let mut changed = bindings.clone();
+    changed[0].spec.id += 1;
+    assert!(build(&draft, &wheels, &changed).is_err());
+    let mut moved = wheels.clone();
+    moved.wheels[0].app_overrides[0].slots.swap(0, 1);
+    assert!(build(&draft, &moved, &bindings).is_err());
+}
+
+#[test]
+fn split_pages_preserve_the_selected_cell_and_review_every_decision() {
+    let mut wheels = Wheels::default();
+    // 前一页的调用各不相同，第二页的一组本身又跨两页。
+    wheels.wheels[0].slots = (0..=2 * PAGE_SIZE)
+        .map(|i| WheelSlot {
+            label: if i >= PAGE_SIZE {
+                "搜索选中".into()
+            } else {
+                format!("外部 {i}")
+            },
+            action: external(&i.min(PAGE_SIZE).to_string(), None),
+            position: Some(WheelPosition {
+                ring: (i / 16) as u8,
+                sector: (i % 16) as u8,
+                sectors: 16,
+                half_step: false,
+            }),
+            scene: None,
+        })
+        .collect();
+    let catalog = Catalog::new(&wheels, &[]);
+    let mut draft = Draft::new(&wheels, 0, ReplacementScope::All, &[]).unwrap();
+    draft.page = 1;
+    draft.open_cells(PAGE_SIZE, &catalog).unwrap();
+    assert_eq!((draft.page, draft.pages()), (0, 2));
+    draft.page = 1;
+    draft.set_omitted(None, true);
+    assert_eq!(draft.counts().omitted, PAGE_SIZE + 1);
+    draft.open_choices(PAGE_SIZE, &catalog).unwrap();
+    draft.back();
+    assert_eq!(draft.page, 1);
+    assert!(matches!(draft.step, Step::Cells(PAGE_SIZE)));
+    draft.open_choices(PAGE_SIZE, &catalog).unwrap();
+    draft.choose(0);
+    assert_eq!(draft.page, 1);
+    draft.set_omitted(None, false);
+    assert_eq!(draft.counts().omitted, 0);
+    assert_eq!(draft.counts().replaced, 1);
+    draft.back();
+    assert_eq!((draft.page, draft.pages()), (1, 2));
+    draft.set_omitted(None, true);
+    assert_eq!(draft.counts().omitted, 2 * PAGE_SIZE);
+    draft.set_omitted(None, false);
+    assert_eq!(draft.counts().kept, 2 * PAGE_SIZE);
+    draft.set_omitted(None, true);
+    draft.step = Step::Review;
+    assert_eq!(draft.row_count(), 2 * PAGE_SIZE + 1);
+    assert_eq!(draft.pages(), 3);
+    draft.page = 2;
+    draft.set_omitted(None, false);
+    let copy = build(&draft, &wheels, &[]).unwrap();
+    assert_eq!(copy.slots.len(), 1);
+    assert_eq!(
+        copy.slots[0].position,
+        wheels.wheels[0].slots[2 * PAGE_SIZE].position
+    );
+    assert!(matches!(copy.slots[0].action, ActionSpec::Selection(_)));
+    draft.back();
+    assert!(matches!(draft.step, Step::Select));
+    assert_eq!(draft.page, 1);
+}

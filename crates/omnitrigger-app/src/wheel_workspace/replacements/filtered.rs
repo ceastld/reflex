@@ -6,6 +6,7 @@ mod ui;
 
 use super::*;
 use crate::wheel_workspace::filtered_identity;
+use std::rc::Rc;
 
 const PAGE_SIZE: usize = 12;
 // 一次只展开一项。候选量不受同页中前面各项的影响。
@@ -16,7 +17,8 @@ enum Pick {
     #[default]
     Keep,
     Omit,
-    Replace(Box<Candidate>),
+    Replace(Rc<Candidate>),
+    Individual(Vec<Row>),
 }
 
 struct Row {
@@ -24,9 +26,46 @@ struct Row {
     pick: Pick,
 }
 
+impl Row {
+    // 只有整组处理能够原样保留决定时才提供合并，不覆盖已选替换。
+    fn uniform_pick(&self) -> Option<Pick> {
+        let Pick::Individual(parts) = &self.pick else {
+            return None;
+        };
+        if parts.iter().all(|row| matches!(row.pick, Pick::Keep)) {
+            Some(Pick::Keep)
+        } else if parts.iter().all(|row| matches!(row.pick, Pick::Omit)) {
+            Some(Pick::Omit)
+        } else {
+            None
+        }
+    }
+
+    fn decisions(&self) -> &[Row] {
+        match &self.pick {
+            Pick::Individual(rows) => rows,
+            _ => std::slice::from_ref(self),
+        }
+    }
+
+    fn set_omitted(&mut self, omit: bool, bulk: bool) {
+        match &mut self.pick {
+            Pick::Individual(rows) => {
+                for row in rows {
+                    row.set_omitted(omit, true);
+                }
+            }
+            Pick::Replace(_) if bulk => {}
+            _ => self.pick = if omit { Pick::Omit } else { Pick::Keep },
+        }
+    }
+}
+
 enum Step {
     Select,
+    Cells(usize),
     Candidates {
+        parent: Option<usize>,
         index: usize,
         choices: Vec<Candidate>,
     },
@@ -52,6 +91,20 @@ struct Counts {
 }
 
 impl Counts {
+    fn from_rows(rows: &[Row]) -> Self {
+        let mut counts = Self::default();
+        for row in rows.iter().flat_map(Row::decisions) {
+            let n = row.group.count;
+            match row.pick {
+                Pick::Keep => counts.kept += n,
+                Pick::Replace(_) => counts.replaced += n,
+                Pick::Omit => counts.omitted += n,
+                Pick::Individual(_) => unreachable!("只允许拆分整组"),
+            }
+        }
+        counts
+    }
+
     fn remaining(&self) -> usize {
         self.kept + self.outside
     }
@@ -95,6 +148,8 @@ impl Draft {
     pub(super) fn scroll_id(&self) -> &'static str {
         match (&self.step, self.page % 2) {
             (Step::Candidates { .. }, _) => "filter-copy-choices",
+            (Step::Cells(_), 0) => "filter-copy-cells-a",
+            (Step::Cells(_), _) => "filter-copy-cells-b",
             (Step::Select, 0) => "filter-copy-rows-a",
             (Step::Select, _) => "filter-copy-rows-b",
             (Step::Review, 0) => "filter-copy-review-a",
@@ -103,15 +158,7 @@ impl Draft {
     }
 
     fn counts(&self) -> Counts {
-        let mut result = Counts::default();
-        for row in &self.rows {
-            let n = row.group.count;
-            match row.pick {
-                Pick::Keep => result.kept += n,
-                Pick::Replace(_) => result.replaced += n,
-                Pick::Omit => result.omitted += n,
-            }
-        }
+        let mut result = Counts::from_rows(&self.rows);
         if self.scope != ReplacementScope::All {
             result.outside = layouts(&self.source)
                 .map(|(layout, slots)| {
@@ -128,41 +175,191 @@ impl Draft {
         result
     }
 
-    fn set_omitted(&mut self, index: Option<usize>, omit: bool) {
-        if !matches!(self.step, Step::Select) {
-            return;
+    fn selection(&self) -> &[Row] {
+        match self.step {
+            Step::Cells(parent)
+            | Step::Candidates {
+                parent: Some(parent),
+                ..
+            } => self.rows[parent].decisions(),
+            _ => &self.rows,
         }
-        for (i, row) in self.rows.iter_mut().enumerate() {
-            // 整批只切换仍保留原调用的项，不能覆盖逐项选择的替代动作。
-            if index == Some(i) || (index.is_none() && !matches!(row.pick, Pick::Replace(_))) {
-                row.pick = if omit { Pick::Omit } else { Pick::Keep };
+    }
+
+    fn row_count(&self) -> usize {
+        if matches!(self.step, Step::Review) {
+            self.rows.iter().map(|row| row.decisions().len()).sum()
+        } else {
+            self.selection().len()
+        }
+    }
+
+    fn pages(&self) -> usize {
+        self.row_count().div_ceil(PAGE_SIZE)
+    }
+
+    fn back(&mut self) {
+        match self.step {
+            Step::Candidates { parent, .. } => self.step = parent.map_or(Step::Select, Step::Cells),
+            Step::Cells(index) => {
+                self.step = Step::Select;
+                self.page = index / PAGE_SIZE;
+            }
+            Step::Review => {
+                self.step = Step::Select;
+                self.page = self.page.min(self.pages() - 1);
+            }
+            Step::Select => {}
+        }
+    }
+
+    fn open_cells(&mut self, index: usize, catalog: &Catalog<'_>) -> Result<(), String> {
+        let Some(row) = self
+            .rows
+            .get_mut(index)
+            .filter(|row| matches!(self.step, Step::Select) && row.group.count > 1)
+        else {
+            return Err("请先选择含多个格子的外部动作。".into());
+        };
+        if !matches!(row.pick, Pick::Individual(_)) {
+            let mut parts = Vec::with_capacity(row.group.count);
+            let mut labels = HashSet::new();
+            for &cell in &row.group.cells {
+                let group = row
+                    .group
+                    .for_cell(&self.source, cell)
+                    .ok_or("原格子已变化，请重新筛选。")?;
+                // 整组可以匹配同一调用的不同名称。拆开后不能把别的格子的候选悄悄带过来。
+                let pick = match &row.pick {
+                    Pick::Keep => Pick::Keep,
+                    Pick::Omit => Pick::Omit,
+                    Pick::Replace(choice) => {
+                        if labels.insert(group.label.clone())
+                            && !catalog
+                                .choices_up_to(&group, MAX_CHOICES)
+                                .is_some_and(|choices| choices.contains(choice))
+                        {
+                            return Err(
+                                "已选替换不适用于所有格子的名称。请先选保留或省去，再逐格选择。"
+                                    .into(),
+                            );
+                        }
+                        Pick::Replace(Rc::clone(choice))
+                    }
+                    Pick::Individual(_) => unreachable!(),
+                };
+                parts.push(Row { group, pick });
+            }
+            row.pick = Pick::Individual(parts);
+        }
+        self.step = Step::Cells(index);
+        self.page = 0;
+        Ok(())
+    }
+
+    fn rejoin(&mut self, index: usize) {
+        if let Some(row) = self
+            .rows
+            .get_mut(index)
+            .filter(|_| matches!(self.step, Step::Select))
+        {
+            if let Some(pick) = row.uniform_pick() {
+                row.pick = pick;
+            }
+        }
+    }
+
+    fn set_omitted(&mut self, index: Option<usize>, omit: bool) {
+        let rows = match self.step {
+            Step::Select => &mut self.rows,
+            Step::Cells(parent) => {
+                let Pick::Individual(rows) = &mut self.rows[parent].pick else {
+                    return;
+                };
+                rows
+            }
+            _ => return,
+        };
+        if let Some(index) = index {
+            if let Some(row) = rows.get_mut(index) {
+                row.set_omitted(omit, false);
+            }
+        } else {
+            for row in rows {
+                row.set_omitted(omit, true);
             }
         }
     }
 
     fn open_choices(&mut self, index: usize, catalog: &Catalog<'_>) -> Result<(), String> {
+        let parent = match self.step {
+            Step::Select => None,
+            Step::Cells(parent) => Some(parent),
+            _ => return Err("请返回筛选页再选择。".into()),
+        };
         let Some(row) = self
-            .rows
+            .selection()
             .get(index)
-            .filter(|_| matches!(self.step, Step::Select))
+            .filter(|row| !matches!(row.pick, Pick::Individual(_)))
         else {
             return Err("当前项已改变，请重新选择。".into());
         };
         let choices = catalog
             .choices_up_to(&row.group, MAX_CHOICES)
             .ok_or("这一项的候选过多，请保留原动作或省去这项，另存后再单独处理。")?;
-        self.step = Step::Candidates { index, choices };
+        self.step = Step::Candidates {
+            parent,
+            index,
+            choices,
+        };
         Ok(())
     }
 
     fn choose(&mut self, choice: usize) {
-        let Step::Candidates { index, choices } = &self.step else {
+        let Step::Candidates {
+            parent,
+            index,
+            choices,
+        } = &self.step
+        else {
             return;
         };
         if let Some(candidate) = choices.get(choice) {
-            self.rows[*index].pick = Pick::Replace(Box::new(candidate.clone()));
-            self.step = Step::Select;
+            let rows = match parent {
+                None => &mut self.rows,
+                Some(parent) => {
+                    let Pick::Individual(rows) = &mut self.rows[*parent].pick else {
+                        return;
+                    };
+                    rows
+                }
+            };
+            rows[*index].pick = Pick::Replace(Rc::new(candidate.clone()));
+            self.back();
         }
+    }
+
+    fn verify_groups(&self) -> Result<(), String> {
+        let current = self.scope.external_groups(&self.source);
+        if !current.iter().eq(self.rows.iter().map(|row| &row.group)) {
+            return Err("外部动作范围已变化，请重新筛选。".into());
+        }
+        for row in &self.rows {
+            if let Pick::Individual(parts) = &row.pick {
+                // 每个原始格子只能有一个决定。即使是“保留”，也不能有重复、缺漏或跨组错位。
+                if parts.len() != row.group.cells.len()
+                    || parts.iter().zip(&row.group.cells).any(|(part, cell)| {
+                        !part.group.individual
+                            || part.group.cells.as_slice() != [*cell]
+                            || matches!(part.pick, Pick::Individual(_))
+                            || !part.group.matches_source(&self.source, &self.scope)
+                    })
+                {
+                    return Err(format!("“{}”的格子已变化，请重新筛选。", row.group.label));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn build(
@@ -181,16 +378,21 @@ impl Draft {
         if self.id != id || self.name != name {
             return Err("副本名称或标识已变化，请重新筛选。".into());
         }
+        self.verify_groups()?;
         let counts = self.counts();
         if counts.changed() == 0 {
             return Err("请先省去或替换至少一项外部动作。".into());
         }
         let catalog = Catalog::new(wheels, bindings);
-        let mut changes = Vec::new();
+        let mut copy = self.source.clone();
+        copy.id = id;
+        copy.name = name;
+        let mut replaced = 0;
         let mut omissions = Vec::new();
-        for row in &self.rows {
+        for row in self.rows.iter().flat_map(Row::decisions) {
             let group = &row.group;
             match &row.pick {
+                Pick::Individual(_) => unreachable!("分格选择已核对并展开"),
                 Pick::Keep => {}
                 Pick::Omit => omissions.push(group),
                 Pick::Replace(choice) => {
@@ -207,14 +409,21 @@ impl Draft {
                     {
                         return Err(format!("“{}”无法替换。{reason}", group.label));
                     }
-                    changes.push((&group.action, &choice.action));
+                    // 先按原始序号写入副本，所有替换都通过后再一次移除，不能边删边定位。
+                    for &cell in &group.cells {
+                        let slot = cell
+                            .get_mut(&mut copy)
+                            .ok_or("格子已不存在，请重新筛选。")?;
+                        if slot.action != group.action {
+                            return Err("格子对应的动作已变化，请重新筛选。".into());
+                        }
+                        slot.action.clone_from(&choice.action);
+                        replaced += 1;
+                    }
                 }
             }
         }
-        let mut copy = self.source.clone();
-        copy.id = id;
-        copy.name = name;
-        if !changes.is_empty() && scope.replace_many(&mut copy, &changes)? != counts.replaced {
+        if replaced != counts.replaced {
             return Err("可替换的格子数有变化，请重新核对。".into());
         }
         if omit::omit(&mut copy, scope, &omissions, scenes)? != counts.omitted {
@@ -271,7 +480,7 @@ impl Workspace {
         if !matches!(
             (&draft.step, save),
             (Step::Select, false) | (Step::Review, true)
-        ) || (save && draft.page + 1 != draft.rows.len().div_ceil(PAGE_SIZE))
+        ) || (save && draft.page + 1 != draft.pages())
         {
             return;
         }
