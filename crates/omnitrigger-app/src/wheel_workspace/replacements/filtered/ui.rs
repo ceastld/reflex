@@ -134,23 +134,25 @@ impl Workspace {
                 setup = self.wheel_action_setup(&candidate.action, cx);
             }
             let active = unavailable.is_none() && !self.recording;
-            let chosen =
-                matches!(&row.pick, Pick::Replace(existing) if existing.as_ref() == candidate);
-            let select = small(button(
-                ("filtered-use", i),
-                if chosen { "已选用" } else { "选用" },
-                Tone::Secondary,
+            let label = if row.pick.replacement() != Some(candidate) {
+                "选用"
+            } else if row.pick.is_preset() {
+                "已预选 · 改为手动选用"
+            } else {
+                "已选用"
+            };
+            let select = small(button(("filtered-use", i), label, Tone::Secondary, active)).when(
                 active,
-            ))
-            .when(active, |button| {
-                button.on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(draft) = this.filtered_mut() {
-                        draft.choose(i);
-                        this.error = None;
-                        cx.notify();
-                    }
-                }))
-            });
+                |button| {
+                    button.on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(draft) = this.filtered_mut() {
+                            draft.choose(i);
+                            this.error = None;
+                            cx.notify();
+                        }
+                    }))
+                },
+            );
             panel = panel.child(
                 card().flex_none().p(px(10.)).child(
                     stack()
@@ -206,10 +208,17 @@ impl Workspace {
         let mut item = stack().gap(px(5.)).child(heading);
         if let Pick::Individual(parts) = &row.pick {
             let counts = Counts::from_rows(parts);
+            let presets = parts.iter().filter(|part| part.pick.is_preset()).count();
             item = item.child(caption(format!(
                 "保留 {} 格 · 替换 {} 格 · 省去 {} 格",
                 counts.kept, counts.replaced, counts.omitted
             )));
+            if presets > 0 {
+                item = item.child(
+                    caption(format!("其中预选 {presets} 格，可点“调整各格”核对。"))
+                        .text_color(rgb(theme::ACCENT_2)),
+                );
+            }
             if row.uniform_pick().is_some() {
                 item = item.child(
                     small(button(
@@ -231,14 +240,27 @@ impl Workspace {
         let preview = Preview::for_group(catalog, group, |_| {});
         let matched = preview.count != Multiplicity::None;
         let mut segments = theme::segments();
+        let manual = matches!(row.pick, Pick::ManualKeep);
+        let keep = if manual { "手动保留" } else { "保留" };
         for (id, label, omit) in [
-            ("filtered-keep", "保留", false),
+            ("filtered-keep", keep, false),
             ("filtered-omit", "省去", true),
         ] {
-            let chosen = matches!((&row.pick, omit), (Pick::Keep, false) | (Pick::Omit, true));
+            let chosen = matches!(
+                (&row.pick, omit),
+                (Pick::Keep | Pick::ManualKeep, false) | (Pick::Omit, true)
+            );
             segments = segments.child(
                 theme::segment((id, index), label, chosen)
                     .flex_1()
+                    .when(!omit, |el| {
+                        let hint = if manual {
+                            "跳过预选，仍可批量省去。再点恢复默认保留。"
+                        } else {
+                            "点击手动保留，预选内置时跳过此项。"
+                        };
+                        el.tooltip(theme::text_tooltip(hint.into()))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(draft) = this.filtered_mut() {
                             draft.set_omitted(Some(index), omit);
@@ -248,11 +270,11 @@ impl Workspace {
                     })),
             );
         }
-        let replacing = matches!(row.pick, Pick::Replace(_));
+        let replacement = row.pick.replacement();
         let replace = theme::segment(
             ("filtered-replace", index),
             if matched { "替换" } else { "无候选" },
-            replacing,
+            replacement.is_some(),
         )
         .flex_1()
         .when(!matched, |el| {
@@ -267,13 +289,18 @@ impl Workspace {
             group.source_hint()
         };
         item = item.child(caption(detail).w_full());
-        if !replacing {
+        if replacement.is_none() {
             item = item.when_some(preview.note(), |el, note| el.child(note));
         }
         item = item.child(segments.child(replace));
-        if let Pick::Replace(choice) = &row.pick {
+        if let Some(choice) = replacement {
+            let verb = if row.pick.is_preset() {
+                "预选"
+            } else {
+                "改为"
+            };
             item = item.child(lines(
-                format!("改为 {}", compare::compact(&choice.action)),
+                format!("{verb} {}", compare::compact(&choice.action)),
                 choice.origin.clone(),
             ));
         }
@@ -284,7 +311,9 @@ impl Workspace {
         let verb = match row.pick {
             Pick::Omit => "省去",
             Pick::Replace(_) => "替换",
+            Pick::Preset(_) => "预选替换",
             Pick::Keep => "保留",
+            Pick::ManualKeep => "手动保留",
             Pick::Individual(_) => unreachable!("核对页按原格子展开"),
         };
         let heading = if row.group.individual {
@@ -299,7 +328,7 @@ impl Workspace {
             )
         };
         let mut item = stack().child(heading);
-        if let Pick::Replace(choice) = &row.pick {
+        if let Some(choice) = row.pick.replacement() {
             let unavailable = self.group_unavailable(&row.group, &choice.action);
             item = item.child(
                 card()
@@ -310,7 +339,7 @@ impl Workspace {
         if row.group.individual {
             return item;
         }
-        if matches!(row.pick, Pick::Keep) {
+        if matches!(row.pick, Pick::Keep | Pick::ManualKeep) {
             return item.child(caption(location(&draft.source, &row.group)).w_full());
         }
         for (layout, slots) in layouts(&draft.source) {
@@ -371,6 +400,44 @@ impl Workspace {
         pager
     }
 
+    fn filtered_bulk_actions(&self, draft: &Draft, counts: &Counts, cx: &mut Context<Self>) -> Div {
+        let presets = draft.preset_count();
+        let label = if presets == 0 {
+            "预选内置".into()
+        } else {
+            format!("撤销预选 {presets} 格")
+        };
+        let enabled = !self.recording && self.wheels_error.is_none();
+        let preset = small(button("filtered-presets", label, Tone::Secondary, enabled))
+            .flex_1()
+            .when(enabled, |button| {
+                button.on_click(cx.listener(|this, _, _, cx| this.toggle_filtered_presets(cx)))
+            });
+        let restore = counts.kept == 0 && counts.omitted > 0;
+        let editable = counts.kept + counts.omitted > 0;
+        let omit = small(button(
+            "filtered-bulk",
+            if restore {
+                "撤销省去"
+            } else {
+                "省去未替换项"
+            },
+            Tone::Secondary,
+            editable,
+        ))
+        .flex_1()
+        .when(editable, |button| {
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(draft) = this.filtered_mut() {
+                    draft.set_omitted(None, !restore);
+                    this.error = None;
+                    cx.notify();
+                }
+            }))
+        });
+        div().w_full().flex().gap(px(8.)).child(preset).child(omit)
+    }
+
     pub(in crate::wheel_workspace::replacements) fn filtered_panel(
         &self,
         draft: &Draft,
@@ -428,33 +495,12 @@ impl Workspace {
                         .w_full(),
                 );
         } else {
-            let restore = counts.kept == 0 && counts.omitted > 0;
-            let editable = counts.kept + counts.omitted > 0;
             panel = panel
-                .when(!individual, |panel| {
-                    panel.child(caption("默认保留。原轮盘和呼出组合不变。").w_full())
-                })
                 .child(
-                    small(button(
-                        "filtered-bulk",
-                        if restore {
-                            "撤销省去"
-                        } else {
-                            "省去未替换项"
-                        },
-                        Tone::Secondary,
-                        editable,
-                    ))
-                    .when(editable, |button| {
-                        button.on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(draft) = this.filtered_mut() {
-                                draft.set_omitted(None, !restore);
-                                this.error = None;
-                                cx.notify();
-                            }
-                        }))
-                    }),
-                );
+                    caption("默认保留。按格名预选各页可用的内置动作（含 Chrome），跳过插件和手动选择，不改原轮盘。")
+                        .w_full(),
+                )
+                .child(self.filtered_bulk_actions(draft, &counts, cx));
         }
         let enabled = counts.changed() > 0 && !self.recording && self.wheels_error.is_none();
         if matches!(draft.step, Step::Select) && draft.rows.len() > 3 {

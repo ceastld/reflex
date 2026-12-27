@@ -1,5 +1,6 @@
 //! 按完整外部调用筛选，始终另存整个轮盘。核对和提交都从原始快照重新生成副本。
 mod omit;
+mod preselect;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -16,17 +17,41 @@ const MAX_CHOICES: usize = 192;
 enum Pick {
     #[default]
     Keep,
+    ManualKeep,
     Omit,
     Replace(Rc<Candidate>),
+    Preset(Rc<Candidate>),
     Individual(Vec<Row>),
+}
+
+impl Pick {
+    fn replacement(&self) -> Option<&Candidate> {
+        match self {
+            Self::Replace(choice) | Self::Preset(choice) => Some(choice),
+            _ => None,
+        }
+    }
+
+    fn is_preset(&self) -> bool {
+        matches!(self, Self::Preset(_))
+    }
 }
 
 struct Row {
     group: ExternalGroup,
     pick: Pick,
+    split_by_preset: bool,
 }
 
 impl Row {
+    fn new(group: ExternalGroup, pick: Pick) -> Self {
+        Self {
+            group,
+            pick,
+            split_by_preset: false,
+        }
+    }
+
     // 只有整组处理能够原样保留决定时才提供合并，不覆盖已选替换。
     fn uniform_pick(&self) -> Option<Pick> {
         let Pick::Individual(parts) = &self.pick else {
@@ -34,6 +59,8 @@ impl Row {
         };
         if parts.iter().all(|row| matches!(row.pick, Pick::Keep)) {
             Some(Pick::Keep)
+        } else if parts.iter().all(|row| matches!(row.pick, Pick::ManualKeep)) {
+            Some(Pick::ManualKeep)
         } else if parts.iter().all(|row| matches!(row.pick, Pick::Omit)) {
             Some(Pick::Omit)
         } else {
@@ -49,15 +76,25 @@ impl Row {
     }
 
     fn set_omitted(&mut self, omit: bool, bulk: bool) {
-        match &mut self.pick {
-            Pick::Individual(rows) => {
-                for row in rows {
-                    row.set_omitted(omit, true);
-                }
+        if let Pick::Individual(rows) = &mut self.pick {
+            for row in rows {
+                row.set_omitted(omit, true);
             }
-            Pick::Replace(_) if bulk => {}
-            _ => self.pick = if omit { Pick::Omit } else { Pick::Keep },
+            return;
         }
+        // 批量省去保留所有替换。批量恢复只还原已省去项，不能解除手动保留。
+        if bulk
+            && (self.pick.replacement().is_some() || (!omit && !matches!(self.pick, Pick::Omit)))
+        {
+            return;
+        }
+        self.pick = if omit {
+            Pick::Omit
+        } else if bulk || matches!(self.pick, Pick::ManualKeep) {
+            Pick::Keep
+        } else {
+            Pick::ManualKeep
+        };
     }
 }
 
@@ -96,8 +133,8 @@ impl Counts {
         for row in rows.iter().flat_map(Row::decisions) {
             let n = row.group.count;
             match row.pick {
-                Pick::Keep => counts.kept += n,
-                Pick::Replace(_) => counts.replaced += n,
+                Pick::Keep | Pick::ManualKeep => counts.kept += n,
+                Pick::Replace(_) | Pick::Preset(_) => counts.replaced += n,
                 Pick::Omit => counts.omitted += n,
                 Pick::Individual(_) => unreachable!("只允许拆分整组"),
             }
@@ -126,10 +163,7 @@ impl Draft {
         let rows: Vec<_> = scope
             .external_groups(source)
             .into_iter()
-            .map(|group| Row {
-                group,
-                pick: Pick::Keep,
-            })
+            .map(|group| Row::new(group, Pick::Keep))
             .collect();
         if rows.is_empty() {
             return Err("所选范围内没有外部动作。".into());
@@ -232,8 +266,9 @@ impl Draft {
                 // 整组可以匹配同一调用的不同名称。拆开后不能把别的格子的候选悄悄带过来。
                 let pick = match &row.pick {
                     Pick::Keep => Pick::Keep,
+                    Pick::ManualKeep => Pick::ManualKeep,
                     Pick::Omit => Pick::Omit,
-                    Pick::Replace(choice) => {
+                    Pick::Replace(choice) | Pick::Preset(choice) => {
                         if labels.insert(group.label.clone())
                             && !catalog
                                 .choices_up_to(&group, MAX_CHOICES)
@@ -244,11 +279,15 @@ impl Draft {
                                     .into(),
                             );
                         }
-                        Pick::Replace(Rc::clone(choice))
+                        if row.pick.is_preset() {
+                            Pick::Preset(Rc::clone(choice))
+                        } else {
+                            Pick::Replace(Rc::clone(choice))
+                        }
                     }
                     Pick::Individual(_) => unreachable!(),
                 };
-                parts.push(Row { group, pick });
+                parts.push(Row::new(group, pick));
             }
             row.pick = Pick::Individual(parts);
         }
@@ -265,20 +304,27 @@ impl Draft {
         {
             if let Some(pick) = row.uniform_pick() {
                 row.pick = pick;
+                row.split_by_preset = false;
             }
         }
     }
 
-    fn set_omitted(&mut self, index: Option<usize>, omit: bool) {
-        let rows = match self.step {
-            Step::Select => &mut self.rows,
+    fn editable_rows(&mut self) -> Option<&mut [Row]> {
+        match self.step {
+            Step::Select => Some(&mut self.rows),
             Step::Cells(parent) => {
                 let Pick::Individual(rows) = &mut self.rows[parent].pick else {
-                    return;
+                    return None;
                 };
-                rows
+                Some(rows)
             }
-            _ => return,
+            _ => None,
+        }
+    }
+
+    fn set_omitted(&mut self, index: Option<usize>, omit: bool) {
+        let Some(rows) = self.editable_rows() else {
+            return;
         };
         if let Some(index) = index {
             if let Some(row) = rows.get_mut(index) {
@@ -384,6 +430,7 @@ impl Draft {
             return Err("请先省去或替换至少一项外部动作。".into());
         }
         let catalog = Catalog::new(wheels, bindings);
+        let mut native = preselect::NativeChoices::new(&catalog);
         let mut copy = self.source.clone();
         copy.id = id;
         copy.name = name;
@@ -393,13 +440,17 @@ impl Draft {
             let group = &row.group;
             match &row.pick {
                 Pick::Individual(_) => unreachable!("分格选择已核对并展开"),
-                Pick::Keep => {}
+                Pick::Keep | Pick::ManualKeep => {}
                 Pick::Omit => omissions.push(group),
-                Pick::Replace(choice) => {
-                    if !catalog
-                        .choices_up_to(group, MAX_CHOICES)
-                        .is_some_and(|choices| choices.contains(choice))
-                    {
+                Pick::Replace(choice) | Pick::Preset(choice) => {
+                    let current = if row.pick.is_preset() {
+                        native.get(group).as_deref() == Some(choice.as_ref())
+                    } else {
+                        catalog
+                            .choices_up_to(group, MAX_CHOICES)
+                            .is_some_and(|choices| choices.contains(choice))
+                    };
+                    if !current {
                         return Err(format!("“{}”的替换候选已变化，请重新选择。", group.label));
                     }
                     if let Some(reason) = group

@@ -169,6 +169,17 @@ impl<'a> Catalog<'a> {
         self.choices_up_to(group, usize::MAX).unwrap_or_default()
     }
 
+    /// 同组有多个名称时交给逐格选择。沿用列表去重后的来源，保存时仍能复核。
+    pub(super) fn native_choice(&self, group: &ExternalGroup, limit: usize) -> Option<Candidate> {
+        if group.labels.len() != 1 {
+            return None;
+        }
+        let action = native_action(group.labels.iter().next()?)?;
+        self.choices_up_to(group, limit)?
+            .into_iter()
+            .find(|choice| choice.action == action)
+    }
+
     /// 批量页同时展示多个组。超过页面余量时整组留给单项查看，不能悄悄截断候选。
     pub(super) fn choices_up_to(
         &self,
@@ -192,14 +203,42 @@ impl<'a> Catalog<'a> {
     }
 }
 
-// 固定数量的内置动作沿用各自的别名规则，不对用户保存的名称做模糊匹配。
+type Builtin = (&'static str, ActionSpec, &'static str);
+
+fn presets(contains: impl Fn(&str) -> bool) -> impl Iterator<Item = Builtin> {
+    WHEEL_PRESETS
+        .into_iter()
+        .filter(move |(label, preset)| {
+            contains(label) || (matches!(preset, Preset::OpenSelection) && contains("打开网页"))
+        })
+        .map(|(label, preset)| (label, preset_action(&preset), "内置预设"))
+}
+
+fn chrome_actions(
+    matches: impl Fn(&chrome_links::PageChoice) -> bool,
+) -> impl Iterator<Item = Builtin> {
+    chrome_links::LINKS
+        .into_iter()
+        .map(|link| (link, "Chrome · 内置网页复制"))
+        .chain([(chrome_links::BLANK, "Chrome · 内置空白页")])
+        .filter(move |(choice, _)| matches(choice))
+        .map(|(choice, origin)| (choice.label, choice.action(), origin))
+}
+
+/// 只按单格名称识别内置动作。若别名指向不同动作，不替用户决定。
+pub(super) fn native_action(label: &str) -> Option<ActionSpec> {
+    let label = label.trim();
+    let mut actions = presets(|name| name == label)
+        .chain(chrome_actions(|choice| choice.matches(label)))
+        .map(|(_, action, _)| action);
+    let first = actions.next()?;
+    actions.all(|action| action == first).then_some(first)
+}
+
+// 全量列表按预设、EaClip、Chrome 的顺序展示。插件只供手选。
 fn builtins(group: &ExternalGroup, mut add: impl FnMut(&str, ActionSpec, &'static str)) {
-    for (label, preset) in &WHEEL_PRESETS {
-        if group.labels.contains(*label)
-            || (matches!(preset, Preset::OpenSelection) && group.labels.contains("打开网页"))
-        {
-            add(label, preset_action(preset), "内置预设");
-        }
+    for (label, action, origin) in presets(|name| group.labels.contains(name)) {
+        add(label, action, origin);
     }
     for verb in WHEEL_VERBS {
         let label = verb.wheel_label();
@@ -211,14 +250,10 @@ fn builtins(group: &ExternalGroup, mut add: impl FnMut(&str, ActionSpec, &'stati
             );
         }
     }
-    for link in chrome_links::LINKS {
-        if group.labels.iter().any(|label| link.matches(label)) {
-            add(link.label, link.action(), "Chrome · 内置网页复制");
-        }
-    }
-    let blank = chrome_links::BLANK;
-    if group.labels.iter().any(|label| blank.matches(label)) {
-        add(blank.label, blank.action(), "Chrome · 内置空白页");
+    for (label, action, origin) in
+        chrome_actions(|choice| group.labels.iter().any(|name| choice.matches(name)))
+    {
+        add(label, action, origin);
     }
 }
 
@@ -258,6 +293,81 @@ mod tests {
     }
 
     #[test]
+    fn native_actions_share_preset_and_chrome_aliases_but_exclude_plugins_and_incognito() {
+        for (name, preset) in WHEEL_PRESETS {
+            assert_eq!(native_action(name), Some(preset_action(&preset)), "{name}");
+        }
+        assert_eq!(
+            native_action(" 打开网页 "),
+            Some(preset_action(&Preset::OpenSelection))
+        );
+        for choice in chrome_links::LINKS.into_iter().chain([chrome_links::BLANK]) {
+            for label in std::iter::once(choice.label).chain(choice.aliases.iter().copied()) {
+                let alias = format!(" {} ", label.to_ascii_uppercase());
+                assert_eq!(native_action(&alias), Some(choice.action()), "{alias}");
+            }
+        }
+        for verb in WHEEL_VERBS {
+            assert_eq!(native_action(verb.wheel_label()), None);
+        }
+        let incognito = chrome_links::INCOGNITO;
+        for label in std::iter::once(incognito.label).chain(incognito.aliases.iter().copied()) {
+            assert_eq!(native_action(label), None, "{label}");
+        }
+        for label in ["", "设置菜单", "书签", "空白页设置", "复制全部"] {
+            assert_eq!(native_action(label), None, "{label}");
+        }
+    }
+
+    #[test]
+    fn native_choice_matches_the_whole_action_and_respects_the_group_limit() {
+        use crate::selection_actions::SelectionAction;
+        let mut wheels = Wheels::default();
+        let slot = &mut wheels.wheels[0].slots[0];
+        slot.label = "搜索选中".into();
+        slot.action = ActionSpec::Selection(SelectionAction::SearchOrOpenFile {
+            url: "https://custom.example.test/?q=%s".into(),
+        });
+        let catalog = Catalog::new(&wheels, &[]);
+        let item = group(&["搜索选中", " 搜索选中 "]);
+        let choices = catalog.choices(&item);
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[1].action, preset_action(&Preset::SearchSelection));
+        assert_eq!(catalog.native_choice(&item, 2).as_ref(), Some(&choices[1]));
+        assert!(catalog.native_choice(&item, 1).is_none());
+
+        // 两个名称即使对应同一个内置动作，也要逐格判断。
+        let aliases = group(&["空白页", "打开空白页"]);
+        assert_eq!(catalog.choices(&aliases).len(), 1);
+        assert!(catalog.native_choice(&aliases, 2).is_none());
+        let plugin = group(&["文件菜单"]);
+        assert_eq!(catalog.choices(&plugin).len(), 1);
+        assert!(catalog.native_choice(&plugin, 2).is_none());
+    }
+
+    #[test]
+    fn native_choice_preserves_the_canonical_wheel_or_binding_source() {
+        let mut wheels = Wheels::default();
+        let mut bindings = [crate::settings::defaults().remove(0)];
+        bindings[0].message = "获取网址".into();
+        bindings[0].action = chrome_links::LINKS[0].action();
+        let item = group(&["获取网址"]);
+        let catalog = Catalog::new(&wheels, &bindings);
+        let choice = catalog.native_choice(&item, 1).unwrap();
+        assert!(choice.from_binding);
+        assert_eq!(catalog.choices(&item), [choice]);
+
+        wheels.wheels[0].slots[0].label = bindings[0].message.clone();
+        wheels.wheels[0].slots[0].action = bindings[0].action.clone();
+        let catalog = Catalog::new(&wheels, &bindings);
+        let choice = catalog.native_choice(&item, 1).unwrap();
+        assert!(!choice.from_binding);
+        assert!(choice.wheel_source.is_some());
+        assert_eq!(catalog.choices(&item), [choice]);
+        assert!(catalog.native_choice(&item, 0).is_none());
+    }
+
+    #[test]
     fn visit_counts_the_same_wheel_binding_and_builtin_action_once() {
         let mut wheels = Wheels::default();
         let slot = &mut wheels.wheels[0].slots[0];
@@ -281,6 +391,7 @@ mod tests {
         assert_eq!(visits, 3);
         assert_eq!(count, Multiplicity::One);
         assert_eq!(catalog.choices(&aliases).len(), 1);
+        assert!(catalog.native_choice(&group(&["自定入口"]), 1).is_none());
         let missing = group(&["没有匹配动作"]);
         assert_eq!(
             catalog.visit(&missing, |_| panic!("没有候选时不应回调")),

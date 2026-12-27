@@ -174,6 +174,117 @@ fn review_rechecks_scope_source_binding_and_dependency_before_copying() {
 }
 
 #[test]
+fn preset_copy_prefers_native_actions_without_running_plugins_or_stored_steps() {
+    // 每个布局都保留一个普通操作，便于核对省去其余外部项后的方位。
+    let make_slot = |name: &str| WheelSlot {
+        label: name.into(),
+        action: external(name, None),
+        scene: None,
+        position: None,
+    };
+    let mut wheels = Wheels::default();
+    let wheel = &mut wheels.wheels[0];
+    let mut ordinary = make_slot("提示");
+    ordinary.action = ActionSpec::Notification;
+    wheel.slots = vec![
+        make_slot("搜索选中"),
+        make_slot("打开网页"),
+        make_slot("文件菜单"),
+        ordinary,
+    ];
+    for process in [
+        "chrome.exe",
+        "code.exe",
+        "reader.exe",
+        "calc.exe",
+        "mail.exe",
+        "editor.exe",
+        "paint.exe",
+    ] {
+        wheel.copy_layout_to_application(None, process).unwrap();
+    }
+    let chrome_slots = &mut wheel.app_overrides[0].slots;
+    chrome_slots[1] = make_slot("网页收藏");
+    chrome_slots.extend(["空白页", "获取网址", "超链接md", "超链接两行"].map(make_slot));
+    let mut saved = Wheels::default().wheels.remove(0);
+    saved.id = "stored".into();
+    saved.slots = chrome_slots.clone();
+    for slot in &mut saved.slots {
+        slot.action = ActionSpec::ShowSearch;
+    }
+    wheels.wheels.push(saved);
+    let original = wheels.clone();
+    let catalog = Catalog::new(&wheels, &[]);
+    let scenes = CompiledScenes::default();
+    for (scope, connected, expected) in [
+        (chrome(), false, 1),
+        (chrome(), true, 5),
+        (ReplacementScope::All, false, 15),
+        (ReplacementScope::All, true, 19),
+    ] {
+        let mut draft = Draft::new(&wheels, 0, scope.clone(), &[]).unwrap();
+        let available = |action: &ActionSpec| {
+            assert!(matches!(
+                action,
+                ActionSpec::Selection(_) | ActionSpec::Browser(_)
+            ));
+            connected || !chrome_links::uses_connector(action)
+        };
+        assert_eq!(
+            draft.preselect(&catalog, &scenes, available).unwrap(),
+            expected
+        );
+        assert_eq!(draft.preselect(&catalog, &scenes, available).unwrap(), 0);
+        assert_eq!(draft.preset_count(), expected);
+        draft.set_omitted(None, true);
+        let copy = build(&draft, &wheels, &[]).unwrap();
+        let mut total = 0;
+        for (layout, slots) in layouts(&copy) {
+            if !matches!(scope, ReplacementScope::All) && layout != Some("chrome.exe") {
+                assert_eq!(
+                    slots,
+                    layouts(&wheels.wheels[0])
+                        .find(|(name, _)| *name == layout)
+                        .unwrap()
+                        .1
+                );
+                continue;
+            }
+            for slot in slots {
+                match &slot.action {
+                    ActionSpec::Notification => continue,
+                    ActionSpec::Selection(_) => {}
+                    ActionSpec::Browser(_) => assert!(connected && layout == Some("chrome.exe")),
+                    _ => panic!("预选不得复用同名自定动作或留下待省去的外部调用"),
+                }
+                assert_eq!(
+                    catalog::native_action(&slot.label).as_ref(),
+                    Some(&slot.action)
+                );
+                total += 1;
+            }
+        }
+        assert_eq!(total, expected);
+        assert_eq!(wheels, original);
+    }
+}
+
+#[test]
+fn preset_review_never_accepts_a_different_saved_action_with_the_same_label() {
+    let (mut wheels, mut bindings) = fixture();
+    let item = &mut wheels.wheels[0].app_overrides[0].slots[2];
+    item.label = "空白页".into();
+    bindings[0].message = item.label.clone();
+    let catalog = Catalog::new(&wheels, &bindings);
+    let mut draft = Draft::new(&wheels, 0, chrome(), &bindings).unwrap();
+    let row = &mut draft.rows[1];
+    let saved = catalog.choices(&row.group).remove(0);
+    assert!(saved.from_binding);
+    row.pick = Pick::Preset(Rc::new(saved));
+    assert!(build(&draft, &wheels, &bindings).is_err());
+}
+
+#[test]
 fn omission_only_copy_refuses_an_id_reserved_after_review() {
     let (wheels, _) = fixture();
     let mut draft = Draft::new(&wheels, 0, ReplacementScope::All, &[]).unwrap();
@@ -580,4 +691,144 @@ fn split_pages_preserve_the_selected_cell_and_review_every_decision() {
     draft.back();
     assert!(matches!(draft.step, Step::Select));
     assert_eq!(draft.page, 1);
+}
+
+#[test]
+fn presets_follow_each_original_label_layout_and_hidden_scene() {
+    let (mut wheels, bindings) = fixture();
+    let wheel = &mut wheels.wheels[0];
+    let slots = &mut wheel.app_overrides[0].slots;
+    crate::wheel_workspace::position_slots(slots);
+    slots[0].label = "打开空白页".into();
+    slots[1].label = "搜索选中".into();
+    slots.push(WheelSlot {
+        scene: Some("editor".into()),
+        ..slots[0].clone()
+    });
+    wheel.app_overrides[1].slots[0].label = "打开空白页".into();
+    let scenes = crate::scenes::compile(
+        &serde_json::from_value(serde_json::json!({
+            "editor": {"process_scope": {"allow": ["code"]}}
+        }))
+        .unwrap(),
+        &crate::app_sets::AppSets::new(),
+    )
+    .unwrap();
+    let all = ReplacementScope::All;
+    let mut draft = Draft::new(&wheels, 0, all.clone(), &bindings).unwrap();
+    let catalog = Catalog::new(&wheels, &bindings);
+    assert_eq!(draft.preselect(&catalog, &scenes, |_| true).unwrap(), 2);
+    assert!(matches!(draft.rows[0].pick, Pick::Individual(_)));
+    // 同一调用的其他别名、自定义查询、网页收藏以及不适用的网页格都保持原样。
+    let mut expected = wheels.wheels[0].clone();
+    expected.id.clone_from(&draft.id);
+    expected.name.clone_from(&draft.name);
+    let slots = &mut expected.app_overrides[0].slots;
+    slots[0].action = chrome_links::BLANK.action();
+    slots[1].action = ActionSpec::Selection(crate::selection_actions::SelectionAction::search());
+    let copy = draft
+        .build(&wheels, 0, &all, &bindings, &scenes, |_| None)
+        .unwrap();
+    assert_eq!(copy, expected);
+    draft.undo_presets();
+    assert!(matches!(draft.rows[0].pick, Pick::Keep));
+    assert_eq!(draft.counts().changed(), 0);
+}
+
+#[test]
+fn undoing_presets_preserves_explicit_keeps_omissions_and_manual_reselection() {
+    let (mut wheels, _) = fixture();
+    for slot in &mut wheels.wheels[0].app_overrides[0].slots[..4] {
+        slot.label = "搜索选中".into();
+        slot.action = external("same", None);
+    }
+    let catalog = Catalog::new(&wheels, &[]);
+    let scenes = CompiledScenes::default();
+    let mut draft = Draft::new(&wheels, 0, chrome(), &[]).unwrap();
+    draft.open_cells(0, &catalog).unwrap();
+    draft.set_omitted(Some(0), false);
+    draft.set_omitted(Some(1), true);
+    assert_eq!(draft.preselect(&catalog, &scenes, |_| true).unwrap(), 2);
+    draft.open_choices(2, &catalog).unwrap();
+    draft.choose(0);
+    assert_eq!(draft.preset_count(), 1);
+    draft.back();
+    draft.undo_presets();
+    draft.open_cells(0, &catalog).unwrap();
+    assert!(matches!(draft.selection()[0].pick, Pick::ManualKeep));
+    assert!(matches!(draft.selection()[1].pick, Pick::Omit));
+    assert!(matches!(draft.selection()[2].pick, Pick::Replace(_)));
+    assert!(matches!(draft.selection()[3].pick, Pick::Keep));
+    draft.set_omitted(Some(0), false);
+    assert!(matches!(draft.selection()[0].pick, Pick::Keep));
+    assert_eq!(draft.preselect(&catalog, &scenes, |_| true).unwrap(), 2);
+    assert_eq!(draft.counts().replaced, 3);
+    assert_eq!(draft.counts().omitted, 1);
+}
+
+#[test]
+fn preset_and_undo_span_pages_but_respect_the_current_group_and_layout() {
+    let mut wheels = Wheels::default();
+    let wheel = &mut wheels.wheels[0];
+    wheel.slots = (0..=2 * PAGE_SIZE)
+        .map(|i| WheelSlot {
+            label: "搜索选中".into(),
+            action: external(&i.min(PAGE_SIZE).to_string(), None),
+            position: Some(WheelPosition {
+                ring: (i / 16) as u8,
+                sector: (i % 16) as u8,
+                sectors: 16,
+                half_step: false,
+            }),
+            scene: None,
+        })
+        .collect();
+    wheel.copy_layout_to_application(None, "code.exe").unwrap();
+    let catalog = Catalog::new(&wheels, &[]);
+    let scenes = CompiledScenes::default();
+    let mut draft = Draft::new(&wheels, 0, ReplacementScope::Current(None), &[]).unwrap();
+    draft.page = 1;
+    let total = 2 * PAGE_SIZE + 1;
+    assert_eq!(draft.preselect(&catalog, &scenes, |_| true).unwrap(), total);
+    assert_eq!(draft.preset_count(), total);
+    draft.open_cells(PAGE_SIZE, &catalog).unwrap();
+    draft.page = 1;
+    assert_eq!(draft.preset_count(), PAGE_SIZE + 1);
+    draft.undo_presets();
+    assert_eq!(draft.preset_count(), 0);
+    draft.back();
+    assert!(matches!(draft.rows[PAGE_SIZE].pick, Pick::Individual(_)));
+    assert_eq!(draft.preset_count(), PAGE_SIZE);
+    let copy = build(&draft, &wheels, &[]).unwrap();
+    assert_eq!(copy.app_overrides, wheels.wheels[0].app_overrides);
+    assert_eq!(copy.slots[PAGE_SIZE..], wheels.wheels[0].slots[PAGE_SIZE..]);
+}
+
+#[test]
+fn preset_review_rejects_changed_candidate_source_and_lost_connector() {
+    let (mut wheels, mut bindings) = fixture();
+    wheels.wheels[0].app_overrides[0].slots[2].label = "打开空白页".into();
+    bindings[0].message = "打开空白页".into();
+    bindings[0].action = chrome_links::BLANK.action();
+    let mut draft = Draft::new(&wheels, 0, chrome(), &bindings).unwrap();
+    let catalog = Catalog::new(&wheels, &bindings);
+    let scenes = CompiledScenes::default();
+    assert_eq!(
+        draft
+            .preselect(&catalog, &scenes, |a| !chrome_links::uses_connector(a))
+            .unwrap(),
+        0
+    );
+    assert_eq!(draft.preselect(&catalog, &scenes, |_| true).unwrap(), 1);
+    let preview = build(&draft, &wheels, &bindings).unwrap();
+    draft.step = Step::Review;
+    let mut other = bindings.clone();
+    other[0].spec.id += 1;
+    assert!(build(&draft, &wheels, &other).is_err());
+    assert!(draft
+        .build(&wheels, 0, &chrome(), &bindings, &scenes, |action| {
+            chrome_links::uses_connector(action).then(|| "连接器已停用".into())
+        })
+        .is_err());
+    assert_eq!(build(&draft, &wheels, &bindings).unwrap(), preview);
 }
