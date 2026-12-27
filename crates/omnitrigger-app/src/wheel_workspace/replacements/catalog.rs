@@ -196,6 +196,21 @@ impl<'a> Catalog<'a> {
         self.choices_up_to(group, usize::MAX).unwrap_or_default()
     }
 
+    /// 单格清单不继承同组其他格子的别名，也不为渲染复制旧命令。
+    pub(super) fn has_choice_for_label(&self, label: &str) -> bool {
+        let label = label.trim();
+        if self.by_label.contains_key(label) {
+            return true;
+        }
+        let mut found = false;
+        builtins(
+            &HashSet::from([label.to_owned()]),
+            self.filter_site.is_some(),
+            |_, _, _| found = true,
+        );
+        found
+    }
+
     /// 同组有多个名称时交给逐格选择。沿用列表去重后的来源，保存时仍能复核。
     pub(super) fn preset_choice(
         &self,

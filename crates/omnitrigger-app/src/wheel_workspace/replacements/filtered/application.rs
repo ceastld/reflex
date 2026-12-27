@@ -83,6 +83,7 @@ impl Draft {
         }
         self.name = name;
         self.app_only = only;
+        self.refresh_quick();
         Ok(())
     }
 
@@ -137,6 +138,7 @@ impl Workspace {
             let mut draft = Draft::new(&self.wheels, index, scope, bindings)?;
             draft.set_app_only(true, &self.wheels, bindings)?;
             draft.direct = true;
+            Rc::make_mut(&mut draft.quick).visible = true;
             let count = draft.preselect(
                 PresetKind::Native,
                 &Catalog::new(&self.wheels, bindings).for_filter(draft.search_site),
@@ -155,6 +157,7 @@ impl Workspace {
                 self.wheel_hover = None;
                 self.process_picker.close(cx);
                 self.smooth_scroll.cancel("wheel-editor-content");
+                self.smooth_scroll.reset(quick::SCROLL);
                 self.reset_external_scroll();
                 self.error = None;
                 self.status = format!("已按格名预选 {count} 格内置动作。可撤销，未选格默认保留。");

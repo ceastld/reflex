@@ -255,6 +255,7 @@ impl Draft {
         for row in rows {
             changed += row.suggest(&self.source, kind, &mut presets, scenes, &available)?;
         }
+        self.refresh_quick();
         Ok(changed)
     }
 
@@ -263,6 +264,7 @@ impl Draft {
             for row in rows {
                 row.clear_presets(kind);
             }
+            self.refresh_quick();
         }
     }
 }

@@ -2,6 +2,7 @@
 mod application;
 mod omit;
 mod preselect;
+mod quick;
 mod remaining;
 mod search;
 #[cfg(test)]
@@ -115,7 +116,9 @@ enum Step {
     Candidates {
         parent: Option<usize>,
         index: usize,
-        choices: Vec<Candidate>,
+        choices: Rc<[Candidate]>,
+        // 从逐格清单临时拆开的一组。只看候选就返回时，保留原来的整组选择。
+        restore: Option<Pick>,
     },
     Review,
     Remaining {
@@ -144,6 +147,7 @@ pub(super) struct Draft {
     remaining: Remaining,
     app_only: bool,
     search_site: SearchSite,
+    quick: Rc<quick::View>,
     direct: bool,
     reviewed: Option<WheelDefinition>,
     preview: Option<WheelDefinition>,
@@ -210,6 +214,7 @@ impl Draft {
             remaining: Remaining::default(),
             app_only: false,
             search_site: SearchSite::default(),
+            quick: Rc::default(),
             direct: false,
             reviewed: None,
             preview: None,
@@ -220,6 +225,7 @@ impl Draft {
         let ids = match self.step {
             Step::Candidates { .. } => return "filter-copy-choices",
             Step::Cells(_) => ["filter-copy-cells-a", "filter-copy-cells-b"],
+            Step::Select if self.quick_active() => return "filter-quick-options",
             Step::Select => ["filter-copy-rows-a", "filter-copy-rows-b"],
             Step::Review => ["filter-copy-review-a", "filter-copy-review-b"],
             Step::Remaining { area, .. } => match area {
@@ -289,6 +295,16 @@ impl Draft {
 
     fn back(&mut self) {
         match self.step {
+            Step::Candidates {
+                parent,
+                ref mut restore,
+                ..
+            } if self.quick.visible => {
+                if let (Some(index), Some(previous)) = (parent, restore.take()) {
+                    self.rows[index].pick = previous;
+                }
+                self.step = Step::Select;
+            }
             Step::Candidates { parent, .. } => self.step = parent.map_or(Step::Select, Step::Cells),
             Step::Cells(index) => {
                 self.step = Step::Select;
@@ -310,6 +326,13 @@ impl Draft {
     }
 
     fn open_cells(&mut self, index: usize, catalog: &Catalog<'_>) -> Result<(), String> {
+        let _ = self.split_group(index, catalog)?;
+        self.step = Step::Cells(index);
+        self.page = 0;
+        Ok(())
+    }
+
+    fn split_group(&mut self, index: usize, catalog: &Catalog<'_>) -> Result<Option<Pick>, String> {
         let Some(row) = self
             .rows
             .get_mut(index)
@@ -337,6 +360,9 @@ impl Draft {
                                 .choices_up_to(&group, MAX_CHOICES)
                                 .is_some_and(|choices| choices.contains(choice))
                         {
+                            if self.quick.visible {
+                                return Err("整组替换不适用于每个格名。请点“查看原轮盘”，在右侧先将这组改为保留或省去，再逐格处理。".into());
+                            }
                             return Err(
                                 "已选替换不适用于所有格子的名称。请先选保留或省去，再逐格选择。"
                                     .into(),
@@ -352,11 +378,12 @@ impl Draft {
                 };
                 parts.push(Row::new(group, pick));
             }
-            row.pick = Pick::Individual(parts);
+            return Ok(Some(std::mem::replace(
+                &mut row.pick,
+                Pick::Individual(parts),
+            )));
         }
-        self.step = Step::Cells(index);
-        self.page = 0;
-        Ok(())
+        Ok(None)
     }
 
     fn rejoin(&mut self, index: usize) {
@@ -411,6 +438,7 @@ impl Draft {
                 row.set_bulk_omission(omit);
             }
         }
+        self.refresh_quick();
     }
 
     fn open_choices(&mut self, index: usize, catalog: &Catalog<'_>) -> Result<(), String> {
@@ -432,7 +460,8 @@ impl Draft {
         self.step = Step::Candidates {
             parent,
             index,
-            choices,
+            choices: choices.into(),
+            restore: None,
         };
         Ok(())
     }
@@ -442,6 +471,7 @@ impl Draft {
             parent,
             index,
             choices,
+            ..
         } = &self.step
         else {
             return;
@@ -457,7 +487,11 @@ impl Draft {
                 }
             };
             rows[*index].pick = Pick::Replace(Rc::new(candidate.clone()));
-            self.back();
+            if self.quick.visible {
+                self.step = Step::Select;
+            } else {
+                self.back();
+            }
         }
     }
 

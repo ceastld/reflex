@@ -171,8 +171,8 @@ impl Workspace {
         let stage = (height - overhead)
             .min(width - PANEL_WIDTH - 262.)
             .clamp(STAGE_RANGE.0, STAGE_RANGE.1);
-        // 筛选草稿只由右侧面板控制。切盘、切范围或点格子都会重载编辑器并清空草稿。
-        if filtering {
+        // 筛选期间只编辑副本草稿。切盘、切范围或点轮盘都会重载编辑器并清空草稿。
+        if let Some((list, panel)) = self.filtered_wheel_panels(cx) {
             let Some(wheel) = wheel else {
                 return div()
                     .flex()
@@ -190,8 +190,7 @@ impl Workspace {
                         ),
                     );
             };
-            let preview = self.filtered_wheel_stage(wheel, stage, cx);
-            let panel = self.wheel_external_panel(wheel, cx);
+            let preview = list.unwrap_or_else(|| self.filtered_wheel_stage(wheel, stage, cx));
             return div()
                 .flex_1()
                 .min_w_0()
@@ -798,6 +797,7 @@ impl Workspace {
             .justify_center()
             .gap(px(12.))
             .child(panel_title(title).flex_none())
+            .when_some(self.filtered_quick_entry(cx), |el, button| el.child(button))
             .child(
                 div()
                     .flex_none()

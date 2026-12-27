@@ -58,6 +58,7 @@ impl Remaining {
 
 impl Draft {
     pub(super) fn start_review(&mut self, copy: &WheelDefinition) {
+        self.refresh_quick();
         self.remaining = Remaining::from_copy(copy, &self.scope);
         self.selection_page = self.page;
         self.step = Step::Review;

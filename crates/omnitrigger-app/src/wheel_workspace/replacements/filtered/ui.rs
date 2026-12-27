@@ -15,11 +15,18 @@ fn location(wheel: &WheelDefinition, group: &ExternalGroup) -> String {
 }
 
 impl Workspace {
-    fn open_filtered_row(&mut self, index: usize, by_cell: bool, cx: &mut Context<Self>) {
+    fn open_filtered_row(
+        &mut self,
+        from: PagePosition,
+        index: usize,
+        by_cell: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(draft) = self
             .wheel_replacements
             .as_mut()
             .and_then(|panel| panel.filtered.as_mut())
+            .filter(|d| d.page_position() == from && !d.quick_active())
         {
             let catalog =
                 Catalog::new(&self.wheels, self.triggers.bindings()).for_filter(draft.search_site);
@@ -162,7 +169,7 @@ impl Workspace {
         &self,
         draft: &Draft,
         row: &Row,
-        choices: &[Candidate],
+        choices: &Rc<[Candidate]>,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut panel = stack().child(lines(
@@ -206,12 +213,9 @@ impl Workspace {
             let select = small(button(("filtered-use", i), label, Tone::Secondary, active)).when(
                 active,
                 |button| {
+                    let shown = choices.clone();
                     button.on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(draft) = this.filtered_mut() {
-                            draft.choose(i);
-                            this.error = None;
-                            cx.notify();
-                        }
+                        this.choose_filtered_candidate(&shown, i, cx);
                     }))
                 },
             );
@@ -235,6 +239,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let group = &row.group;
+        let from = draft.page_position();
         let title = if group.individual {
             location(&draft.source, group)
         } else {
@@ -255,17 +260,18 @@ impl Workspace {
             } else {
                 "逐格选择"
             };
-            heading = heading.child(
-                small(button(
-                    ("filtered-cells", index),
-                    label,
-                    Tone::Secondary,
-                    true,
-                ))
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.open_filtered_row(index, true, cx)),
-                ),
-            );
+            heading =
+                heading.child(
+                    small(button(
+                        ("filtered-cells", index),
+                        label,
+                        Tone::Secondary,
+                        true,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_filtered_row(from, index, true, cx)
+                    })),
+                );
         }
         let mut item = stack().gap(px(5.)).child(heading);
         if let Pick::Individual(parts) = &row.pick {
@@ -290,7 +296,9 @@ impl Workspace {
                         true,
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(draft) = this.filtered_mut() {
+                        if let Some(draft) =
+                            this.filtered_mut().filter(|d| d.page_position() == from)
+                        {
                             draft.rejoin(index);
                             cx.notify();
                         }
@@ -333,7 +341,9 @@ impl Workspace {
                     .flex_1()
                     .tooltip(theme::text_tooltip(hint.into()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(draft) = this.filtered_mut() {
+                        if let Some(draft) =
+                            this.filtered_mut().filter(|d| d.page_position() == from)
+                        {
                             draft.set_omitted(Some(index), omit);
                             this.error = None;
                             cx.notify();
@@ -352,7 +362,9 @@ impl Workspace {
             el.opacity(0.45).cursor(gpui::CursorStyle::Arrow)
         })
         .when(matched, |el| {
-            el.on_click(cx.listener(move |this, _, _, cx| this.open_filtered_row(index, false, cx)))
+            el.on_click(
+                cx.listener(move |this, _, _, cx| this.open_filtered_row(from, index, false, cx)),
+            )
         });
         let detail = if group.individual {
             format!("{} · {}", group.label, group.provider())
@@ -701,7 +713,9 @@ impl Workspace {
                 .flex_1()
                 .when(enabled, |button| {
                     button.on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(draft) = this.filtered_mut() {
+                        if let Some(draft) =
+                            this.filtered_mut().filter(|d| d.page_position() == from)
+                        {
                             draft.set_omitted(None, omit);
                             this.error = None;
                             cx.notify();
@@ -713,9 +727,25 @@ impl Workspace {
         panel.child(actions)
     }
 
-    pub(in crate::wheel_workspace::replacements) fn filtered_panel(
+    // 逐格清单和右侧选项共用候选索引，一次渲染只扫描一遍所有轮盘和绑定。
+    pub(crate) fn filtered_wheel_panels(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<(Option<Div>, Div)> {
+        let draft = self.wheel_replacements.as_ref()?.filtered.as_ref()?;
+        let catalog = matches!(draft.step, Step::Select | Step::Cells(_)).then(|| {
+            Catalog::new(&self.wheels, self.triggers.bindings()).for_filter(draft.search_site)
+        });
+        let list = catalog
+            .as_ref()
+            .and_then(|index| self.filtered_quick_list(draft, index, cx));
+        Some((list, self.filtered_panel(draft, catalog.as_ref(), cx)))
+    }
+
+    fn filtered_panel(
         &self,
         draft: &Draft,
+        catalog: Option<&Catalog<'_>>,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut panel = stack().gap(px(12.)).child(self.filtered_header(draft, cx));
@@ -762,10 +792,7 @@ impl Workspace {
                 format!("副本还会保留 {} 格外部调用。", counts.remaining())
             },
         ));
-        let catalog = (!review).then(|| {
-            Catalog::new(&self.wheels, self.triggers.bindings()).for_filter(draft.search_site)
-        });
-        if let Some(catalog) = &catalog {
+        if let Some(catalog) = catalog {
             panel = panel
                 .child(caption("待选格默认保留。点“保留”或“省去”锁定，再点恢复默认。按格名预选和批量省去只处理各页待选格。").w_full())
                 .child(self.filtered_bulk_actions(draft, catalog, cx));
@@ -800,6 +827,9 @@ impl Workspace {
         let enabled = (counts.changed() > 0 || draft.app_only)
             && !self.recording
             && self.wheels_error.is_none();
+        if draft.quick_active() {
+            return panel;
+        }
         if matches!(draft.step, Step::Select) && draft.rows.len() > 3 {
             panel = panel.child(
                 button("filtered-check", "核对副本", Tone::Primary, enabled).when(enabled, |el| {
@@ -823,7 +853,7 @@ impl Workspace {
             .skip(draft.page * PAGE_SIZE)
             .take(PAGE_SIZE)
         {
-            let item = match &catalog {
+            let item = match catalog {
                 Some(catalog) => self.filtered_row(draft, index, row, catalog, cx),
                 None => self.filtered_review_row(draft, row),
             };

@@ -59,6 +59,7 @@ impl Draft {
             *pick = Pick::Preset(PresetKind::Native, choice);
         }
         self.search_site = site;
+        self.refresh_quick();
         Ok(())
     }
 }

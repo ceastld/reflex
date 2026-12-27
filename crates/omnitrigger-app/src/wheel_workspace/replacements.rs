@@ -715,8 +715,8 @@ impl Workspace {
         let Some(state) = &self.wheel_replacements else {
             return div();
         };
-        if let Some(draft) = &state.filtered {
-            return self.filtered_panel(draft, cx);
+        if let Some((_, panel)) = self.filtered_wheel_panels(cx) {
+            return panel;
         }
         if let Some(batch) = &state.batch {
             return self.external_batch(batch, cx);
