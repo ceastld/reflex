@@ -658,7 +658,7 @@ export default async ctx => {
 
 ### 浏览器脚本
 
-[在无痕窗口打开当前标签页](../examples/actions/browser-incognito/)使用轻量脚本和 OmniTrigger Browser 0.1.5 以上版本。保留原标签页，默认参数为 `{}`。允许扩展访问无痕模式后，可以复用已有的无痕窗口。
+在无痕窗口打开当前网页并保留原标签页，可以直接使用[内置“无痕打开”](BROWSER_EXTENSION.md#在无痕窗口打开当前标签页)。已有的[轻量脚本示例](../examples/actions/browser-incognito/)仍可通过动作包调用，默认参数为 `{}`。两种方式都需要浏览器连接器和 OmniTrigger Browser 0.1.5 或更新版本。允许扩展访问无痕模式后，可以复用已有的无痕窗口。
 
 先在“扩展”安装浏览器连接器，并让 Chrome 扩展连接本机。宿主从当前配置同级的固定版本连接器目录加载 SDK，无需在动作参数中保存 SDK 路径、端点或扩展 ID。未安装时只有浏览器调用报 `browser_unavailable`，其他脚本仍可运行。完整宿主类型见 [api.d.ts](../crates/omnitrigger-actions/runtime/api.d.ts)。
 

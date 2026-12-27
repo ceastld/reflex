@@ -1,6 +1,5 @@
 //! 网页只能选择固定选项。由桌面端构造新增绑定，继续走本地检查与确认。
-use super::{is_incognito, ActionSpec, Request};
-use omnitrigger_actions::ActionCall;
+use super::Request;
 use serde_json::json;
 
 #[derive(serde::Deserialize)]
@@ -15,10 +14,7 @@ struct Plan<'a> {
 
 const INVALID: &str = "请先在 Alinko 复制一份 Reflex 方案，再点「粘贴方案」。";
 
-pub(super) fn request(
-    text: &str,
-    mut defaults: impl Iterator<Item = ActionCall>,
-) -> Result<Request, &'static str> {
+pub(super) fn request(text: &str) -> Result<Request, &'static str> {
     // serde 的结构体还支持位置数组，此处只接受带字段名的对象。
     if text.len() > 1024 || !text.trim_start().starts_with('{') {
         return Err(INVALID);
@@ -54,12 +50,10 @@ pub(super) fn request(
         "incognito" | "duplicate_tab" | "toggle_mute" | "toggle_pin" if plan.scope != "chrome" => {
             return Err("这个操作只能在 Chrome 中使用。");
         }
-        "incognito" => {
-            let call = defaults
-                .find(|call| is_incognito(call) && call.input == json!({}))
-                .ok_or("请先安装「在无痕窗口打开当前标签页」，再到动作库重新加载。")?;
-            ("无痕打开当前页", json!(ActionSpec::Invoke(call)))
-        }
+        "incognito" => (
+            "无痕打开当前页",
+            json!({"kind":"browser","command":{"operation":"open_incognito"}}),
+        ),
         "duplicate_tab" | "toggle_mute" | "toggle_pin" => {
             let name = match plan.action {
                 "duplicate_tab" => "复制标签页",
@@ -125,33 +119,26 @@ mod tests {
         r#"{"reflex":1,"action":"incognito","hold":"CapsLock","press":"I","scope":"chrome"}"#;
 
     #[test]
-    fn incognito_requires_the_installed_default_and_local_availability() {
-        let call: ActionCall = serde_json::from_str(include_str!(
-            "../../../../examples/actions/browser-incognito/call.json"
-        ))
-        .unwrap();
-        assert!(request(EXAMPLE, std::iter::empty()).is_err());
-        let mut other = call.clone();
-        other.action_version += 1;
-        let mut custom = call.clone();
-        custom.input = json!({"profile":"other"});
-        assert!(request(EXAMPLE, [other, custom].into_iter()).is_err());
-        let plan = request(EXAMPLE, std::iter::once(call.clone())).unwrap();
+    fn incognito_stages_a_chrome_only_builtin_without_resolving_packages() {
+        let plan = request(EXAMPLE).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bindings.json");
-        assert!(
-            reflex::stage_checked(&path, plan.clone(), true, |_| Some("缺少宿主".into())).is_err()
-        );
-        assert!(reflex::pending(&path, false).unwrap().is_none());
-        let draft = reflex::stage_checked(&path, plan, true, |_| None).unwrap();
+        let draft = reflex::stage_checked(&path, plan, true, |_| panic!("不应查询动作包")).unwrap();
         assert_eq!(draft.ids.len(), 1);
         let item = draft.after(draft.ids[0]).unwrap();
-        assert_eq!(item.action, ActionSpec::Invoke(call));
+        assert_eq!(
+            json!(item.action),
+            json!({"kind":"browser","command":{"operation":"open_incognito"}})
+        );
         assert_eq!(
             reflex::binding_value(item)["process_scope"]["allow"],
             json!(["chrome"])
         );
         assert!(!path.exists());
+        assert!(reflex::pending(&path, false).unwrap().is_some());
+        for scope in ["all", "browsers", "msedge", "firefox"] {
+            assert!(request(&EXAMPLE.replace("chrome", scope)).is_err());
+        }
     }
 
     #[test]
@@ -171,7 +158,7 @@ mod tests {
             ("show_panel", "all", "CapsLock", "0"),
         ] {
             let raw = json!({"reflex":1,"action":action,"scope":scope,"hold":hold,"press":press});
-            let plan = request(&raw.to_string(), std::iter::empty()).unwrap();
+            let plan = request(&raw.to_string()).unwrap();
             assert!(plan.base.is_none());
             assert_eq!(plan.changes.len(), 1);
             let item = &plan.changes[0];
@@ -193,7 +180,7 @@ mod tests {
     #[test]
     fn reject_unknown_data_broader_scopes_and_arbitrary_actions() {
         let valid = EXAMPLE.replace("incognito", "duplicate_tab");
-        let reject = |raw: &str| assert!(request(raw, std::iter::empty()).is_err(), "{raw}");
+        let reject = |raw: &str| assert!(request(raw).is_err(), "{raw}");
         reject(r#"[1,"duplicate_tab","CapsLock","I","chrome"]"#);
         reject(r#"{"title":"草稿","changes":[{"action":{"kind":"command"}}]}"#);
         reject(&format!("{valid}{}", " ".repeat(1024)));

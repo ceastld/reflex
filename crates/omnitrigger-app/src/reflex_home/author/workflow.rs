@@ -5,7 +5,10 @@ use crate::{
     settings::ActionSpec,
 };
 
-pub(super) fn validate(action: &ActionSpec) -> Result<(), String> {
+pub(super) fn validate(
+    action: &ActionSpec,
+    process_scope: &serde_json::Value,
+) -> Result<(), String> {
     match action {
         ActionSpec::Notification
         | ActionSpec::ShowPanel
@@ -23,6 +26,20 @@ pub(super) fn validate(action: &ActionSpec) -> Result<(), String> {
         ActionSpec::Browser(browser) => {
             browser.validate()?;
             match &browser.command {
+                BrowserCommand::OpenIncognito => {
+                    let allow = process_scope["allow"].as_array().map(Vec::as_slice);
+                    let process = match allow {
+                        Some([name]) => name
+                            .as_str()
+                            .and_then(omnitrigger_core::canonical_process_name),
+                        _ => None,
+                    };
+                    if process.as_deref() == Some("chrome") {
+                        Ok(())
+                    } else {
+                        Err("无痕打开当前网页需要将触发范围限定为 Chrome。".into())
+                    }
+                }
                 BrowserCommand::NewTab { url: Some(url) } => web_address(url),
                 BrowserCommand::NewTab { url: None }
                 | BrowserCommand::CloseTab
@@ -101,7 +118,7 @@ mod tests {
     use serde_json::{json, Value};
 
     fn check(value: Value) -> Result<(), String> {
-        validate(&serde_json::from_value(value).unwrap())
+        validate(&serde_json::from_value(value).unwrap(), &Value::Null)
     }
 
     fn local(steps: Value) -> Result<(), String> {

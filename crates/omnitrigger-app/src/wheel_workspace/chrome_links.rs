@@ -1,35 +1,55 @@
-//! Chrome 专用布局的网页复制入口。别名只用于寻找候选，不用来判断已有动作的实际效果。
+//! Chrome 专用布局的当前网页操作。只有 LINKS 中的动作参与复制链接的替换匹配。
 use super::WheelScope;
 use crate::{
     browser_actions::{BrowserAction, BrowserCommand},
     ActionSpec, Context, Workspace,
 };
 
-pub(crate) struct LinkChoice {
+pub(crate) struct PageChoice {
     pub label: &'static str,
     pub aliases: &'static [&'static str],
     pub command: BrowserCommand,
 }
 
-pub(crate) const LINKS: [LinkChoice; 3] = [
-    LinkChoice {
+pub(crate) const LINKS: [PageChoice; 3] = [
+    PageChoice {
         label: "复制网址",
         aliases: &["获取网址"],
         command: BrowserCommand::CopyUrl,
     },
-    LinkChoice {
+    PageChoice {
         label: "MD 链接",
         aliases: &["超链接md", "Markdown 链接", "复制 Markdown 链接"],
         command: BrowserCommand::CopyMarkdown,
     },
-    LinkChoice {
+    PageChoice {
         label: "两行链接",
         aliases: &["超链接两行", "标题和网址", "复制标题和网址"],
         command: BrowserCommand::CopyTitleUrl,
     },
 ];
 
-impl LinkChoice {
+pub(crate) const INCOGNITO: PageChoice = PageChoice {
+    label: "无痕打开",
+    aliases: &[
+        "在无痕窗口打开当前标签页",
+        "隐身窗口",
+        "隐身打开",
+        "open_incognito",
+    ],
+    command: BrowserCommand::OpenIncognito,
+};
+
+impl PageChoice {
+    pub fn keywords(&self) -> String {
+        format!(
+            "Chrome 浏览器 {} {} {}",
+            self.command.label(),
+            self.label,
+            self.aliases.join(" ")
+        )
+    }
+
     pub fn action(&self) -> ActionSpec {
         ActionSpec::Browser(BrowserAction {
             command: self.command.clone(),
@@ -56,10 +76,7 @@ impl WheelScope {
 }
 
 impl Workspace {
-    pub(crate) fn put_chrome_link(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(choice) = LINKS.get(index) else {
-            return;
-        };
+    pub(crate) fn put_chrome_page(&mut self, choice: &PageChoice, cx: &mut Context<Self>) {
         if self.recording
             || self.wheels_error.is_some()
             || !self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome)
@@ -98,5 +115,19 @@ mod tests {
             browser.profile = Some("other".into());
             assert!(!is_link(&ActionSpec::Browser(browser)));
         }
+    }
+
+    #[test]
+    fn incognito_is_a_separate_page_action_and_never_a_copy_candidate() {
+        let action = INCOGNITO.action();
+        assert!(!is_link(&action));
+        assert!(!LINKS.iter().any(|link| link.matches(INCOGNITO.label)));
+        assert!(matches!(
+            action,
+            ActionSpec::Browser(BrowserAction {
+                command: BrowserCommand::OpenIncognito,
+                profile: None,
+            })
+        ));
     }
 }

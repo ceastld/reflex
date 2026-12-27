@@ -1,10 +1,11 @@
-//! 为收藏草稿和网页复制只读查询 Chrome 原前台页。错误不转发网页数据或连接器原文。
+//! 原前台网页的会话客户端与只读查询。错误不转发网页数据或连接器原文。
 use super::{BrowserHost, CancellationToken};
 use omnitrigger_core::WindowRole;
 use omnitrigger_windows::{ScriptTarget, ScriptTargetInfo};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    path::Path,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -27,15 +28,11 @@ pub(crate) fn foreground_page(
     purpose: PageUse,
 ) -> Result<(String, String), String> {
     let deadline = Instant::now() + Duration::from_secs(5);
-    let host = BrowserHost {
-        config: crate::settings::path(),
-        state: Mutex::new(None),
-    };
-    let token = CancellationToken::new();
+    let client = PageClient::new(&crate::settings::path(), deadline);
     let result = read_page(
         purpose,
         || target.info().ok(),
-        |operation, params| host.call(operation, params, &token, deadline).ok(),
+        |operation, params| client.call(operation, params, || true).ok(),
     );
     if Instant::now() >= deadline {
         return Err("读取当前网页超时，请重新触发。".into());
@@ -43,18 +40,48 @@ pub(crate) fn foreground_page(
     result.map_err(str::to_owned)
 }
 
+/// 每次动作独立持有连接、时限和取消状态，不启动脚本宿主。
+pub(crate) struct PageClient {
+    host: BrowserHost,
+    token: CancellationToken,
+    deadline: Instant,
+}
+
+impl PageClient {
+    pub(crate) fn new(config: &Path, deadline: Instant) -> Self {
+        Self {
+            host: BrowserHost {
+                config: config.to_owned(),
+                state: Mutex::new(None),
+            },
+            token: CancellationToken::new(),
+            deadline,
+        }
+    }
+
+    pub(crate) fn call(
+        &self,
+        operation: &str,
+        params: Value,
+        ready: impl Fn() -> bool,
+    ) -> Result<Value, omnitrigger_actions::ActionError> {
+        self.host
+            .call_checked(operation, params, &self.token, self.deadline, Some(&ready))
+    }
+}
+
 #[derive(Deserialize)]
-struct Window {
-    id: i32,
-    focused: bool,
-    incognito: bool,
+pub(crate) struct Window {
+    pub(crate) id: i32,
+    pub(crate) focused: bool,
+    pub(crate) incognito: bool,
     #[serde(rename = "type")]
-    kind: String,
-    state: Option<String>,
+    pub(crate) kind: String,
+    pub(crate) state: Option<String>,
 }
 
 impl Window {
-    fn usable(&self) -> bool {
+    pub(crate) fn usable(&self) -> bool {
         self.id >= 0
             && self.focused
             && !self.incognito
@@ -92,6 +119,10 @@ fn valid_page(purpose: PageUse, title: &str, url: &str) -> bool {
         }
         _ => {}
     }
+    web_address(url)
+}
+
+pub(crate) fn web_address(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
         return false;
     };
@@ -105,40 +136,37 @@ fn valid_page(purpose: PageUse, title: &str, url: &str) -> bool {
         && url::Url::parse(url).is_ok_and(|parsed| parsed.has_host())
 }
 
+pub(crate) fn identity<'a>(profile: &'a Value, key: &str) -> Option<&'a str> {
+    profile[key].as_str().filter(|id| {
+        !id.is_empty()
+            && id.trim() == *id
+            && id.encode_utf16().count() <= 128
+            && !id.chars().any(char::is_control)
+    })
+}
+
+pub(crate) fn foreground(info: Option<ScriptTargetInfo>) -> Option<(u32, String)> {
+    info.filter(|info| {
+        info.is_foreground
+            && info.window_role == WindowRole::Application
+            && info.process_name.eq_ignore_ascii_case("chrome.exe")
+    })
+    .map(|info| (info.process_id, info.title))
+}
+
 fn read_page(
     purpose: PageUse,
     mut target: impl FnMut() -> Option<ScriptTargetInfo>,
     mut rpc: impl FnMut(&str, Value) -> Option<Value>,
 ) -> Result<(String, String), &'static str> {
-    let mut foreground = || {
-        target()
-            .filter(|info| {
-                info.is_foreground
-                    && info.window_role == WindowRole::Application
-                    && info.process_name.eq_ignore_ascii_case("chrome.exe")
-            })
-            .map(|info| (info.process_id, info.title))
-            .ok_or(WINDOW)
-    };
-    let original = foreground()?;
+    let original = foreground(target()).ok_or(WINDOW)?;
     let profiles = rpc("browser.profiles", json!({})).ok_or(CONNECT)?;
     let [profile] = profiles.as_array().ok_or(PROFILE)?.as_slice() else {
         return Err(PROFILE);
     };
-    let identity = |key: &str| {
-        profile[key]
-            .as_str()
-            .filter(|id| {
-                !id.is_empty()
-                    && id.trim() == *id
-                    && id.encode_utf16().count() <= 128
-                    && !id.chars().any(char::is_control)
-            })
-            .ok_or(PROFILE)
-    };
     let options = json!({
-        "profile": identity("browser_instance_id")?,
-        "expectedSessionId": identity("session_id")?,
+        "profile": identity(profile,"browser_instance_id").ok_or(PROFILE)?,
+        "expectedSessionId": identity(profile,"session_id").ok_or(PROFILE)?,
     });
     let mut call = |method: &str, arg: Value| {
         let params = json!({"method":method, "args":[arg], "options":options});
@@ -178,7 +206,7 @@ fn read_page(
     }
     let last: Window =
         serde_json::from_value(call("windows.get", json!(window.id))?).map_err(|_| WINDOW)?;
-    if !last.usable() || last.id != window.id || foreground()? != original {
+    if !last.usable() || last.id != window.id || foreground(target()).ok_or(WINDOW)? != original {
         return Err(WINDOW);
     }
     Ok((tab.title, tab.url))

@@ -1,6 +1,6 @@
 //! 脚本入口到浏览器客户端的适配；同步会话复用连接，显式并发调用各持独立连接。
 mod bound;
-mod page;
+pub(crate) mod page;
 pub(crate) use page::{foreground_page, PageUse};
 
 use omnitrigger_actions::{ActionError, CancellationToken, NativeHost};
@@ -171,6 +171,17 @@ impl BrowserHost {
         cancellation: &CancellationToken,
         deadline: Instant,
     ) -> Result<Value, ActionError> {
+        self.call_checked(operation, params, cancellation, deadline, None)
+    }
+
+    fn call_checked(
+        &self,
+        operation: &str,
+        params: Value,
+        cancellation: &CancellationToken,
+        deadline: Instant,
+        ready: Option<&dyn Fn() -> bool>,
+    ) -> Result<Value, ActionError> {
         let invalid = || {
             fault(
                 "invalid_input",
@@ -328,7 +339,18 @@ impl BrowserHost {
                     session.client = Some(client);
                 }
                 if cancellation.is_cancelled() { return Err(stopped("cancelled")); }
-                if Instant::now() >= deadline { return Err(stopped("timeout")); }
+                // 连接握手可能耗时。使用原窗口的操作在真正发出请求前再确认一次。
+                if ready.is_some_and(|check| !check()) { return Err(stopped("target_changed")); }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() { return Err(stopped("timeout")); }
+                // 内置网页操作的每次请求共用总时限，握手等待也计入其中。
+                let timeout = if ready.is_some() {
+                    let ms = remaining.as_millis().min(u128::from(timeout)) as u64;
+                    if ms == 0 { return Err(stopped("timeout")); }
+                    ms
+                } else {
+                    timeout
+                };
                 dispatched.set(true);
                 let call = async {
                     if let Some(method) = method.as_deref() {

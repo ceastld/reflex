@@ -2950,7 +2950,7 @@ impl Workspace {
         }
         let eaclip_host =
             matches!(&action, ActionSpec::Plugin(reference) if reference.plugin_id == eaclip::ID);
-        let copy_page =
+        let foreground_browser =
             matches!(&action, ActionSpec::Browser(browser) if browser.command.needs_target());
         self.dispatch_action_to(id, action, Some(target), cx);
         if let Some((_, message)) = self
@@ -2962,7 +2962,7 @@ impl Workspace {
         }
         if self.action_service.is_running(id)
             || (eaclip_host && self.executor.is_running(id))
-            || (copy_page && self.browser_executor.is_running(id))
+            || (foreground_browser && self.browser_executor.is_running(id))
         {
             self.search_invocations.insert(id);
         }
@@ -4370,9 +4370,7 @@ impl Workspace {
             }
         };
         if let Some(error) = self.action_unavailable_reason(&action) {
-            self.error = Some(format!(
-                "动作尚不可用：{error}。请先在“扩展”页安装或启用插件。"
-            ));
+            self.error = Some(format!("动作尚不可用。{error}"));
             cx.notify();
             return;
         }

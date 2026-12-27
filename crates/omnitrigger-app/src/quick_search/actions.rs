@@ -30,16 +30,13 @@ impl SearchAction {
         )
     }
 
-    pub(super) fn from_chrome_link(
-        link: &crate::wheel_workspace::chrome_links::LinkChoice,
-    ) -> Self {
-        let title = link.command.label();
-        let keywords = format!(
-            "Chrome 浏览器 {title} {} {}",
-            link.label,
-            link.aliases.join(" ")
-        );
-        Self::new(title, "Chrome", link.action(), keywords)
+    pub(super) fn from_chrome_page(page: crate::wheel_workspace::chrome_links::PageChoice) -> Self {
+        Self::new(
+            page.command.label(),
+            "Chrome",
+            page.action(),
+            page.keywords(),
+        )
     }
 
     pub(super) fn from_package(action: &CatalogAction) -> Self {
@@ -172,8 +169,8 @@ mod tests {
 
     #[test]
     fn chrome_link_results_preserve_the_requested_format_and_require_the_original_target() {
-        let actions = crate::wheel_workspace::chrome_links::LINKS
-            .map(|link| SearchAction::from_chrome_link(&link));
+        let actions =
+            crate::wheel_workspace::chrome_links::LINKS.map(SearchAction::from_chrome_page);
         for (i, query) in ["获取网址", "chrome Markdown", "两行链接"]
             .iter()
             .enumerate()
@@ -190,6 +187,28 @@ mod tests {
                 matches!(action.as_ref(), ActionSpec::Browser(browser) if browser.command.needs_target())
             );
         }
+    }
+
+    #[test]
+    fn incognito_opens_the_native_action_without_hiding_a_same_named_package() {
+        use crate::wheel_workspace::chrome_links::{INCOGNITO, LINKS};
+        let mut actions = Vec::from(LINKS.map(SearchAction::from_chrome_page));
+        actions.push(SearchAction::from_chrome_page(INCOGNITO));
+        for query in ["Chrome 无痕打开", "隐身窗口", "incognito"] {
+            let matches = matching_actions(&actions, query);
+            assert!(
+                matches!(matches.as_slice(), [Destination::RunAction { action, provider, .. }]
+                if provider == "Chrome" && action.as_ref() == &INCOGNITO.action())
+            );
+        }
+        actions.push(SearchAction::from_package(&package(
+            "browser.private",
+            INCOGNITO.command.label(),
+        )));
+        let matches = matching_actions(&actions, INCOGNITO.command.label());
+        assert_eq!(matches.len(), 2);
+        assert!(matches.iter().any(|item| matches!(item,
+            Destination::RunAction { action, .. } if matches!(action.as_ref(), ActionSpec::Invoke(_)))));
     }
 
     #[test]

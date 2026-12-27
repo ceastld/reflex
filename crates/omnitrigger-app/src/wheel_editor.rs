@@ -1150,10 +1150,10 @@ impl Workspace {
             )
     }
 
-    fn wheel_chrome_links(&self, can_edit: bool, cx: &mut Context<Self>) -> Div {
-        use crate::wheel_workspace::chrome_links::LINKS;
+    fn wheel_chrome_actions(&self, can_edit: bool, cx: &mut Context<Self>) -> Div {
+        use crate::wheel_workspace::chrome_links::{INCOGNITO, LINKS};
         let mut buttons = div().flex().flex_wrap().gap(px(6.));
-        for (index, link) in LINKS.iter().enumerate() {
+        for (index, link) in LINKS.into_iter().enumerate() {
             buttons = buttons.child(
                 small(button(
                     ("wheel-chrome-link", index as u64),
@@ -1162,7 +1162,7 @@ impl Workspace {
                     can_edit,
                 ))
                 .when(can_edit, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| this.put_chrome_link(index, cx)))
+                    el.on_click(cx.listener(move |this, _, _, cx| this.put_chrome_page(&link, cx)))
                 }),
             );
         }
@@ -1177,6 +1177,27 @@ impl Workspace {
             } else {
                 "可以先放入格子，使用前请在扩展页安装浏览器连接器。"
             }))
+            .child(divider())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        small(button(
+                            "wheel-chrome-incognito",
+                            INCOGNITO.label,
+                            Tone::Secondary,
+                            can_edit,
+                        ))
+                        .when(can_edit, |el| {
+                            el.on_click(
+                                cx.listener(|this, _, _, cx| this.put_chrome_page(&INCOGNITO, cx)),
+                            )
+                        }),
+                    )
+                    .child(caption("在无痕窗口打开当前网址，保留原页。").flex_1()),
+            )
     }
 
     fn wheel_eaclip_choices(&self, can_edit: bool, cx: &mut Context<Self>) -> Div {
@@ -1355,6 +1376,10 @@ impl Workspace {
                     }))
                     .child(label(place)),
             )
+            .when(
+                self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome),
+                |el| el.child(self.wheel_chrome_actions(can_edit, cx)),
+            )
             .child(
                 div()
                     .flex()
@@ -1362,10 +1387,6 @@ impl Workspace {
                     .gap(px(8.))
                     .child(label("常用，点一下就放好"))
                     .child(presets),
-            )
-            .when(
-                self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome),
-                |el| el.child(self.wheel_chrome_links(can_edit, cx)),
             )
             .child(self.wheel_eaclip_choices(can_edit, cx))
             .child(

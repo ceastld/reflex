@@ -106,6 +106,21 @@ pub(super) fn steps(action: &ActionSpec) -> Vec<String> {
             .map(|(i, step)| local(step, &action.steps[..i]))
             .collect(),
         ActionSpec::Browser(action) => {
+            if action.command == BrowserCommand::OpenIncognito {
+                let source = match &action.profile {
+                    Some(profile) => format!(
+                        "需启用浏览器连接器，前台 Chrome 窗口须属于配置 {}。",
+                        quoted(profile)
+                    ),
+                    None => "需启用浏览器连接器，自动从已连接的 Chrome 配置中确定唯一的前台窗口。"
+                        .into(),
+                };
+                return vec![
+                    action.description().into(),
+                    source,
+                    "已在无痕窗口时不重复打开。允许扩展访问无痕模式后可复用已有窗口。".into(),
+                ];
+            }
             let effect = match &action.command {
                 BrowserCommand::Call { .. } => return Vec::new(),
                 BrowserCommand::NewTab { url: Some(url) } => {
@@ -164,6 +179,25 @@ mod tests {
         let preview = quoted(&"中".repeat(101));
         assert_eq!(preview.matches('中').count(), 100);
         assert!(preview.contains("查看参数"));
+    }
+
+    #[test]
+    fn incognito_review_distinguishes_foreground_detection_from_a_fixed_profile() {
+        let preview = |profile| {
+            steps(&ActionSpec::Browser(BrowserAction {
+                command: BrowserCommand::OpenIncognito,
+                profile,
+            }))
+            .join(" ")
+        };
+        let automatic = preview(None);
+        assert!(automatic.contains("保留原标签页"));
+        assert!(automatic.contains("唯一的前台窗口"));
+        assert!(automatic.contains("允许扩展访问无痕模式"));
+        assert!(!automatic.contains("剪贴板"));
+        let named = preview(Some("work".into()));
+        assert!(named.contains("work") && named.contains("连接器"));
+        assert!(!named.contains("自动"));
     }
 
     #[test]

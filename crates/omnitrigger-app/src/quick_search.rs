@@ -502,10 +502,12 @@ impl SearchIndex {
                 .map(SearchAction::from_plugin),
         );
         if workspace.browser_connector_ui.installed() {
+            use crate::wheel_workspace::chrome_links::{INCOGNITO, LINKS};
             actions.extend(
-                crate::wheel_workspace::chrome_links::LINKS
-                    .iter()
-                    .map(SearchAction::from_chrome_link),
+                LINKS
+                    .into_iter()
+                    .chain([INCOGNITO])
+                    .map(SearchAction::from_chrome_page),
             );
         }
         actions.extend(

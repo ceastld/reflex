@@ -113,14 +113,7 @@ impl Workspace {
             self.home.notice = Some("请先处理或清空输入框里的需求，再粘贴方案。".into());
         } else {
             let text = cx.read_from_clipboard().and_then(|item| item.text());
-            let calls = self
-                .action_service
-                .catalog()
-                .actions
-                .iter()
-                .filter(|entry| entry.package_id == INCOGNITO_PACKAGE)
-                .map(action_packages::default_call);
-            match paste::request(text.as_deref().unwrap_or_default(), calls) {
+            match paste::request(text.as_deref().unwrap_or_default()) {
                 Ok(request) => return self.stage_home(request, cx),
                 Err(reason) => self.home.notice = Some(reason.into()),
             }
@@ -234,7 +227,8 @@ impl Workspace {
         } else {
             let installed = if self.home.include_packages {
                 author::installed(text, &self.action_service.catalog().actions, |call| {
-                    self.package_unavailable_reason(call).is_none()
+                    // 新方案用浏览器预设。编辑已有无痕动作包时，由 existing 保留版本和参数。
+                    !is_incognito(call) && self.package_unavailable_reason(call).is_none()
                 })
             } else {
                 Vec::new()
@@ -664,21 +658,10 @@ impl Workspace {
                     .child("描述触发方式和要做的事"),
             );
             if !busy && self.home.input.read(cx).text_ref().is_empty() {
-                let incognito = self.home.include_packages
-                    && self
-                        .action_service
-                        .catalog()
-                        .actions
-                        .iter()
-                        .filter(|entry| entry.package_id == INCOGNITO_PACKAGE)
-                        .any(|entry| {
-                            let call = action_packages::default_call(entry);
-                            is_incognito(&call) && self.package_unavailable_reason(&call).is_none()
-                        });
-                let (name, example) = if incognito {
+                let (name, example) = if self.browser_connector_ui.installed() {
                     (
                         "示例 · 无痕打开当前页",
-                        "在 Chrome 按 CapsLock + I，在无痕窗口打开当前标签页，保留原标签页。",
+                        "仅在 Chrome 中按 CapsLock + I，用内置浏览器操作在无痕窗口打开当前网页，保留原标签页。",
                     )
                 } else {
                     (

@@ -1,5 +1,6 @@
 //! 浏览器动作的紧凑编辑入口；编辑与保存不会执行 Chrome API。
 use crate::browser_actions::{BrowserAction, BrowserCommand, BrowserOutcome};
+use crate::wheel_workspace::chrome_links::INCOGNITO;
 use crate::{
     caption, card, icon_button, icon_tile, settings, theme, ActionSpec, Context, Div, Icon,
     MessageInput, Page, Tone, Workspace,
@@ -99,6 +100,7 @@ fn commands() -> Vec<BrowserCommand> {
         BrowserCommand::CopyUrl,
         BrowserCommand::CopyMarkdown,
         BrowserCommand::CopyTitleUrl,
+        BrowserCommand::OpenIncognito,
         BrowserCommand::Call {
             method: "bookmarks.getTree".into(),
             args: vec![],
@@ -123,21 +125,46 @@ fn short_label(command: &BrowserCommand) -> &'static str {
         BrowserCommand::CopyUrl => "复制网址",
         BrowserCommand::CopyMarkdown => "Markdown",
         BrowserCommand::CopyTitleUrl => "标题和网址",
+        BrowserCommand::OpenIncognito => INCOGNITO.label,
         BrowserCommand::Call { .. } => "Chrome API",
     }
 }
 
+fn catalog_command(query: &str) -> Option<BrowserCommand> {
+    if query.contains("无痕") || query.contains("隐身") || query.contains("incognito") {
+        let terms = format!(
+            "{} {}",
+            INCOGNITO.keywords(),
+            INCOGNITO.command.description()
+        )
+        .to_lowercase();
+        return query
+            .split_whitespace()
+            .all(|term| terms.contains(term))
+            .then_some(INCOGNITO.command);
+    }
+    let mut search = String::from("浏览器 Chrome 标签页 书签 窗口 browser tabs bookmarks api URL");
+    for command in commands() {
+        search.push_str(command.label());
+        search.push_str(command.description());
+    }
+    search
+        .to_lowercase()
+        .contains(query)
+        .then_some(BrowserCommand::ReloadTab)
+}
+
 impl Workspace {
     pub(super) fn browser_catalog(&self, query: &str, cx: &mut Context<Self>) -> Option<Div> {
-        let mut search =
-            String::from("浏览器 Chrome 标签页 书签 窗口 browser tabs bookmarks api URL");
-        for command in commands() {
-            search.push_str(command.label());
-            search.push_str(command.description());
-        }
-        if !search.to_lowercase().contains(query) {
-            return None;
-        }
+        let command = catalog_command(query)?;
+        let (title, description) = if command == BrowserCommand::OpenIncognito {
+            (command.label(), command.description())
+        } else {
+            (
+                "浏览器操作",
+                "管理标签页与窗口、无痕打开、复制网页链接，或直接调用 Chrome API。",
+            )
+        };
         Some(
             card()
                 .p(px(16.))
@@ -156,11 +183,9 @@ impl Workspace {
                             div()
                                 .text_size(px(15.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("浏览器操作"),
+                                .child(title),
                         )
-                        .child(caption(
-                            "管理标签页与窗口、复制网页链接，或直接调用 Chrome API。",
-                        )),
+                        .child(caption(description)),
                 )
                 .child(
                     icon_button(
@@ -170,19 +195,27 @@ impl Workspace {
                         Tone::Primary,
                         !self.recording,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_browser_action(cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.choose_browser_action(command.clone(), cx)
+                    })),
                 ),
         )
     }
 
-    pub(super) fn choose_browser_action(&mut self, cx: &mut Context<Self>) {
-        if !self.begin_builtin_draft(cx) {
+    fn choose_browser_action(&mut self, command: BrowserCommand, cx: &mut Context<Self>) {
+        let profile = match &self.draft_action {
+            ActionSpec::Browser(current)
+                if self.pending.is_some() || self.package_picker_for_draft =>
+            {
+                current.profile.clone()
+            }
+            _ => None,
+        };
+        // 新建前台网页动作时限制在 Chrome。更换已有组合的动作时保留原范围。
+        if !self.begin_builtin_draft_in(command.needs_target().then_some("chrome"), cx) {
             return;
         }
-        let action = BrowserAction {
-            command: BrowserCommand::ReloadTab,
-            profile: None,
-        };
+        let action = BrowserAction { command, profile };
         self.message.update(cx, |input, cx| {
             input.set_text(action.label().to_string(), cx)
         });
@@ -192,6 +225,10 @@ impl Workspace {
     }
 
     pub(crate) fn begin_builtin_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        self.begin_builtin_draft_in(None, cx)
+    }
+
+    fn begin_builtin_draft_in(&mut self, process: Option<&str>, cx: &mut Context<Self>) -> bool {
         if self.recording {
             return false;
         }
@@ -204,7 +241,10 @@ impl Workspace {
                 pointer_scope: Default::default(),
                 wheel: Default::default(),
                 keyboard: Default::default(),
-                process_scope: Default::default(),
+                process_scope: omnitrigger_core::ProcessScope {
+                    allow: process.into_iter().map(str::to_owned).collect(),
+                    ..Default::default()
+                },
                 id,
                 held: vec![],
                 conditions: vec![],
@@ -250,7 +290,7 @@ impl Workspace {
         }
         let mut options = div().grid().grid_cols(3).gap(px(5.));
         for (index, command) in commands().into_iter().enumerate() {
-            let enabled = !self.recording && (!command.needs_target() || action.profile.is_none());
+            let enabled = !self.recording && (command.allows_profile() || action.profile.is_none());
             let candidate = BrowserAction {
                 command,
                 profile: action.profile.clone(),
@@ -289,7 +329,7 @@ impl Workspace {
             );
         }
         body = body.child(options).child(caption(action.description()));
-        if action.command.needs_target() {
+        if !action.command.allows_profile() {
             return body.child(caption(
                 "请只连接一个 Chrome 配置，并允许扩展读取标签页。无痕窗口不参与复制。",
             ));
@@ -317,8 +357,11 @@ impl Workspace {
                     "调用保留 Chrome 的权限限制。需要额外权限时，在扩展弹窗中启用对应功能。",
                 ));
         }
-        if self.browser_connector_ui.profiles().len() > 1 || action.profile.is_some() {
-            let profiles = self.browser_connector_ui.profiles();
+        let incognito = matches!(action.command, BrowserCommand::OpenIncognito);
+        let profiles = self.browser_connector_ui.profiles();
+        let show_profiles =
+            profiles.len() > 1 || action.profile.is_some() || (incognito && !profiles.is_empty());
+        if show_profiles {
             let mut choices = div()
                 .flex()
                 .flex_wrap()
@@ -368,13 +411,15 @@ impl Workspace {
                     })),
                 );
             }
-            body = body
-                .child(choices)
-                .child(caption(if action.profile.is_some() {
-                    "复制网页链接前，请先切换到自动模式。"
-                } else {
-                    "自动模式仅在一个浏览器配置连接时执行；存在多个连接时请选择目标。"
-                }));
+            body = body.child(choices);
+        }
+        if incognito || show_profiles {
+            body = body.child(caption(match (incognito, action.profile.is_some()) {
+                (true, false) => "自动模式会在已连接的配置中查找唯一获得焦点的 Chrome 窗口。已在无痕窗口时不会重复打开。",
+                (true, true) => "请在指定配置中触发。已在无痕窗口时不会重复打开。复制网页链接需先切换到自动模式。",
+                (false, true) => "复制网页链接前，请先切换到自动模式。",
+                (false, false) => "自动模式仅在一个浏览器配置连接时执行，存在多个连接时请选择目标。",
+            }));
         }
         body
     }
@@ -389,7 +434,7 @@ impl Workspace {
                 && self.search_invocations.remove(&event.id);
             let (message, failed) = match event.outcome {
                 BrowserOutcome::Started => ("正在执行浏览器动作".into(), false),
-                BrowserOutcome::Succeeded { output: _ } => ("浏览器动作已完成".into(), false),
+                BrowserOutcome::Succeeded { message, .. } => (message.into(), false),
                 BrowserOutcome::Failed {
                     code,
                     message,
@@ -452,7 +497,7 @@ pub(super) fn cli(arguments: &[String]) -> Option<Result<String, String>> {
             match executor.try_recv() {
                 Ok(event) => match event.outcome {
                     BrowserOutcome::Started => {},
-                    BrowserOutcome::Succeeded { output } => return Ok(output.to_string()),
+                    BrowserOutcome::Succeeded { output, .. } => return Ok(output.to_string()),
                     BrowserOutcome::Failed { code, message, effect_state } => return Err(serde_json::json!({"code":code,"message":message,"effect_state":effect_state}).to_string()),
                 },
                 Err(std::sync::mpsc::TryRecvError::Empty) => std::thread::sleep(std::time::Duration::from_millis(20)),
@@ -460,4 +505,31 @@ pub(super) fn cli(arguments: &[String]) -> Option<Result<String, String>> {
             }
         }
     })())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incognito_search_opens_the_matching_draft_and_accepts_an_explicit_profile() {
+        assert_eq!(catalog_command("浏览器"), Some(BrowserCommand::ReloadTab));
+        assert_eq!(catalog_command("无痕 不存在"), None);
+        for query in ["无痕打开", "chrome 无痕", "隐身窗口", "incognito"] {
+            assert_eq!(catalog_command(query), Some(BrowserCommand::OpenIncognito));
+        }
+        let choices = commands();
+        let command = choices
+            .iter()
+            .find(|c| short_label(c) == "无痕打开")
+            .unwrap();
+        assert_eq!(command, &BrowserCommand::OpenIncognito);
+        assert!(command.needs_target() && command.allows_profile());
+        assert!(!BrowserCommand::CopyUrl.allows_profile());
+        let action = BrowserAction {
+            command: command.clone(),
+            profile: Some("test-profile".into()),
+        };
+        action.validate().unwrap();
+    }
 }

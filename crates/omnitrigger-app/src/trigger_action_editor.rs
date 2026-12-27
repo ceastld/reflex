@@ -106,7 +106,13 @@ impl Workspace {
     }
 
     fn browser_fields(&self, cx: &mut Context<Self>) -> Div {
-        let needs_target = matches!(&self.draft_action, ActionSpec::Browser(action) if action.command.needs_target());
+        let target_hint = match &self.draft_action {
+            ActionSpec::Browser(action) if action.command == browser_actions::BrowserCommand::OpenIncognito =>
+                Some("保存后，请在 Chrome 普通网页中触发。会在无痕窗口重新加载完整网址，保留原标签页。"),
+            ActionSpec::Browser(action) if action.command.needs_target() =>
+                Some("保存后，请在 Chrome 普通网页中触发，复制结果会替换剪贴板内容。"),
+            _ => None,
+        };
         div()
             .flex()
             .flex_col()
@@ -121,12 +127,8 @@ impl Workspace {
             )
             .child(self.browser_action_fields(cx))
             .child(self.message_field("动作名称", None))
-            .when(needs_target, |el| {
-                el.child(caption(
-                    "保存后，请在 Chrome 普通网页中触发，复制结果会替换剪贴板内容。",
-                ))
-            })
-            .when(!needs_target, |el| {
+            .when_some(target_hint, |el, hint| el.child(caption(hint)))
+            .when(target_hint.is_none(), |el| {
                 el.child(Self::test_action_button(
                     "test-browser-action",
                     !self.recording,

@@ -1,5 +1,6 @@
 //! 浏览器动作的应用层模型与有界后台执行。原生客户端连接由后台线程持有。
 mod copy_page;
+mod incognito;
 
 use omnitrigger_windows::{ScriptTarget, ShortcutTarget};
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,7 @@ pub enum BrowserCommand {
     GoForward,
     RestoreTab,
     NewWindow,
+    OpenIncognito,
     CopyUrl,
     CopyMarkdown,
     CopyTitleUrl,
@@ -81,6 +83,13 @@ pub enum BrowserCommand {
 impl BrowserCommand {
     pub(crate) fn needs_target(&self) -> bool {
         matches!(
+            self,
+            Self::CopyUrl | Self::CopyMarkdown | Self::CopyTitleUrl | Self::OpenIncognito
+        )
+    }
+
+    pub(crate) fn allows_profile(&self) -> bool {
+        !matches!(
             self,
             Self::CopyUrl | Self::CopyMarkdown | Self::CopyTitleUrl
         )
@@ -100,6 +109,7 @@ impl BrowserCommand {
             Self::GoForward => "网页前进",
             Self::RestoreTab => "恢复最近关闭",
             Self::NewWindow => "新建浏览器窗口",
+            Self::OpenIncognito => "在无痕窗口打开当前网页",
             Self::CopyUrl => "复制当前网页网址",
             Self::CopyMarkdown => "复制当前网页的 Markdown 链接",
             Self::CopyTitleUrl => "复制当前网页标题和网址（两行）",
@@ -121,6 +131,7 @@ impl BrowserCommand {
             Self::GoForward => "在当前标签页的浏览历史中前进。",
             Self::RestoreTab => "恢复 Chrome 最近关闭的标签页或窗口，需要会话权限。",
             Self::NewWindow => "新建普通 Chrome 窗口。",
+            Self::OpenIncognito => "保留原标签页，在 Chrome 无痕窗口重新打开当前网页的完整网址。",
             Self::CopyUrl => "把当前网页的完整网址复制到剪贴板，保留查询参数和页内锚点。",
             Self::CopyMarkdown => "把网页标题和网址复制为 Markdown 链接，自动转义特殊字符。",
             Self::CopyTitleUrl => "复制两行文字，第一行是网页标题，第二行是完整网址。",
@@ -139,7 +150,7 @@ impl BrowserAction {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.command.needs_target() && self.profile.is_some() {
+        if !self.command.allows_profile() && self.profile.is_some() {
             return Err("复制网页信息只支持自动模式，请清除指定的浏览器配置。".into());
         }
         if self.profile.as_ref().is_some_and(|profile| {
@@ -201,6 +212,7 @@ pub enum BrowserOutcome {
     Started,
     Succeeded {
         output: Value,
+        message: &'static str,
     },
     Failed {
         code: String,
@@ -232,10 +244,44 @@ struct Request {
     target: Option<ScriptTarget>,
 }
 
+#[derive(Default)]
+struct Reservations {
+    ids: HashSet<u64>,
+    incognito: Option<u64>,
+}
+
+impl Reservations {
+    fn reserve(&mut self, id: u64, command: &BrowserCommand) -> Result<(), String> {
+        // 同一动作可能来自轮盘、触发器或快搜，各入口使用不同的运行编号。
+        let private = matches!(command, BrowserCommand::OpenIncognito);
+        // 不在可能切换标签的请求后排队，也不要在改变焦点时接纳针对最近窗口的新请求。
+        if self.incognito.is_some() || (private && !self.ids.is_empty()) {
+            return Err("其他浏览器操作还未结束，请稍候再触发。".into());
+        }
+        if self.ids.len() >= CAPACITY {
+            return Err("浏览器动作队列已满，请稍后重试。".into());
+        }
+        if !self.ids.insert(id) {
+            return Err("此浏览器动作尚未完成。".into());
+        }
+        if private {
+            self.incognito = Some(id);
+        }
+        Ok(())
+    }
+
+    fn release(&mut self, id: u64) {
+        self.ids.remove(&id);
+        if self.incognito == Some(id) {
+            self.incognito = None;
+        }
+    }
+}
+
 pub struct BrowserExecutor {
     requests: Option<SyncSender<Request>>,
     events: Receiver<BrowserEvent>,
-    reserved: Mutex<HashSet<u64>>,
+    reserved: Mutex<Reservations>,
     stopping: Arc<AtomicBool>,
     startup_error: Option<String>,
 }
@@ -265,7 +311,7 @@ impl BrowserExecutor {
         Self {
             requests: Some(requests),
             events,
-            reserved: Mutex::new(HashSet::new()),
+            reserved: Mutex::new(Reservations::default()),
             stopping,
             startup_error,
         }
@@ -296,23 +342,17 @@ impl BrowserExecutor {
             None
         };
         let mut reserved = self.reserved.lock().map_err(|_| "浏览器动作状态不可用。")?;
-        if reserved.len() >= CAPACITY {
-            return Err("浏览器动作队列已满，请稍后重试。".into());
-        }
-        if !reserved.insert(id) {
-            return Err("此浏览器动作尚未完成。".into());
-        }
-        let result = self
-            .requests
-            .as_ref()
-            .ok_or("浏览器动作服务已停止。")?
-            .try_send(Request { id, action, target })
-            .map_err(|error| match error {
-                mpsc::TrySendError::Full(_) => "浏览器动作队列已满，请稍后重试。".to_string(),
-                mpsc::TrySendError::Disconnected(_) => "浏览器动作服务已停止。".to_string(),
-            });
+        let requests = self.requests.as_ref().ok_or("浏览器动作服务已停止。")?;
+        reserved.reserve(id, &action.command)?;
+        let result =
+            requests
+                .try_send(Request { id, action, target })
+                .map_err(|error| match error {
+                    mpsc::TrySendError::Full(_) => "浏览器动作队列已满，请稍后重试。".to_string(),
+                    mpsc::TrySendError::Disconnected(_) => "浏览器动作服务已停止。".to_string(),
+                });
         if result.is_err() {
-            reserved.remove(&id);
+            reserved.release(id);
         }
         result
     }
@@ -320,7 +360,7 @@ impl BrowserExecutor {
     pub fn is_running(&self, id: u64) -> bool {
         self.reserved
             .lock()
-            .map(|entries| entries.contains(&id))
+            .map(|entries| entries.ids.contains(&id))
             .unwrap_or(true)
     }
 
@@ -328,7 +368,7 @@ impl BrowserExecutor {
         let event = self.events.try_recv()?;
         if !matches!(event.outcome, BrowserOutcome::Started) {
             if let Ok(mut reserved) = self.reserved.lock() {
-                reserved.remove(&event.id);
+                reserved.release(event.id);
             }
         }
         Ok(event)
@@ -371,11 +411,17 @@ fn worker(
         #[cfg(windows)]
         let result = match (&request.target, &runtime) {
             // 读取前台页复用带会话绑定的同步客户端，它自行驱动运行时。
-            (Some(target), _) => copy_page::execute(&request.action.command, target, stopping),
+            (Some(target), _) if request.action.command == BrowserCommand::OpenIncognito => {
+                incognito::execute(&config, request.action.profile.as_deref(), target, stopping)
+            }
+            (Some(target), _) => copy_page::execute(&request.action.command, target, stopping)
+                .map(|output| (output, "浏览器动作已完成")),
             (None, Ok(runtime)) => runtime.block_on(async {
                 let endpoint = connector_endpoint(&config)?;
                 transport.set_endpoint(endpoint);
-                execute(&mut transport, &request.action).await
+                execute(&mut transport, &request.action)
+                    .await
+                    .map(|output| (output, "浏览器动作已完成"))
             }),
             (None, Err(error)) => Err(Fault::before(
                 "runtime_unavailable",
@@ -383,7 +429,7 @@ fn worker(
             )),
         };
         #[cfg(not(windows))]
-        let result: Result<Value, Fault> = {
+        let result: Result<(Value, &'static str), Fault> = {
             let _ = (&config, &request.action);
             Err(Fault::before(
                 "unsupported_platform",
@@ -391,7 +437,7 @@ fn worker(
             ))
         };
         let outcome = match result {
-            Ok(output) => BrowserOutcome::Succeeded { output },
+            Ok((output, message)) => BrowserOutcome::Succeeded { output, message },
             Err(Fault {
                 code,
                 message,
@@ -1168,7 +1214,7 @@ mod tests {
                             started = true;
                             assert!(executor.is_running(41));
                         }
-                        Ok(BrowserEvent { id, outcome:BrowserOutcome::Succeeded { output } }) => {
+                        Ok(BrowserEvent { id, outcome:BrowserOutcome::Succeeded { output, .. } }) => {
                             assert_eq!(id,41);
                             assert!(started);
                             assert!(!executor.is_running(41));
