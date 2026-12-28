@@ -6,6 +6,7 @@ pub(super) mod chrome_links;
 pub(super) mod chrome_picker;
 pub(super) mod history;
 pub(super) mod layout_copy;
+mod legacy_feedback;
 pub(super) mod replacements;
 
 use crate::{
@@ -1874,10 +1875,15 @@ impl Workspace {
                 if let Some(reason) = wheel.page_error(slot) {
                     return Some(reason.into());
                 }
-                self.action_unavailable_reason(&slot.action).or_else(|| {
-                    self.action_busy(*runtime_id, &slot.action)
-                        .then(|| "此动作仍在执行，请稍后重试。".into())
-                })
+                self.action_unavailable_reason(&slot.action)
+                    .map(|reason| {
+                        legacy_feedback::unavailable(slot, self.test_data)
+                            .map_or(reason, str::to_owned)
+                    })
+                    .or_else(|| {
+                        self.action_busy(*runtime_id, &slot.action)
+                            .then(|| "此动作仍在执行，请稍后重试。".into())
+                    })
             })
             .collect()
     }
@@ -2272,6 +2278,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(reason) = self.action_unavailable_reason(&entry.action) {
+            if let Some(hint) = legacy_feedback::unavailable(&entry, self.test_data) {
+                self.error = Some(hint.into());
+                self.show_toast(Vec::new(), hint.into(), HitSource::Wheel, cx);
+                return;
+            }
             if let Some(notice) =
                 crate::direct_feedback::Issue::Unavailable.notice(&entry.action, HitSource::Wheel)
             {

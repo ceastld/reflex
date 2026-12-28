@@ -44,42 +44,12 @@ fn direct(verb: Verb) -> ActionSpec {
     ActionSpec::Plugin(PluginActionRef::eaclip(verb))
 }
 
-fn legacy_id(action: &ActionSpec) -> Option<uuid::Uuid> {
-    let ActionSpec::External(entry) = action else {
-        return None;
-    };
-    let [arg] = entry.command.args.as_slice() else {
-        return None;
-    };
-    let path = std::path::Path::new(&entry.command.program);
-    if entry.disabled_reason.is_some()
-        || entry.command.working_directory.is_some()
-        || !entry.provider.eq_ignore_ascii_case("Quicker")
-        || !path.is_absolute()
-        || !path
-            .file_name()
-            .is_some_and(|s| s.eq_ignore_ascii_case(std::ffi::OsStr::new("QuickerStarter.exe")))
-    {
-        return None;
-    }
-    let id = arg.strip_prefix("quicker:runaction:")?;
-    if id.len() != 36 {
-        return None;
-    }
-    uuid::Uuid::parse_str(id).ok().filter(|v| !v.is_nil())
-}
+use crate::legacy_wheel::{legacy_id, product_clip, recognize};
 
 impl Plan {
-    fn product_clip(action: &ActionSpec) -> bool {
-        matches!(action, ActionSpec::Invoke(call)
-            if call.package_id == "examples.n10-rust" && call.action_id == "toggle"
-                && call.action_version == 1 && call.input.is_object()
-                && call.input.get("profile").is_none_or(|p| p == "product"))
-    }
-
     // 跟随待确认的快捷键时，必须匹配这份旧调用，不能借用其他数据目录的入口。
     fn new(wheel: &WheelDefinition, old: &ActionSpec) -> Option<Self> {
-        if !Self::product_clip(old) {
+        if !product_clip(old) {
             return None;
         }
         Self::scan(wheel, Some(old)).filter(|plan| plan.clips > 0)
@@ -94,7 +64,7 @@ impl Plan {
             .map(|slot| &slot.action);
         let old = sources
             .next()
-            .filter(|s| Self::product_clip(s) && sources.all(|other| other == *s));
+            .filter(|s| product_clip(s) && sources.all(|other| other == *s));
         Self::scan(wheel, old)
     }
 
@@ -107,15 +77,16 @@ impl Plan {
             .enumerate()
         {
             for (index, slot) in slots.iter().enumerate() {
-                let verb = if slot.label == "剪贴板" && Some(&slot.action) == old {
-                    Verb::ClipToggle
-                } else if slot.label == "文件菜单" && legacy_id(&slot.action).is_some() {
-                    ambiguous |= menu.is_some_and(|previous| previous != &slot.action);
-                    menu = Some(&slot.action);
-                    Verb::FileMenu
-                } else {
+                let Some(verb) = recognize(slot) else {
                     continue;
                 };
+                if verb == Verb::ClipToggle && Some(&slot.action) != old {
+                    continue;
+                }
+                if verb == Verb::FileMenu {
+                    ambiguous |= menu.is_some_and(|previous| previous != &slot.action);
+                    menu = Some(&slot.action);
+                }
                 cells.push(Cell {
                     layout,
                     index,

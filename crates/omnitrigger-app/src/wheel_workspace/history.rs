@@ -1,4 +1,4 @@
-//! 旧程序和动作包可能指定另一份资料库。只有用户确认后才改为标准历史入口。
+//! 在原格核对旧程序、动作包和外部菜单。确认后才替换明确选择的格子。
 use super::{
     editor_slot_key,
     replacements::{matching_cells, Cell},
@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     eaclip::{Verb, HISTORY_VERBS},
+    legacy_wheel::recognize,
     plugins::PluginActionRef,
     scenes::CompiledScenes,
     wheel_scenes::WheelSlotKey,
@@ -14,6 +15,7 @@ use crate::{
 };
 use std::{collections::BTreeSet, rc::Rc};
 
+mod entry;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -53,7 +55,14 @@ impl Change {
         // 沿用格没有属于当前场景的原始槽位，只能在本场景新增覆盖。
         if !change.inherited() {
             if let Some(primary) = editor_slot_key(wheel, change.scope.as_ref(), &change.source) {
+                let legacy = recognize(&change.source) == Some(verb);
                 change.others = matching_cells(wheel, &change.source.action)
+                    .filter(|cell| {
+                        !legacy
+                            || cell
+                                .get(wheel)
+                                .is_some_and(|(_, slot)| slot.label == change.source.label)
+                    })
                     .filter(|cell| cell.runtime_key(wheel).is_some_and(|key| key != primary))
                     .collect();
             }
@@ -180,7 +189,8 @@ impl Workspace {
         let ActionSpec::Plugin(reference) = action else {
             return false;
         };
-        let Some(verb) = Verb::from_reference(reference).filter(|v| HISTORY_VERBS.contains(v))
+        let Some(verb) = Verb::from_reference(reference)
+            .filter(|v| HISTORY_VERBS.contains(v) || *v == Verb::FileMenu)
         else {
             return false;
         };
@@ -202,10 +212,15 @@ impl Workspace {
         if !self.wheel_replacing {
             return true;
         }
-        if !matches!(
-            source.action,
-            ActionSpec::Invoke(_) | ActionSpec::Command(_)
-        ) {
+        let supported = if verb == Verb::FileMenu {
+            !self.test_data && recognize(source) == Some(verb)
+        } else {
+            matches!(
+                source.action,
+                ActionSpec::Invoke(_) | ActionSpec::Command(_)
+            )
+        };
+        if !supported {
             return false;
         }
         self.wheel_history_change = Some(Rc::new(Change::new(

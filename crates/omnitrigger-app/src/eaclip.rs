@@ -5,6 +5,7 @@ mod link_review;
 mod package;
 pub(crate) mod page_link;
 mod registered;
+mod running_host;
 mod ui;
 pub(crate) use package::{installed, prepare, Operation, Prepared};
 
@@ -387,14 +388,15 @@ impl Host {
     }
 }
 
-/// 只检查已运行的服务，不启动程序或发送动作。
-pub(crate) fn check_running() -> Result<(), String> {
+/// 仅供诊断命令检查已运行的服务，不启动程序或发送动作。
+pub(crate) fn check_running() -> Result<Value, String> {
     let dir = root()?;
     let peer = listener(&dir, true)?.ok_or("未发现正在运行的 EaClip。")?;
-    if !Host::new(&dir, peer).ready()? {
+    let host = Host::new(&dir, peer);
+    if !host.ready()? {
         return Err("EaClip 窗口尚未就绪。".into());
     }
-    Ok(())
+    Ok(running_host::read(&host))
 }
 
 pub(crate) const UNCONFIRMED: &str = "EaClip 命令结果未知，未重复发送。";

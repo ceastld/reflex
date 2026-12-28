@@ -54,6 +54,7 @@ mod legacy_plugin_ui;
 mod legacy_plugin_work;
 mod legacy_prepare_bridge;
 mod legacy_upgrade;
+mod legacy_wheel;
 mod local_action;
 mod local_editor;
 mod local_executor;
@@ -6600,9 +6601,10 @@ fn check_eaclip() -> Result<serde_json::Value, String> {
             "wheelSlots":slots,
         }));
     }
-    eaclip::check_running()?;
+    let running_host = eaclip::check_running()?;
     Ok(serde_json::json!({
         "hostReady":true, "enabled":catalog.eaclip_enabled(),
+        "runningHost":running_host,
         "installedVersion":catalog.eaclip_version().map(ToString::to_string), "routes":routes,
     }))
 }

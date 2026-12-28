@@ -1580,9 +1580,14 @@ impl Workspace {
         let old = match &change.source.action {
             ActionSpec::Invoke(_) => "原动作包的输入和数据目录不会带到新动作。",
             ActionSpec::Command(_) => "原程序的参数和工作目录不会带到新动作。",
+            ActionSpec::External(_) if change.verb == crate::eaclip::Verb::FileMenu => {
+                "替换后直接打开 EaClip 文件菜单，原外部命令和参数不再使用。"
+            }
             _ => return div(),
         };
         let destination = match (self.test_data, change.verb) {
+            (false, crate::eaclip::Verb::FileMenu) =>
+                "在资源管理器或 Windows 原生桌面触发时，会将选中路径传给 EaClip。其他应用打开普通菜单。",
             (true, crate::eaclip::Verb::ClipToggle) => "只打开本档文本历史，不连接日常 EaClip。",
             (true, _) => "只筛选本档文本历史，不连接日常 EaClip。",
             _ => "使用日常 EaClip，数据来源可能不同。不会迁移或删除旧数据。",
@@ -1965,6 +1970,14 @@ impl Workspace {
             direction_name(sector, geometry[usize::from(ring)])
         );
         let local = matches!(slot.action, ActionSpec::Local(_));
+        let legacy = self.legacy_slot_entry(slot, can_edit, cx);
+        let unavailable = self.wheel_editor_unavailable(&slot.action).map(|reason| {
+            if legacy.is_some() {
+                "旧入口不可用，可直接更换。".to_owned()
+            } else {
+                reason
+            }
+        });
         let scene = self.wheel_scope.as_ref().and_then(WheelScope::scene);
         let inherited = scene.is_some_and(|name| Some(name) != slot.scene.as_deref());
         let can_move = can_edit && !inherited;
@@ -2014,7 +2027,7 @@ impl Workspace {
                                     .truncate()
                                     .child(action_text(&slot.action)),
                             )
-                            .when_some(self.wheel_editor_unavailable(&slot.action), |el, error| {
+                            .when_some(unavailable, |el, error| {
                                 el.child(
                                     div()
                                         .text_size(px(11.))
@@ -2037,6 +2050,7 @@ impl Workspace {
                         })),
                     ),
             )
+            .children(legacy)
             .when_some(setup, |el, setup| el.child(setup))
             .when_some(
                 match &slot.action {

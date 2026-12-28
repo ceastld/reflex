@@ -611,6 +611,7 @@ fn isolated_extension_ui() {
                     assert!(v.install_events.is_none());
                     v.check_direct_review(cx);
                     v.check_eaclip_alternatives(cx);
+                    v.check_legacy_entries(cx);
                     v.test_data = true;
                 })
                 .unwrap();
