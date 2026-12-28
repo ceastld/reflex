@@ -294,6 +294,7 @@ impl Workspace {
         assert_eq!(Wheels::load(&path).unwrap(), saved);
         assert!(self.home_wheel_routes(cx).is_none());
         self.check_layout_saves(cx);
+        self.check_common_saves(cx);
         assert_eq!(settings::load_from(&path).unwrap(), triggers);
     }
 }

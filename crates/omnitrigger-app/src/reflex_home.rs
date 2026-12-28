@@ -12,6 +12,7 @@ mod tests;
 pub(super) struct Home {
     input: Entity<MessageInput>,
     draft: Option<Preview>,
+    wheel_batch: Option<std::rc::Rc<direct::Batch>>,
     invalid: Option<String>,
     notice: Option<String>,
     has_undo: bool,
@@ -39,6 +40,7 @@ impl Home {
         Self {
             input,
             draft: None,
+            wheel_batch: None,
             invalid: None,
             notice: None,
             has_undo: false,
@@ -103,6 +105,7 @@ impl Workspace {
             && self.home.edit.is_none()
             && self.home.trial.is_none()
             && self.home.draft.is_none()
+            && self.home.wheel_batch.is_none()
             && self.home.invalid.is_none()
     }
 
@@ -124,6 +127,7 @@ impl Workspace {
 
     pub(super) fn reload_home(&mut self, cx: &mut Context<Self>) {
         self.finish_trial();
+        self.home.wheel_batch = None;
         self.home.scroll.set_offset(point(px(0.), px(0.)));
         self.home.expanded = false;
         self.home.invalid = None;
@@ -759,7 +763,10 @@ impl Workspace {
 
     pub(super) fn render_home(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let busy = self.home.job.is_some();
-        let free = !busy && self.home.draft.is_none() && self.home.invalid.is_none();
+        let free = !busy
+            && self.home.draft.is_none()
+            && self.home.invalid.is_none()
+            && self.home.wheel_batch.is_none();
         let compact = f32::from(window.viewport_size().width) < 950.;
         let mut header = div().flex().items_center().gap(px(8.)).child(
             div()
@@ -808,7 +815,9 @@ impl Workspace {
         if let Some(message) = &self.home.notice {
             body = body.child(detail_line(message.clone(), theme::ACCENT));
         }
-        if let Some(e) = &self.home.invalid {
+        if let Some(batch) = &self.home.wheel_batch {
+            body = body.child(self.wheel_batch_review(batch, cx));
+        } else if let Some(e) = &self.home.invalid {
             body = body
                 .child(detail_line(e.clone(), theme::DANGER))
                 .child(div().flex().child(
@@ -879,7 +888,11 @@ impl Workspace {
                 );
             }
         }
-        if !busy && self.home.edit.is_none() && self.home.invalid.is_none() {
+        if !busy
+            && self.home.edit.is_none()
+            && self.home.invalid.is_none()
+            && self.home.wheel_batch.is_none()
+        {
             body = body.children(self.home_wheel_routes(cx));
         }
         if free {

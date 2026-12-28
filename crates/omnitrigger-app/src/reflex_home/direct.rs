@@ -6,6 +6,8 @@ use crate::{
 };
 use gpui::{div, prelude::*, px, Context, Div};
 
+mod common;
+pub(super) use common::Batch;
 mod layout;
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,293 @@
+use super::*;
+use crate::{
+    execution::CommandAction,
+    external_action::ExternalAction,
+    wheels::{WheelPosition, WheelSlot, Wheels},
+};
+
+fn external(id: u8) -> ActionSpec {
+    ActionSpec::External(ExternalAction {
+        provider: "Quicker".into(),
+        command: CommandAction {
+            program: r"C:\Synthetic Tools\QuickerStarter.exe".into(),
+            args: vec![format!(
+                "quicker:runaction:12345678-1234-4abc-8def-0123456789{id:02x}"
+            )],
+            working_directory: None,
+        },
+        disabled_reason: None,
+    })
+}
+
+fn slot(label: &str, id: u8, sector: u8) -> WheelSlot {
+    WheelSlot {
+        label: label.into(),
+        action: external(id),
+        position: Some(WheelPosition {
+            ring: 1,
+            sector,
+            sectors: 12,
+            half_step: true,
+        }),
+        scene: None,
+    }
+}
+
+fn fixture() -> WheelDefinition {
+    let mut wheel = Wheels::default().wheels.remove(0);
+    wheel.slots = vec![
+        slot("搜索选中", 1, 9),
+        slot("打开网页", 2, 2),
+        slot("书签菜单", 3, 6),
+        slot("搜索选中", 1, 0),
+    ];
+    for app in ["Code.exe", "Chrome.EXE", "@desktop", "chrome"] {
+        wheel.copy_layout_to_application(None, app).unwrap();
+    }
+    wheel
+}
+
+fn search(slots: &mut [WheelSlot], site: SearchSite) {
+    for index in [0, 3] {
+        slots[index].action = ActionSpec::Selection(site.action());
+    }
+}
+
+#[test]
+fn defaults_to_shared_chrome_and_desktop_with_hk_search_and_no_bookmarks() {
+    let mut wheel = fixture();
+    let batch = Batch::new(&wheel).unwrap();
+    assert_eq!(batch.counts(), [6, 3, 0]);
+    assert_eq!(batch.site, SearchSite::GoogleHk);
+    let mut expected = wheel.clone();
+    for slots in std::iter::once(&mut expected.slots).chain(
+        expected.app_overrides[1..3]
+            .iter_mut()
+            .map(|app| &mut app.slots),
+    ) {
+        search(slots, SearchSite::GoogleHk);
+        slots[1].action = ActionSpec::Selection(SelectionAction::OpenLinks {});
+    }
+    batch.apply(&mut wheel, |_| None).unwrap();
+    assert_eq!(wheel, expected);
+}
+
+#[test]
+fn layout_indices_and_kinds_can_be_selected_independently() {
+    let mut wheel = fixture();
+    let mut batch = Batch::new(&wheel).unwrap();
+    for index in [0, 2, 3] {
+        batch.toggle_layout(index);
+    }
+    assert_eq!(batch.counts(), [0; 3]);
+    assert!(batch.apply(&mut wheel, |_| None).is_err());
+    assert_eq!(wheel, fixture());
+    batch.toggle_layout(1);
+    batch.toggle_kind(Kind::Links);
+    batch.toggle_kind(Kind::Bookmarks);
+    batch.site = SearchSite::Google;
+    assert_eq!(batch.counts(), [2, 0, 1]);
+    let mut expected = wheel.clone();
+    let code = &mut expected.app_overrides[0].slots;
+    search(code, SearchSite::Google);
+    code[2].action = direct(Verb::Bookmarks);
+    batch.apply(&mut wheel, |_| None).unwrap();
+    assert_eq!(wheel, expected);
+}
+
+#[test]
+fn scene_overrides_and_nonstandard_sources_do_not_conflict_or_get_replaced() {
+    let mut wheel = fixture();
+    let mut scene = slot("搜索选中", 2, 9);
+    scene.scene = Some("work".into());
+    let mut disabled = slot("打开网页", 3, 1);
+    let ActionSpec::External(entry) = &mut disabled.action else {
+        panic!()
+    };
+    entry.disabled_reason = Some("已停用".into());
+    let mut extra = slot("书签菜单", 1, 3);
+    let ActionSpec::External(entry) = &mut extra.action else {
+        panic!()
+    };
+    entry.command.args.push("extra".into());
+    let mut custom = slot("搜索选中", 3, 4);
+    custom.action = ActionSpec::Selection(SelectionAction::SearchOrOpenFile {
+        url: "https://example.test/custom?q=%s".into(),
+    });
+    wheel
+        .slots
+        .extend([scene, disabled, extra, custom, slot("自定义搜索选中", 2, 5)]);
+    wheel.validate().unwrap();
+    let mut batch = Batch::new(&wheel).unwrap();
+    batch.toggle_kind(Kind::Bookmarks);
+    assert_eq!(batch.counts(), [6, 3, 3]);
+    batch.toggle_layout(2);
+    batch.toggle_layout(3);
+    let mut expected = wheel.clone();
+    search(&mut expected.slots, SearchSite::GoogleHk);
+    expected.slots[1].action = ActionSpec::Selection(SelectionAction::OpenLinks {});
+    expected.slots[2].action = direct(Verb::Bookmarks);
+    batch.apply(&mut wheel, |_| None).unwrap();
+    assert_eq!(wheel, expected);
+}
+
+#[test]
+fn ambiguity_is_checked_across_the_whole_wheel_even_in_unselected_layouts() {
+    let mut wheel = fixture();
+    wheel.app_overrides[0].slots[0].action = external(8);
+    let mut batch = Batch::new(&wheel).unwrap();
+    batch.toggle_kind(Kind::Bookmarks);
+    assert_eq!(batch.counts(), [0, 3, 3]);
+    let mut copy = wheel.clone();
+    batch.apply(&mut copy, |_| None).unwrap();
+    assert_eq!(copy.slots[0], wheel.slots[0]);
+    assert_eq!(
+        copy.app_overrides[1].slots[3],
+        wheel.app_overrides[1].slots[3]
+    );
+    for slots in std::iter::once(&mut wheel.slots)
+        .chain(wheel.app_overrides.iter_mut().map(|app| &mut app.slots))
+    {
+        slots[2].action = external(2);
+    }
+    assert!(Batch::new(&wheel).is_none());
+    assert!(Batch::new(&Wheels::default().wheels[0]).is_none());
+}
+
+#[test]
+fn one_id_with_different_meanings_in_disjoint_layouts_cannot_be_used_for_either() {
+    let mut wheel = fixture();
+    // 仅 Code 布局把同一编号用于“书签菜单”，单看任何一个布局都没有冲突。
+    for (index, slots) in std::iter::once(&mut wheel.slots)
+        .chain(wheel.app_overrides.iter_mut().map(|app| &mut app.slots))
+        .enumerate()
+    {
+        slots.remove(2);
+        if index == 1 {
+            slots[1].label = "书签菜单".into();
+        }
+    }
+    let mut batch = Batch::new(&wheel).unwrap();
+    batch.toggle_layout(1);
+    batch.toggle_kind(Kind::Bookmarks);
+    assert_eq!(batch.counts(), [8, 0, 0]);
+    let mut expected = wheel.clone();
+    for slots in std::iter::once(&mut expected.slots).chain(
+        expected.app_overrides[..3]
+            .iter_mut()
+            .map(|app| &mut app.slots),
+    ) {
+        slots[0].action = ActionSpec::Selection(SearchSite::GoogleHk.action());
+        slots[2].action = ActionSpec::Selection(SearchSite::GoogleHk.action());
+    }
+    batch.apply(&mut wheel, |_| None).unwrap();
+    assert_eq!(wheel, expected);
+}
+
+#[test]
+fn stale_source_empty_kinds_or_one_missing_target_never_partially_apply() {
+    let original = fixture();
+    let mut wheel = original.clone();
+    let mut batch = Batch::new(&wheel).unwrap();
+    batch.toggle_kind(Kind::Search);
+    batch.toggle_kind(Kind::Links);
+    assert_eq!(batch.counts(), [0; 3]);
+    assert!(batch.apply(&mut wheel, |_| None).is_err());
+    assert_eq!(wheel, original);
+    for kind in [Kind::Search, Kind::Links, Kind::Bookmarks] {
+        batch.toggle_kind(kind);
+    }
+    for blocked in [
+        ActionSpec::Selection(SearchSite::GoogleHk.action()),
+        ActionSpec::Selection(SelectionAction::OpenLinks {}),
+        direct(Verb::Bookmarks),
+    ] {
+        assert!(batch
+            .apply(&mut wheel, |action| (action == &blocked)
+                .then(|| "不可用".into()))
+            .is_err());
+        assert_eq!(wheel, original);
+    }
+    wheel.app_overrides[0].slots.reverse();
+    let stale = wheel.clone();
+    assert!(batch.apply(&mut wheel, |_| None).is_err());
+    assert_eq!(wheel, stale);
+}
+
+impl crate::Workspace {
+    /// 只由临时目录的隐藏 GPUI 窗口调用。包含一个不参与替换的独立应用。
+    pub(in crate::reflex_home::direct) fn check_common_saves(
+        &mut self,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let path = crate::settings::path();
+        let previous = std::fs::read(&path).unwrap();
+        let mut copy = self.wheels.clone();
+        let wheel = &mut copy.wheels[0];
+        wheel.slots = vec![
+            slot("搜索选中", 1, 2),
+            slot("打开网页", 2, 4),
+            slot("书签菜单", 3, 7),
+        ];
+        wheel.app_overrides.clear();
+        for app in [
+            "chrome.exe",
+            "first.exe",
+            "@desktop",
+            "second.exe",
+            "skip.exe",
+            "third.exe",
+        ] {
+            wheel.copy_layout_to_application(None, app).unwrap();
+        }
+        wheel.app_overrides[0].slots.truncate(1);
+        let mut batch = Batch::new(wheel).unwrap();
+        assert_eq!(batch.counts(), [3, 2, 0]);
+        for index in [2, 4, 6] {
+            batch.toggle_layout(index);
+        }
+        assert_eq!(batch.counts(), [6, 5, 0]);
+        batch.toggle_kind(Kind::Bookmarks);
+        assert_eq!(batch.counts(), [6, 5, 5]);
+        let batch = Rc::new(batch);
+        copy.save_changes(&path, &self.wheels, &self.wheel_scenes)
+            .unwrap();
+        self.replace_wheels(copy.clone(), cx);
+        self.home.wheel_batch = Some(batch.clone());
+        let _ = self.wheel_batch_review(&batch, cx);
+        self.browser_connector_ui.simulate_installed(false);
+        assert!(batch.check(|a| self.action_unavailable_reason(a)).is_ok());
+        self.eaclip_changing = true;
+        assert!(self.save_wheel_batch(&batch, cx).is_err());
+        self.eaclip_changing = false;
+        self.test_data = true;
+        assert!(self.save_wheel_batch(&batch, cx).is_err());
+        self.test_data = false;
+        let stale = Rc::new((*batch).clone());
+        assert!(self.save_wheel_batch(&stale, cx).is_err());
+        assert_eq!(Wheels::load(&path).unwrap(), copy);
+        self.save_wheel_batch(&batch, cx).unwrap();
+        assert!(self.home.wheel_batch.is_none());
+        assert!(self.save_wheel_batch(&batch, cx).is_err());
+        let disk = Wheels::load(&path).unwrap();
+        assert_eq!(disk, self.wheels);
+        assert_eq!(std::fs::read(&path).unwrap(), previous);
+        let after = &disk.wheels[0];
+        assert_eq!(after.app_overrides[4], copy.wheels[0].app_overrides[4]);
+        assert_eq!(
+            after.slots[0].action,
+            ActionSpec::Selection(SearchSite::GoogleHk.action())
+        );
+        assert_eq!(
+            after.slots[1].action,
+            ActionSpec::Selection(SelectionAction::OpenLinks {})
+        );
+        assert_eq!(after.slots[2].action, direct(Verb::Bookmarks));
+        for (i, app) in after.app_overrides.iter().enumerate() {
+            if i != 4 {
+                assert_eq!(&app.slots[..], &after.slots[..app.slots.len()]);
+            }
+        }
+        self.browser_connector_ui.simulate_installed(false);
+    }
+}

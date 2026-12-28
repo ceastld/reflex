@@ -220,6 +220,10 @@ impl Workspace {
                 });
                 section = section.child(route_row(&wheel.name, summary, apply));
             }
+            if let Some(row) = self.wheel_batch_entry(wheel, count, cx) {
+                count += 1;
+                section = section.child(row);
+            }
         }
         if count == 0 {
             return None;
@@ -240,7 +244,7 @@ impl Workspace {
                 .rounded(px(12.))
                 .bg(theme::rgb(theme::ROW))
                 .child(detail_line(
-                    "原位替换轮盘动作 · 每组单独保存，保留位置和呼出组合",
+                    "原位替换轮盘动作 · 保留位置和呼出组合",
                     theme::TEXT,
                 ))
                 .children(browser)
