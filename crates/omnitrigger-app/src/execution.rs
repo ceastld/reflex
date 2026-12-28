@@ -284,7 +284,7 @@ impl CommandExecutor {
         id: u64,
         verb: crate::eaclip::Verb,
         target: Option<omnitrigger_windows::ShortcutTarget>,
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, Option<crate::eaclip::page_link::Session>), String> {
         let target = match target {
             Some(target) => target,
             None if verb.needs_target() => {
@@ -293,6 +293,17 @@ impl CommandExecutor {
             None => omnitrigger_windows::capture_shortcut_target()?,
         };
         let original = omnitrigger_windows::ScriptTarget::capture(target)?;
+        if verb == crate::eaclip::Verb::SavePageLink {
+            // 核对可能持续数分钟。此时仍允许使用剪贴板，更新和停用则核对插件全部组。
+            let (session, run) = crate::eaclip::page_link::prepare(original);
+            let invocation = self.submit_request_tracked(
+                id,
+                ExecutableAction::Host("EaClip", Box::new(run)),
+                Some(crate::eaclip::LINK_GROUP.into()),
+                None,
+            )?;
+            return Ok((invocation, Some(session)));
+        }
         self.submit_request_tracked(
             id,
             ExecutableAction::Host(
@@ -310,6 +321,7 @@ impl CommandExecutor {
             Some(crate::eaclip::GROUP.into()),
             None,
         )
+        .map(|invocation| (invocation, None))
     }
 
     pub fn submit_plugin(
@@ -795,8 +807,13 @@ mod tests {
     fn eaclip_capture_never_falls_back_to_the_current_foreground() {
         use crate::eaclip::Verb;
         let executor = CommandExecutor::new();
-        for verb in [Verb::FileMenu, Verb::CollectSelection, Verb::CollectPage] {
-            let error = executor.submit_eaclip(42, verb, None).unwrap_err();
+        for verb in [
+            Verb::FileMenu,
+            Verb::CollectSelection,
+            Verb::CollectPage,
+            Verb::SavePageLink,
+        ] {
+            let error = executor.submit_eaclip(42, verb, None).err().unwrap();
             assert!(error.contains("原窗口"));
             assert!(!executor.is_running(42));
         }
@@ -1233,6 +1250,46 @@ mod tests {
             .submit_request(7, ExecutableAction::Shortcut(Box::new(|| Ok(()))), None)
             .unwrap();
         assert_eq!(terminal(&executor, 7), ExecutionOutcome::ShortcutSent);
+    }
+
+    #[test]
+    fn link_review_and_clipboard_reserve_independent_groups_until_their_own_receipts() {
+        use crate::eaclip::{GROUP, ID, LINK_GROUP};
+        let executor = CommandExecutor::new();
+        let (send, receive) = std::sync::mpsc::channel();
+        let review = ExecutableAction::Host(
+            "EaClip",
+            Box::new(move || {
+                receive.recv_timeout(Duration::from_secs(8)).unwrap();
+                Ok("已核对")
+            }),
+        );
+        executor
+            .submit_request(1, review, Some(LINK_GROUP.into()))
+            .unwrap();
+        let call = || ExecutableAction::Host("EaClip", Box::new(|| Ok("已接收")));
+        assert!(executor
+            .submit_request(2, call(), Some(LINK_GROUP.into()))
+            .is_err());
+        executor
+            .submit_request(2, call(), Some(GROUP.into()))
+            .unwrap();
+        let wait = || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Ok(event) = executor.try_recv() {
+                    return event.id;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        assert_eq!(wait(), 2);
+        assert!(executor.is_plugin_running(ID) && executor.is_group_running(LINK_GROUP));
+        assert!(!executor.is_group_running(GROUP));
+        send.send(()).unwrap();
+        assert_eq!(wait(), 1);
+        assert!(!executor.is_plugin_running(ID));
     }
 
     #[test]

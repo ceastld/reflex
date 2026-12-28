@@ -13,6 +13,7 @@ use super::{title_rank, Destination};
 pub(super) struct EaClipShortcuts {
     clipboard: bool,
     files: bool,
+    page_link: bool,
 }
 
 impl EaClipShortcuts {
@@ -21,6 +22,7 @@ impl EaClipShortcuts {
         Self {
             clipboard: available(Verb::ClipToggle),
             files: available(Verb::FileMenu),
+            page_link: available(Verb::SavePageLink),
         }
     }
 
@@ -35,6 +37,7 @@ impl EaClipShortcuts {
                 Verb::ClipToggle
             }
             "文件菜单" | "wjcd" if self.files => Verb::FileMenu,
+            "收藏网页链接" | "wysc" if self.page_link => Verb::SavePageLink,
             _ => return None,
         };
         let wanted = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
@@ -345,7 +348,11 @@ mod tests {
         plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
         let mut index = shortcut_index(&plugins, false);
         let original = shortcut_index(&plugins, true);
-        for (query, verb) in [("JtB", Verb::ClipToggle), ("WJCD", Verb::FileMenu)] {
+        for (query, verb) in [
+            ("JtB", Verb::ClipToggle),
+            ("WJCD", Verb::FileMenu),
+            ("WySc", Verb::SavePageLink),
+        ] {
             assert!(matches!(destinations(&index, query).as_slice(),
                 [Destination::RunAction { action, .. }]
                     if action.as_ref() == &ActionSpec::Plugin(PluginActionRef::eaclip(verb))));
@@ -355,6 +362,9 @@ mod tests {
             "wjc",
             "jtbx",
             "wjcd 1",
+            "wysc 1",
+            "动作: wysc",
+            "网页收藏",
             "剪贴板查看器",
             "剪贴板:",
             "剪贴板：jtb",
@@ -389,7 +399,7 @@ mod tests {
                 destinations(index, "剪贴板")[0],
                 Destination::Page(Page::TextHistory)
             );
-            for query in ["jtb", "wjcd"] {
+            for query in ["jtb", "wjcd", "wysc"] {
                 assert!(matches!(index.results(query), Results::ApplicationsLoading));
             }
         }

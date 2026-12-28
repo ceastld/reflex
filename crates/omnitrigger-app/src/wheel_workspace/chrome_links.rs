@@ -10,12 +10,29 @@ use crate::{
 pub(super) const PAGE_ONLY: &str = "此布局不适用，请在 Chrome 布局中配置当前网页操作。";
 pub(crate) const BOOKMARK_HINT: &str =
     "书签菜单需要浏览器连接器和扩展的书签权限。多个配置在线时，请在 EaClip 选择“书签来源”。";
+pub(crate) const SAVE_LINK_HINT: &str =
+    "通过连接器读取 Chrome 普通网页。在 Reflex 核对标题、网址和收藏文件夹，点“保存链接”才写入 EaClip。";
+pub(crate) const PAGE_TEXT_HINT: &str =
+    "通过连接器将 Chrome 普通网页标题和网址交给 EaClip，作为文字草稿手动保存。";
+
+pub(crate) fn eaclip_hint(verb: Verb) -> Option<&'static str> {
+    match verb {
+        Verb::Bookmarks => Some(BOOKMARK_HINT),
+        Verb::CollectPage => Some(PAGE_TEXT_HINT),
+        Verb::SavePageLink => Some(SAVE_LINK_HINT),
+        _ => None,
+    }
+}
+
+pub(super) fn page_collection(verb: Verb) -> bool {
+    matches!(verb, Verb::CollectPage | Verb::SavePageLink)
+}
 
 pub(crate) fn needs_chrome_page(action: &ActionSpec) -> bool {
     match action {
         ActionSpec::Browser(browser) => browser.command.needs_target(),
         ActionSpec::Plugin(reference) => {
-            Verb::from_wheel_action(reference) == Some(Verb::CollectPage)
+            Verb::from_wheel_action(reference).is_some_and(page_collection)
         }
         _ => false,
     }
@@ -24,7 +41,7 @@ pub(crate) fn needs_chrome_page(action: &ActionSpec) -> bool {
 pub(crate) fn uses_connector(action: &ActionSpec) -> bool {
     matches!(action, ActionSpec::Browser(_))
         || matches!(action, ActionSpec::Plugin(reference)
-            if matches!(Verb::from_wheel_action(reference), Some(Verb::CollectPage | Verb::Bookmarks)))
+            if Verb::from_wheel_action(reference).is_some_and(|verb| page_collection(verb) || verb == Verb::Bookmarks))
 }
 
 pub(super) fn is_other_app(process: &str) -> bool {
@@ -178,7 +195,7 @@ mod tests {
             .iter()
             .chain([&INCOGNITO, &BLANK])
             .map(PageChoice::action)
-            .chain([plugin(Verb::CollectPage)])
+            .chain([plugin(Verb::CollectPage), plugin(Verb::SavePageLink)])
         {
             assert!(uses_connector(&action) && needs_chrome_page(&action));
             assert_eq!(layout_mismatch(None, &action), None);
@@ -263,6 +280,7 @@ mod tests {
                 BLANK.action(),
                 INCOGNITO.action(),
                 ActionSpec::Plugin(PluginActionRef::eaclip(Verb::CollectPage)),
+                ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SavePageLink)),
             ] {
                 assert_eq!(
                     scope_mismatch(Some(&scope), &scenes, &action),

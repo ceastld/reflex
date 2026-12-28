@@ -1113,7 +1113,12 @@ impl PluginManifest {
                 (Runner::EaClip { verb }, None) if expected_id == eaclip::ID => {
                     action.id == verb.id()
                         && action.version == 1
-                        && action.concurrency.group == "window"
+                        && action.concurrency.group
+                            == if *verb == Verb::SavePageLink {
+                                "link"
+                            } else {
+                                "window"
+                            }
                 }
                 _ => false,
             };
@@ -1448,6 +1453,7 @@ mod tests {
             (Verb::Reopen, "reopen", "重开", 82),
             (Verb::CollectSelection, "collect-selection", "选中收藏", 83),
             (Verb::CollectPage, "collect-page", "网页收藏", 68),
+            (Verb::SavePageLink, "save-page-link", "收藏网页链接", 80),
         ] {
             let mut action = PluginActionRef::eaclip(verb);
             assert_eq!(action.action_id, id);
@@ -1468,7 +1474,11 @@ mod tests {
             assert!(enabled.resolve(&action).is_err());
             assert_eq!(
                 enabled.concurrency_group(&action).as_deref(),
-                Some(eaclip::GROUP)
+                Some(if verb == Verb::SavePageLink {
+                    eaclip::LINK_GROUP
+                } else {
+                    eaclip::GROUP
+                })
             );
             let draft = disabled.default_trigger(&action, 42).unwrap();
             assert_eq!(draft.id, 42);

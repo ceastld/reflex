@@ -920,6 +920,7 @@ struct Workspace {
     quick_search: Option<WindowHandle<quick_search::QuickSearch>>,
     search_invocations: std::collections::HashSet<u64>,
     direct_feedback: direct_feedback::Pending,
+    link_review: Option<(u64, HitSource, eaclip::page_link::Session)>,
     quick_search_recent: quick_search::RecentSearch,
     panel_prepared: bool,
     /// 已向输入采集登记的面板窗口；面板收起后撤销。
@@ -1482,6 +1483,7 @@ impl Workspace {
             quick_search: None,
             search_invocations: Default::default(),
             direct_feedback: Default::default(),
+            link_review: None,
             quick_search_recent: if mode.owns_input_engine() {
                 quick_search::RecentSearch::from_bindings_path(&settings::path())
             } else {
@@ -1938,6 +1940,9 @@ impl Workspace {
         changed |= self.poll_script_editor();
         changed |= self.poll_browser_actions(cx);
         changed |= self.poll_selection(cx);
+        if let Some((_, _, session)) = &mut self.link_review {
+            session.poll(cx);
+        }
         for _ in 0..64 {
             let Ok(event) = self.local_executor.try_recv() else {
                 break;
@@ -2113,6 +2118,7 @@ impl Workspace {
                 )
                 && self.search_invocations.remove(&event.id);
             if !from_shortcut_executor {
+                self.finish_link_review(&event, cx);
                 if let Some(notice) = self.direct_feedback.host_reply(&event) {
                     self.direct_notice(notice, cx);
                 }

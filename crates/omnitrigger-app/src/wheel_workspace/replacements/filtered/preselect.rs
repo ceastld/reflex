@@ -30,10 +30,10 @@ impl<'a, 'w> PresetChoices<'a, 'w> {
     }
 }
 
-// 网页收藏会把标题和网址交给插件。通用格即使允许 Chrome，也留给用户手选。
+// 链接与文字草稿都使用原 Chrome 网页。通用格即使允许 Chrome，也留给用户手选。
 // 非 Chrome 专属布局和场景仍由 group.mismatch 统一检查。
 pub(super) fn allows_layout(group: &ExternalGroup, action: &ActionSpec) -> bool {
-    eaclip_choice(action) != Some(Verb::CollectPage)
+    !eaclip_choice(action).is_some_and(chrome_links::page_collection)
         || group.cells.iter().all(|cell| cell.layout != 0)
 }
 
@@ -153,7 +153,9 @@ impl Draft {
                 continue;
             };
             let count = counts[i].get_or_insert(0);
-            if WHEEL_VERBS[i] == Verb::CollectPage && !page_in_scope(layout, slot, scenes, true) {
+            if chrome_links::page_collection(WHEEL_VERBS[i])
+                && !page_in_scope(layout, slot, scenes, true)
+            {
                 continue;
             }
             *count += 1;
@@ -329,7 +331,7 @@ impl Workspace {
             }
             match result {
                 Ok(0) if kind == PresetKind::EaClip => {
-                    self.status = "没有可预选的 EaClip 动作。请检查格名和插件状态，网页收藏还需要 Chrome 专属布局和浏览器连接器。".into()
+                self.status = "没有可预选的 EaClip 动作。请检查格名和插件状态，网页链接和文字草稿还需要 Chrome 专属布局和浏览器连接器。".into()
                 }
                 Ok(0) => {
                     self.status =

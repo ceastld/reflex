@@ -138,6 +138,53 @@ fn changing_site_unchecks_only_an_exact_non_scene_duplicate() {
 }
 
 #[test]
+fn page_link_and_text_draft_are_distinct_and_switch_per_destination() {
+    let mut wheels = existing();
+    let slots = &mut wheels.wheels[0].app_overrides[1].slots;
+    slots[0].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::CollectPage));
+    slots[3].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SavePageLink));
+    let mut picker = Picker::new(&wheels.wheels[0], None, CHROME.into(), false);
+    let choice = &picker.choices()[10];
+    assert_eq!(choice.page_collection(), Some(Verb::SavePageLink));
+    assert_eq!(picker.reminder(choice), Some("场景已有"));
+    assert!(!picker.picks()[10]);
+    picker.toggle(10);
+    let (mut proposed, _, _) = picker.proposal(&wheels, &[]).unwrap();
+    let added = proposed.wheels[0].app_overrides[1]
+        .slots
+        .split_off(picker.original().len());
+    assert_choices(&picker, &added, &[10]);
+    assert_eq!(proposed, wheels);
+
+    picker.set_page_collection(Verb::CollectPage);
+    assert_eq!(picker.reminder(&picker.choices()[10]), Some("已有"));
+    assert_eq!(picker.count(), 0);
+    picker.separate = true;
+    assert_eq!(
+        picker.choices()[10].page_collection(),
+        Some(Verb::SavePageLink)
+    );
+    picker.set_page_collection(Verb::CollectPage);
+    assert!(!picker.picks()[10]);
+    picker.toggle(10);
+    let (mut proposed, _, _) = picker.proposal(&wheels, &[]).unwrap();
+    let fresh = proposed.wheels.pop().unwrap();
+    let draft = &fresh.app_overrides[0].slots[4];
+    assert_eq!(draft.label, Verb::CollectPage.wheel_label());
+    assert_eq!(
+        draft.action,
+        ActionSpec::Plugin(PluginActionRef::eaclip(Verb::CollectPage))
+    );
+    assert_eq!(proposed, wheels);
+    picker.separate = false;
+    assert_eq!(
+        picker.choices()[10].page_collection(),
+        Some(Verb::CollectPage)
+    );
+    assert_eq!(picker.count(), 0);
+}
+
+#[test]
 fn switching_targets_preserves_picks_and_new_wheel_uses_no_source_actions_or_old_binding() {
     let mut wheels = existing();
     let mut other = Wheels::default().wheels.remove(0);

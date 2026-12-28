@@ -603,7 +603,7 @@ impl Workspace {
                 let verbs = draft.eaclip_matches(&self.wheel_scenes);
                 if verbs.iter().any(|(_, n)| *n == 0) {
                     panel = panel.child(
-                        caption("网页收藏只预选允许 Chrome 的专属格，通用格可手选。").w_full(),
+                        caption("两种网页收藏只预选允许 Chrome 的专属格，通用格可手选。").w_full(),
                     );
                 }
                 if verbs.iter().any(|(_, n)| *n > 0) {
@@ -653,7 +653,7 @@ impl Workspace {
                 waiting += offers.waiting;
                 let description = if kind == PresetKind::EaClip {
                     if offers.ready > 0 && offers.connector {
-                        format!("网页收藏 · 待准备浏览器连接器 {} 格", offers.waiting)
+                        format!("收藏网页 · 待准备浏览器连接器 {} 格", offers.waiting)
                     } else {
                         format!("EaClip · 暂不可选 {} 格", offers.waiting)
                     }

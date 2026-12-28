@@ -1163,6 +1163,50 @@ fn preset_review_rejects_changed_candidate_source_and_lost_connector() {
 }
 
 #[test]
+fn link_and_draft_presets_follow_each_chrome_cell_without_spreading_to_other_layouts() {
+    let (mut wheels, _) = fixture();
+    let wheel = &mut wheels.wheels[0];
+    for slots in std::iter::once(&mut wheel.slots)
+        .chain(wheel.app_overrides.iter_mut().map(|app| &mut app.slots))
+    {
+        slots[4].label = "收藏网页链接".into();
+        slots[4].action = slots[2].action.clone();
+    }
+    let scenes = CompiledScenes::default();
+    let catalog = Catalog::new(&wheels, &[]);
+    let all = ReplacementScope::All;
+    let mut draft = Draft::new(&wheels, 0, all.clone(), &[]).unwrap();
+    assert_eq!(
+        draft.eaclip_matches(&scenes),
+        [(Verb::CollectPage, 1), (Verb::SavePageLink, 1)]
+    );
+    let kind = PresetKind::EaClip;
+    assert_eq!(
+        draft
+            .pending_presets(kind, &catalog, &scenes, |_| true)
+            .ready,
+        2
+    );
+    assert_eq!(
+        draft.preselect(kind, &catalog, &scenes, |_| true).unwrap(),
+        2
+    );
+    let mut expected = wheels.wheels[0].clone();
+    expected.id.clone_from(&draft.id);
+    expected.name.clone_from(&draft.name);
+    let slots = &mut expected.app_overrides[0].slots;
+    slots[2].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::CollectPage));
+    slots[4].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SavePageLink));
+    assert_eq!(build(&draft, &wheels, &[]).unwrap(), expected);
+    draft.step = Step::Review;
+    assert!(draft
+        .build(&wheels, 0, &all, &[], &scenes, |action| {
+            (eaclip_choice(action) == Some(Verb::SavePageLink)).then(|| "链接不可用".into())
+        })
+        .is_err());
+}
+
+#[test]
 fn eaclip_presets_require_exact_commands_and_recheck_availability() {
     let names = [
         ("新建笔记", Verb::NewNote),

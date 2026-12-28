@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn only_page_collection_and_bookmarks_overlap_with_the_connector() {
         use Kind::{All, Connector, EaClip, Plugin};
-        for verb in [Verb::Bookmarks, Verb::CollectPage] {
+        for verb in [Verb::Bookmarks, Verb::CollectPage, Verb::SavePageLink] {
             let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
             assert!(check(action, &[All, EaClip, Connector]).contains(verb.wheel_label()));
         }

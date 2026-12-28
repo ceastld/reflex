@@ -399,13 +399,9 @@ fn eaclip_summary(verb: Verb) -> &'static str {
         Verb::SearchFavorites => "在聚合搜索中只查找 EaClip 收藏",
         Verb::OpenFavorites => "打开 EaClip 收藏页并聚焦搜索框，可能沿用上次的文件夹",
         Verb::FileMenu => "打开 EaClip 文件菜单，在资源管理器或 Windows 桌面会附带选中路径",
-        Verb::Bookmarks => chrome_links::BOOKMARK_HINT,
         Verb::Reopen => "按 EaClip 偏好设置中的默认方式重开",
         Verb::CollectSelection => "将选中文本交给 EaClip，核对后保存",
-        Verb::CollectPage => {
-            "通过浏览器连接器将 Chrome 普通网页的标题和网址交给 EaClip，核对文字草稿后保存"
-        }
-        _ => verb.wheel_label(),
+        _ => chrome_links::eaclip_hint(verb).unwrap_or_else(|| verb.wheel_label()),
     }
 }
 
@@ -1341,8 +1337,14 @@ mod tests {
     fn an_incompatible_layout_blocks_the_whole_group_but_keeps_its_preview() {
         let scenes = CompiledScenes::default();
         for process in ["msedge.exe", "@desktop"] {
-            for name in ["网页收藏", "获取网址", "超链接md", "超链接两行", "空白页"]
-            {
+            for name in [
+                "网页收藏",
+                "收藏网页链接",
+                "获取网址",
+                "超链接md",
+                "超链接两行",
+                "空白页",
+            ] {
                 let mut wheels = plugin_wheel(name);
                 let wheel = &mut wheels.wheels[0];
                 wheel
@@ -1490,6 +1492,7 @@ mod tests {
             ("重开", Verb::Reopen),
             ("选中收藏", Verb::CollectSelection),
             ("网页收藏", Verb::CollectPage),
+            ("收藏网页链接", Verb::SavePageLink),
         ] {
             let mut wheels = plugin_wheel(name);
             let original = wheels.clone();

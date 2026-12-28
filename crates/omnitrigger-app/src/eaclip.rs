@@ -1,5 +1,7 @@
 //! EaClip 只通过宿主的本机接口接收动作。启动宿主和提交动作是两件事。
+mod link_review;
 mod package;
+pub(crate) mod page_link;
 mod registered;
 mod ui;
 pub(crate) use package::{installed, prepare, Operation, Prepared};
@@ -15,6 +17,7 @@ use std::{
 
 pub(crate) const ID: &str = "eaclip";
 pub(crate) const GROUP: &str = "eaclip/window";
+pub(crate) const LINK_GROUP: &str = "eaclip/link";
 const PORT: u16 = 28965;
 const EXE: &str = "cliphost-app.exe";
 pub(crate) const EDIT_PENDING: &str = "请先在 EaClip 中保存或取消编辑，再从其他窗口使用此动作。";
@@ -37,11 +40,12 @@ pub(crate) enum Verb {
     Reopen,
     CollectSelection,
     CollectPage,
+    SavePageLink,
 }
 
 pub(crate) const HISTORY_VERBS: [Verb; 2] = [Verb::ClipToggle, Verb::SearchToggle];
 
-pub(crate) const WHEEL_VERBS: [Verb; 8] = [
+pub(crate) const WHEEL_VERBS: [Verb; 9] = [
     Verb::NewNote,
     Verb::SearchFavorites,
     Verb::OpenFavorites,
@@ -50,6 +54,7 @@ pub(crate) const WHEEL_VERBS: [Verb; 8] = [
     Verb::Reopen,
     Verb::CollectSelection,
     Verb::CollectPage,
+    Verb::SavePageLink,
 ];
 
 impl Verb {
@@ -80,6 +85,7 @@ impl Verb {
             Self::Reopen => "reopen",
             Self::CollectSelection => "collect-selection",
             Self::CollectPage => "collect-page",
+            Self::SavePageLink => "save-page-link",
         }
     }
 
@@ -95,6 +101,7 @@ impl Verb {
             Self::Reopen => "重开",
             Self::CollectSelection => "选中收藏",
             Self::CollectPage => "网页收藏",
+            Self::SavePageLink => "收藏网页链接",
         }
     }
 
@@ -108,7 +115,7 @@ impl Verb {
     pub(crate) fn needs_target(self) -> bool {
         matches!(
             self,
-            Self::CollectSelection | Self::CollectPage | Self::FileMenu
+            Self::CollectSelection | Self::CollectPage | Self::FileMenu | Self::SavePageLink
         )
     }
 
@@ -456,6 +463,9 @@ fn stop_for_update(dir: &Path) -> Result<bool, String> {
 }
 
 pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
+    if verb == Verb::SavePageLink {
+        return Err("请先在 Reflex 核对网页链接。".into());
+    }
     let capture = verb.needs_target();
     if capture {
         target.ensure_foreground()?;

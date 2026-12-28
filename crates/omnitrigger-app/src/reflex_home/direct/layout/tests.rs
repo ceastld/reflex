@@ -66,9 +66,9 @@ fn each_layout_converts_in_place_in_either_order_without_touching_scene_override
         ("超链接两行", 5),
         ("获取网址", 3),
         ("重开", 2),
-        ("其他操作", 6),
+        ("网页收藏", 6),
     ]);
-    for (app, index) in [(CHROME, 0), (DESKTOP, 1)] {
+    for (app, index) in [(CHROME, 0), (DESKTOP, 1), (CHROME, 7)] {
         let slots = &mut original.app_overrides[app].slots;
         slots.push(WheelSlot {
             scene: Some("work".into()),
@@ -78,8 +78,8 @@ fn each_layout_converts_in_place_in_either_order_without_touching_scene_override
     }
     original.validate().unwrap();
     for order in [
-        [Target::Chrome, Target::Desktop],
-        [Target::Desktop, Target::Chrome],
+        [Target::Chrome, Target::Desktop, Target::ChromeLink],
+        [Target::ChromeLink, Target::Desktop, Target::Chrome],
     ] {
         let mut wheel = original.clone();
         let mut expected = original.clone();
@@ -93,6 +93,10 @@ fn each_layout_converts_in_place_in_either_order_without_touching_scene_override
                     slots[4].action = browser(BrowserCommand::CopyTitleUrl);
                     slots[5].action = browser(BrowserCommand::CopyUrl);
                     5
+                }
+                Target::ChromeLink => {
+                    expected.app_overrides[CHROME].slots[7].action = direct(Verb::SavePageLink);
+                    1
                 }
                 Target::Desktop => {
                     for i in [1, 6] {
@@ -110,8 +114,34 @@ fn each_layout_converts_in_place_in_either_order_without_touching_scene_override
             assert_eq!(wheel, expected);
         }
         assert!(LayoutPlan::new(&wheel, Target::Chrome).is_none());
+        assert!(LayoutPlan::new(&wheel, Target::ChromeLink).is_none());
         assert!(LayoutPlan::new(&wheel, Target::Desktop).is_none());
     }
+}
+
+#[test]
+fn page_links_require_unambiguous_legacy_calls_and_leave_text_drafts_alone() {
+    let mut wheel = fixture(&[
+        ("网页收藏", 1),
+        ("网页收藏", 2),
+        ("获取网址", 1),
+        ("空白页", 3),
+    ]);
+    assert!(LayoutPlan::new(&wheel, Target::ChromeLink).is_none());
+    assert_eq!(LayoutPlan::new(&wheel, Target::Chrome).unwrap().len(), 1);
+    wheel.app_overrides[CHROME].slots[2].action = external(4);
+    assert!(LayoutPlan::new(&wheel, Target::ChromeLink).is_none());
+    wheel.app_overrides[CHROME].slots[1].action = direct(Verb::CollectPage);
+    let plan = LayoutPlan::new(&wheel, Target::ChromeLink).unwrap();
+    assert_eq!(plan.len(), 1);
+    let mut expected = wheel.clone();
+    assert!(plan
+        .apply(&mut wheel, |_| Some("连接器不可用".into()))
+        .is_err());
+    assert_eq!(wheel, expected);
+    plan.apply(&mut wheel, |_| None).unwrap();
+    expected.app_overrides[CHROME].slots[0].action = direct(Verb::SavePageLink);
+    assert_eq!(wheel, expected);
 }
 
 #[test]
@@ -204,20 +234,24 @@ impl Workspace {
             ("超链接两行", 4),
             ("重开", 5),
             ("重开", 5),
+            ("网页收藏", 6),
         ]);
         copy.save_changes(&path, &self.wheels, &self.wheel_scenes)
             .unwrap();
         self.replace_wheels(copy.clone(), cx);
         let chrome = LayoutPlan::new(&copy.wheels[0], Target::Chrome).unwrap();
+        let link = LayoutPlan::new(&copy.wheels[0], Target::ChromeLink).unwrap();
         let desktop = LayoutPlan::new(&copy.wheels[0], Target::Desktop).unwrap();
         assert_eq!((chrome.len(), desktop.len()), (4, 2));
         assert!(self.home_wheel_routes(cx).is_some());
         assert!(self.save_direct_layout(&chrome, cx).is_err());
+        assert!(self.save_direct_layout(&link, cx).is_err());
         assert_eq!(Wheels::load(&path).unwrap(), copy);
         self.browser_connector_ui.simulate_installed(true);
         self.test_data = true;
         assert!(self.home_wheel_routes(cx).is_none());
         assert!(self.save_direct_layout(&chrome, cx).is_err());
+        assert!(self.save_direct_layout(&link, cx).is_err());
         self.test_data = false;
         let mut other = copy.clone();
         other.wheels[0].name = "另一个窗口修改".into();
@@ -239,7 +273,17 @@ impl Workspace {
         );
         let desktop = LayoutPlan::new(&latest.wheels[0], Target::Desktop).unwrap();
         self.save_direct_layout(&desktop, cx).unwrap();
-        assert_eq!(Wheels::load(&path).unwrap(), self.wheels);
+        assert!(self.save_direct_layout(&link, cx).is_err());
+        let mut expected = self.wheels.clone();
+        let link = LayoutPlan::new(&expected.wheels[0], Target::ChromeLink).unwrap();
+        self.eaclip_changing = true;
+        assert!(self.save_direct_layout(&link, cx).is_err());
+        self.eaclip_changing = false;
+        assert_eq!(Wheels::load(&path).unwrap(), expected);
+        self.save_direct_layout(&link, cx).unwrap();
+        expected.wheels[0].app_overrides[CHROME].slots[6].action = direct(Verb::SavePageLink);
+        assert_eq!(self.wheels, expected);
+        assert_eq!(Wheels::load(&path).unwrap(), expected);
         assert!(self.home_wheel_routes(cx).is_none());
         self.browser_connector_ui.simulate_installed(false);
     }

@@ -44,7 +44,9 @@ impl Workspace {
             .plugins
             .eaclip_verb(reference, self.test_data)
             .map_err(|e| e.to_string())?;
-        if verb == Verb::CollectPage && !self.browser_connector_ui.installed() {
+        if matches!(verb, Verb::CollectPage | Verb::SavePageLink)
+            && !self.browser_connector_ui.installed()
+        {
             return Err("网页收藏需要浏览器连接器，请先在扩展页安装。".into());
         }
         Ok(verb)
@@ -72,9 +74,13 @@ impl Workspace {
                 }
                 return Ok(());
             }
-            let invocation = self.executor.submit_eaclip(id, verb, target)?;
-            self.direct_feedback
-                .host_accepted(id, invocation, verb, source);
+            let (invocation, review) = self.executor.submit_eaclip(id, verb, target)?;
+            if let Some(session) = review {
+                self.link_review = Some((invocation, source, session));
+            } else {
+                self.direct_feedback
+                    .host_accepted(id, invocation, verb, source);
+            }
             self.action_error = None;
             self.record_action_status(id, format!("正在请求 EaClip · {}…", verb.wheel_label()));
             Ok(())
@@ -579,6 +585,8 @@ fn isolated_extension_ui() {
                         .is_some());
                     let page = PluginActionRef::eaclip(Verb::CollectPage);
                     assert!(v.eaclip_verb(&page).unwrap_err().contains("连接器"));
+                    let link = PluginActionRef::eaclip(Verb::SavePageLink);
+                    assert!(v.eaclip_verb(&link).unwrap_err().contains("连接器"));
                     v.choose_wheel_application("code.exe", cx);
                     v.copy_wheel_layout(false, cx);
                     v.select_wheel_cell((1, 3), cx);

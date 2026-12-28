@@ -1664,17 +1664,17 @@ impl Workspace {
         verbs.extend(WHEEL_VERBS);
         if self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome) {
             verbs.sort_by_key(|verb| match verb {
-                Verb::CollectPage => 0,
-                Verb::CollectSelection => 1,
-                _ => 2,
+                Verb::SavePageLink => 0,
+                Verb::CollectPage => 1,
+                Verb::CollectSelection => 2,
+                _ => 3,
             });
         }
         for (index, verb) in verbs.into_iter().enumerate() {
             let reference = crate::plugins::PluginActionRef::eaclip(verb);
             let reason = self.wheel_editor_unavailable(&ActionSpec::Plugin(reference));
             let enabled = can_edit && ready && reason.is_none();
-            let hint = reason
-                .or_else(|| (verb == Verb::Bookmarks).then(|| chrome_links::BOOKMARK_HINT.into()));
+            let hint = reason.or_else(|| chrome_links::eaclip_hint(verb).map(str::to_owned));
             let button = small(button(
                 ("wheel-eaclip", index as u64),
                 verb.wheel_label(),
@@ -1694,7 +1694,7 @@ impl Workspace {
             })
             .when(ready && !self.test_data, |el| {
                 el.child(caption(
-                    "网页收藏仅适用于 Chrome 普通网页。书签菜单需扩展的书签权限。",
+                    "Chrome 普通网页可存为链接，“网页收藏”则生成文字草稿。书签菜单需扩展的书签权限。",
                 ))
             })
     }
@@ -1978,8 +1978,12 @@ impl Workspace {
             .flex_col()
             .gap(px(18.))
             .child(label(place))
-            .when(inherited, |el| el.child(caption("沿用格。改名或更换会新增当前场景的专属格。")))
-            .when(!inherited && scene.is_some(), |el| el.child(caption("场景专属格。移除后恢复原布局。")))
+            .when(inherited, |el| {
+                el.child(caption("沿用格。改名或更换会新增当前场景的专属格。"))
+            })
+            .when(!inherited && scene.is_some(), |el| {
+                el.child(caption("场景专属格。移除后恢复原布局。"))
+            })
             .child(
                 div()
                     .flex()
@@ -2009,17 +2013,14 @@ impl Workspace {
                                     .truncate()
                                     .child(action_text(&slot.action)),
                             )
-                            .when_some(
-                                self.wheel_editor_unavailable(&slot.action),
-                                |el, error| {
-                                    el.child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(rgb(theme::RECORD))
-                                            .child(error),
-                                    )
-                                },
-                            ),
+                            .when_some(self.wheel_editor_unavailable(&slot.action), |el, error| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(theme::RECORD))
+                                        .child(error),
+                                )
+                            }),
                     )
                     .child(
                         small(button(
@@ -2036,9 +2037,14 @@ impl Workspace {
                     ),
             )
             .when_some(setup, |el, setup| el.child(setup))
-            .when(matches!(&slot.action, ActionSpec::Plugin(reference)
-                if crate::eaclip::Verb::from_wheel_action(reference) == Some(crate::eaclip::Verb::Bookmarks)),
-                |el| el.child(caption(chrome_links::BOOKMARK_HINT)))
+            .when_some(
+                match &slot.action {
+                    ActionSpec::Plugin(reference) => crate::eaclip::Verb::from_reference(reference)
+                        .and_then(chrome_links::eaclip_hint),
+                    _ => None,
+                },
+                |el, hint| el.child(caption(hint)),
+            )
             .when_some(
                 match &slot.action {
                     ActionSpec::Selection(action) => Some(action),
@@ -2049,41 +2055,53 @@ impl Workspace {
                     let SelectionAction::SearchOrOpenFile { .. } = action else {
                         return el.child(caption(action.description()));
                     };
-                    let draft = SelectionAction::SearchOrOpenFile { url: self.wheel_search_url.read(cx).text() };
+                    let draft = SelectionAction::SearchOrOpenFile {
+                        url: self.wheel_search_url.read(cx).text(),
+                    };
                     let current = SearchSite::of(&draft);
                     let hint = if &draft == action {
                         caption(action.description())
                     } else if let Err(reason) = draft.validate() {
                         caption(reason).text_color(rgb(theme::RECORD))
                     } else {
-                        caption(format!("尚未保存。保存后{}", draft.description())).text_color(rgb(theme::ACCENT_2))
+                        caption(format!("尚未保存。保存后{}", draft.description()))
+                            .text_color(rgb(theme::ACCENT_2))
                     };
                     el.child(hint.w_full())
-                            .when(can_edit, |el| el.child(Self::search_site_tabs(
-                                "wheel-search-site", current, cx, move |this, site, cx| {
-                                    if this.wheel_cell == Some((ring, sector)) && this.wheels_error.is_none() {
-                                        this.wheel_search_url.update(cx, |input, cx| input.set_text(site.template(), cx));
+                        .when(can_edit, |el| {
+                            el.child(Self::search_site_tabs(
+                                "wheel-search-site",
+                                current,
+                                cx,
+                                move |this, site, cx| {
+                                    if this.wheel_cell == Some((ring, sector))
+                                        && this.wheels_error.is_none()
+                                    {
+                                        this.wheel_search_url.update(cx, |input, cx| {
+                                            input.set_text(site.template(), cx)
+                                        });
                                     }
                                 },
-                            )))
-                            .child(Self::input_field(
-                                "搜索网址",
-                                &self.wheel_search_url,
-                                Some("用 %s 表示搜索词，保存后生效。"),
                             ))
-                            .child(
-                                small(button(
-                                    "save-wheel-search",
-                                    "保存搜索网址",
-                                    Tone::Secondary,
-                                    can_edit,
-                                ))
-                                .when(can_edit, |el| {
-                                    el.on_click(
-                                        cx.listener(|this, _, _, cx| this.save_wheel_search(cx)),
-                                    )
-                                }),
-                            )
+                        })
+                        .child(Self::input_field(
+                            "搜索网址",
+                            &self.wheel_search_url,
+                            Some("用 %s 表示搜索词，保存后生效。"),
+                        ))
+                        .child(
+                            small(button(
+                                "save-wheel-search",
+                                "保存搜索网址",
+                                Tone::Secondary,
+                                can_edit,
+                            ))
+                            .when(can_edit, |el| {
+                                el.on_click(
+                                    cx.listener(|this, _, _, cx| this.save_wheel_search(cx)),
+                                )
+                            }),
+                        )
                 },
             )
             .when(local, |el| {

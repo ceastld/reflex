@@ -93,9 +93,11 @@ fn isolated_eaclip_search() {
                 // 仅在建立索引时模拟日常插件。输入搜索词不会执行任何动作。
                 let original_plugins = v.plugins.clone();
                 v.test_data = false;
+                v.browser_connector_ui.simulate_installed(true);
                 v.plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 9)));
                 let index = SearchIndex::from_workspace(v);
                 v.test_data = true;
+                v.browser_connector_ui.simulate_installed(false);
                 v.plugins = original_plugins;
                 (cx.weak_entity(), v.theme_mode, index)
             }).unwrap();
@@ -108,6 +110,7 @@ fn isolated_eaclip_search() {
                 ("JTB", Verb::ClipToggle),
                 ("文件菜单", Verb::FileMenu),
                 ("wjcd", Verb::FileMenu),
+                ("wysc", Verb::SavePageLink),
             ] {
                 search.update(cx, |v, w, cx| v.fill_query(term.to_owned(), w, cx)).unwrap();
                 search.update(cx, |v, _, _| {

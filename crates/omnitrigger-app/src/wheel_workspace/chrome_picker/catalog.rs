@@ -4,7 +4,7 @@ use crate::{
     selection_actions::SearchSite,
     wheel_workspace::{
         browser_slots,
-        chrome_links::{BLANK, INCOGNITO, LINKS},
+        chrome_links::{self, BLANK, INCOGNITO, LINKS},
         preset_action, Preset,
     },
     ActionSpec,
@@ -24,6 +24,15 @@ impl Choice {
     pub(super) fn search_site(&self) -> Option<SearchSite> {
         match &self.action {
             ActionSpec::Selection(action) => SearchSite::of(action),
+            _ => None,
+        }
+    }
+
+    pub(super) fn page_collection(&self) -> Option<Verb> {
+        match &self.action {
+            ActionSpec::Plugin(reference) => {
+                Verb::from_reference(reference).filter(|verb| chrome_links::page_collection(*verb))
+            }
             _ => None,
         }
     }
@@ -82,10 +91,7 @@ pub(super) fn choices() -> Vec<Choice> {
         add(page.label, page.action(), "Chrome 连接器", hint);
     }
     for (verb, hint) in [
-        (
-            Verb::CollectPage,
-            "通过连接器将普通网页标题和网址发给日常 EaClip，草稿需手动保存。",
-        ),
+        (Verb::SavePageLink, chrome_links::SAVE_LINK_HINT),
         (
             Verb::CollectSelection,
             "将选中纯文本发给日常 EaClip，草稿需手动保存，不改剪贴板。",
@@ -154,7 +160,7 @@ mod tests {
         }
         for (choice, verb) in choices[10..]
             .iter()
-            .zip([Verb::CollectPage, Verb::CollectSelection])
+            .zip([Verb::SavePageLink, Verb::CollectSelection])
         {
             assert_eq!(choice.group, "EaClip");
             assert_eq!(choice.label, verb.wheel_label());

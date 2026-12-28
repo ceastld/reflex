@@ -7,6 +7,8 @@ mod ui;
 
 use super::{chrome_links, filtered_identity, WheelScope};
 use crate::{
+    eaclip::Verb,
+    plugins::PluginActionRef,
     selection_actions::SearchSite,
     settings::Binding,
     wheels::{WheelDefinition, WheelSlot, Wheels},
@@ -26,7 +28,7 @@ pub(crate) struct Picker {
     input: String,
     test_data: bool,
     separate: bool,
-    // 两个目标分别保留勾选和搜索站点，切换站点前共用同一份目录。
+    // 两个目标分别保留勾选、搜索站点和网页收藏类型。
     choices: [Rc<[Choice]>; 2],
     selected: [Vec<bool>; 2],
 }
@@ -123,16 +125,36 @@ impl Picker {
     }
 
     fn set_search_site(&mut self, site: SearchSite) {
-        let Some(index) = self
-            .choices()
-            .iter()
-            .position(|c| c.search_site().is_some())
-        else {
+        self.change_choice(
+            |c| c.search_site().is_some(),
+            |c| {
+                c.action = ActionSpec::Selection(site.action());
+            },
+        );
+    }
+
+    fn set_page_collection(&mut self, verb: Verb) {
+        let hint = match verb {
+            Verb::SavePageLink => chrome_links::SAVE_LINK_HINT,
+            Verb::CollectPage => chrome_links::PAGE_TEXT_HINT,
+            _ => return,
+        };
+        self.change_choice(
+            |c| c.page_collection().is_some(),
+            |c| {
+                c.action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+                c.label = verb.wheel_label();
+                c.hint = hint;
+            },
+        );
+    }
+
+    fn change_choice(&mut self, find: impl Fn(&Choice) -> bool, update: impl FnOnce(&mut Choice)) {
+        let Some(index) = self.choices().iter().position(find) else {
             return;
         };
         let target = usize::from(self.separate);
-        Rc::make_mut(&mut self.choices[target])[index].action =
-            ActionSpec::Selection(site.action());
+        update(&mut Rc::make_mut(&mut self.choices[target])[index]);
         if self.present(&self.choices()[index]) {
             self.selected[target][index] = false;
         }

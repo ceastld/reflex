@@ -1,8 +1,8 @@
-use super::{Picker, SearchSite, SCROLL};
+use super::{chrome_links, Picker, SearchSite, Verb, SCROLL};
 use crate::{
     button, caption, icon, small, theme,
     wheel_workspace::{position_slots, view_geometry},
-    ActionSpec, Context, Div, Icon, Tone, Workspace,
+    Context, Div, Icon, Tone, Workspace,
 };
 use gpui::{div, prelude::*, px, FontWeight};
 use std::rc::Rc;
@@ -85,6 +85,33 @@ impl Workspace {
                 }
             },
         )
+    }
+
+    fn chrome_collection_modes(picker: &Rc<Picker>, current: Verb, cx: &mut Context<Self>) -> Div {
+        let mut tabs = theme::segments();
+        for (id, label, verb) in [
+            ("chrome-page-link", "收藏为链接", Verb::SavePageLink),
+            ("chrome-page-text", "文字草稿", Verb::CollectPage),
+        ] {
+            let shown = picker.clone();
+            let active = current == verb;
+            tabs = tabs.child(
+                theme::segment(id, label, active)
+                    .flex_1()
+                    .when(!active, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.recording && this.picker_shown(&shown) {
+                                if let Some(picker) = this.chrome_picker.as_mut() {
+                                    Rc::make_mut(picker).set_page_collection(verb);
+                                    this.error = None;
+                                    cx.notify();
+                                }
+                            }
+                        }))
+                    }),
+            );
+        }
+        tabs
     }
 
     fn chrome_picker_choices(&self, picker: &Rc<Picker>, cx: &mut Context<Self>) -> Div {
@@ -181,7 +208,10 @@ impl Workspace {
                 }
                 "Chrome 连接器" => Some("链接会写入剪贴板。无痕打开会重新加载网址。"),
                 "EaClip" if self.test_data => Some("测试档不连接日常 EaClip。"),
-                "EaClip" => Some("需要启用 EaClip。网页收藏还需要 Chrome 连接器。"),
+                "EaClip" if picker.present(&choices[start]) => {
+                    Some("普通格已有此网页收藏动作，切到此类型会取消勾选。")
+                }
+                "EaClip" => Some(choices[start].hint),
                 _ => None,
             };
             list = list.child(
@@ -199,6 +229,9 @@ impl Workspace {
                     .child(grid)
                     .when_some(choices[start].search_site(), |el, site| {
                         el.child(Self::chrome_search_sites(picker, site, cx))
+                    })
+                    .when_some(choices[start].page_collection(), |el, verb| {
+                        el.child(Self::chrome_collection_modes(picker, verb, cx))
                     })
                     .when_some(hint, |el, text| el.child(caption(text).w_full())),
             );
@@ -287,7 +320,7 @@ impl Workspace {
         let needs_connector = view
             .slots
             .iter()
-            .any(|s| matches!(s.action, ActionSpec::Browser(_)));
+            .any(|s| chrome_links::uses_connector(&s.action));
         preview = preview.child(caption(status).max_w(px(stage))).when(
             needs_connector && !self.browser_connector_ui.installed(),
             |el| el.child(caption("灰色网页动作需连接 Chrome 后使用。").max_w(px(stage))),

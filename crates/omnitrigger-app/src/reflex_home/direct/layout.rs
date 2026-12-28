@@ -8,13 +8,14 @@ mod tests;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Chrome,
+    ChromeLink,
     Desktop,
 }
 
 impl Target {
     fn process(self) -> &'static str {
         match self {
-            Self::Chrome => "chrome.exe",
+            Self::Chrome | Self::ChromeLink => "chrome.exe",
             Self::Desktop => "@desktop",
         }
     }
@@ -22,25 +23,37 @@ impl Target {
     fn title(self) -> &'static str {
         match self {
             Self::Chrome => "Chrome",
+            Self::ChromeLink => "网页收藏",
             Self::Desktop => "桌面",
         }
     }
 
-    fn replacement(self, label: &str) -> Option<(&'static str, ActionSpec)> {
+    fn replacement(self, label: &str) -> Option<(Self, &'static str, ActionSpec)> {
         match self {
-            Self::Chrome => chrome_links::LINKS
+            Self::Chrome | Self::ChromeLink if label == Verb::CollectPage.wheel_label() => Some((
+                Self::ChromeLink,
+                Verb::SavePageLink.wheel_label(),
+                direct(Verb::SavePageLink),
+            )),
+            Self::Chrome | Self::ChromeLink => chrome_links::LINKS
                 .into_iter()
                 .chain([chrome_links::BLANK])
                 .find(|choice| choice.matches(label))
-                .map(|choice| (choice.label, choice.action())),
-            Self::Desktop => (label == Verb::Reopen.wheel_label())
-                .then(|| (Verb::Reopen.wheel_label(), direct(Verb::Reopen))),
+                .map(|choice| (Self::Chrome, choice.label, choice.action())),
+            Self::Desktop => (label == Verb::Reopen.wheel_label()).then(|| {
+                (
+                    Self::Desktop,
+                    Verb::Reopen.wheel_label(),
+                    direct(Verb::Reopen),
+                )
+            }),
         }
     }
 }
 
 #[derive(Clone)]
 struct Replacement {
+    target: Target,
     index: usize,
     name: &'static str,
     action: ActionSpec,
@@ -68,8 +81,9 @@ impl LayoutPlan {
             .filter(|(_, slot)| slot.scene.is_none())
             .filter_map(|(index, slot)| {
                 let id = legacy_id(&slot.action)?;
-                let (name, action) = target.replacement(&slot.label)?;
+                let (target, name, action) = target.replacement(&slot.label)?;
                 Some(Replacement {
+                    target,
                     index,
                     name,
                     action,
@@ -81,6 +95,8 @@ impl LayoutPlan {
         // 允许同一动作在内外圈重复。不同调用指向同名操作或同一个编号指向不同操作时均跳过。
         let changes: Vec<_> = matches
             .iter()
+            // 两种 Chrome 替换独立确认，但需要一起核对重复的来源编号。
+            .filter(|candidate| candidate.target == target)
             .filter(|candidate| {
                 !matches.iter().any(|other| {
                     if other.action == candidate.action {
@@ -113,6 +129,7 @@ impl LayoutPlan {
         }
         let note = match self.target {
             Target::Chrome => "用浏览器连接器执行，复制会覆盖剪贴板。",
+            Target::ChromeLink => chrome_links::SAVE_LINK_HINT,
             Target::Desktop => "按 EaClip 偏好重开文件夹或显示列表。",
         };
         format!("{}。{note}", labels.join("、"))
@@ -151,6 +168,9 @@ impl Workspace {
         plan: &LayoutPlan,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if self.home.wheel_batch.is_some() {
+            return Err("请先完成或退出当前轮盘核对。".into());
+        }
         let mut next = self.wheels.clone();
         let wheel = next
             .wheels
@@ -188,13 +208,13 @@ impl Workspace {
                 count += 1;
                 section = section.child(self.history_row(plan, count, None, cx));
             }
-            for target in [Target::Chrome, Target::Desktop] {
+            for target in [Target::Chrome, Target::ChromeLink, Target::Desktop] {
                 let Some(plan) = LayoutPlan::new(wheel, target) else {
                     continue;
                 };
                 count += 1;
-                needs_browser |= target == Target::Chrome;
-                needs_clip |= target == Target::Desktop;
+                needs_browser |= matches!(target, Target::Chrome | Target::ChromeLink);
+                needs_clip |= matches!(target, Target::Desktop | Target::ChromeLink);
                 let enabled = self.home.trial.is_none()
                     && !self.recording
                     && plan

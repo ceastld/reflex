@@ -2679,10 +2679,12 @@ mod tests {
     fn page_actions_respect_the_foreground_snapshot_even_before_the_wheel_is_drawn() {
         use crate::{eaclip::Verb, plugins::PluginActionRef, wheel_scenes::TargetContext};
         use omnitrigger_core::WindowRole;
-        let mut definition = wheel(&[at(0, 0, 8), at(0, 1, 8), at(0, 2, 8)]);
+        let mut definition = wheel(&[at(0, 0, 8), at(0, 1, 8), at(0, 2, 8), at(0, 3, 8)]);
         definition.slots[0].action = chrome_links::LINKS[0].action();
         definition.slots[1].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::CollectPage));
         definition.slots[2].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::Bookmarks));
+        definition.slots[3].action =
+            ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SavePageLink));
         let scenes = CompiledScenes::default();
         let mut ids = HashMap::new();
         let mut triggers =
@@ -2714,7 +2716,7 @@ mod tests {
                 &mut triggers,
             )
             .unwrap();
-            for i in 0..3 {
+            for i in 0..definition.slots.len() {
                 let expected = blocked && i != 2;
                 assert_eq!(
                     active.page_error(&active.definition.slots[i]).is_some(),
