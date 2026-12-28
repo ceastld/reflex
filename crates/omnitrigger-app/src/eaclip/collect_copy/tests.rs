@@ -66,9 +66,11 @@ fn only_allowed_sources_get_as_far_as_focus_checks() {
         "",
     ] {
         assert_eq!(source(name, Application), Err(UNSAFE), "{name}");
+        assert!(!supports_application(name));
     }
     for name in ["devenv.exe", "Code.exe", "rider64.exe"] {
         assert_eq!(source(name, Application), Ok(Source::Editor));
+        assert!(supports_application(name));
     }
     for role in [Application, Desktop] {
         assert_eq!(source("Explorer.EXE", role), Ok(Source::Shell));

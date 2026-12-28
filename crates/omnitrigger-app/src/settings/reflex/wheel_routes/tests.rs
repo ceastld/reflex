@@ -48,6 +48,31 @@ fn check(config: &Path, request: Request, save: bool) -> Result<Preview, Rejecti
 }
 
 #[test]
+fn only_current_page_collection_checks_the_browser_before_eaclip() {
+    let (_dir, path, request) = fixture();
+    let mut preview = check(&path, request, false).unwrap();
+    let change = std::rc::Rc::get_mut(preview.routes.as_mut().unwrap()).unwrap();
+    // 未安装连接器且插件文件有误。用两个独立错误核对依赖，不探测真实宿主。
+    fs::write(path.with_file_name("plugins.json"), b"invalid").unwrap();
+    let plugin_error = check_dependencies(&path, false, change).unwrap_err();
+    assert!(!plugin_error.contains("浏览器连接器"));
+    for verb in [
+        Verb::CollectCopy,
+        Verb::SaveSelectedLink,
+        Verb::SavePageLink,
+    ] {
+        change.rows[0].route = routes::Route::EaClip(verb);
+        let reason = check_dependencies(&path, false, change).unwrap_err();
+        if verb == Verb::SavePageLink {
+            assert!(reason.contains("浏览器连接器"), "{reason}");
+        } else {
+            assert_eq!(reason, plugin_error);
+        }
+    }
+    assert!(pending(&path, false).unwrap().is_none());
+}
+
+#[test]
 fn route_request_cannot_replace_a_binding_or_hide_another_change() {
     let (_dir, path, request) = fixture();
     assert!(stage_cli(&path, request.clone(), true, true).is_err());

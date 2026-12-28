@@ -1,8 +1,50 @@
 //! 仅用于 --check-eaclip。运行实例可能与安装清单所指的版本不同。
-use super::Host;
+use super::{Host, Verb, HISTORY_VERBS, WHEEL_VERBS};
+use crate::{
+    plugins::{PluginActionRef, Plugins},
+    settings::Binding,
+    wheels::Wheels,
+    ActionSpec,
+};
 use semver::Version;
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+/// 保持前三个入口的输出顺序。只统计精确的插件引用，不根据格名推断用途。
+pub(crate) fn saved_routes(catalog: &Plugins, bindings: &[Binding], wheels: &Wheels) -> Vec<Value> {
+    let verbs = std::iter::once(Verb::FileMenu).chain(HISTORY_VERBS).chain(
+        WHEEL_VERBS
+            .into_iter()
+            .filter(|verb| *verb != Verb::FileMenu),
+    );
+    let mut routes = Vec::new();
+    for verb in verbs {
+        let reference = PluginActionRef::eaclip(verb);
+        let action = ActionSpec::Plugin(reference.clone());
+        let active = bindings
+            .iter()
+            .filter(|item| item.enabled && item.action == action)
+            .count();
+        let slots = wheels
+            .wheels
+            .iter()
+            .flat_map(|wheel| {
+                wheel
+                    .slots
+                    .iter()
+                    .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
+            })
+            .filter(|slot| slot.action == action)
+            .count();
+        routes.push(json!({
+            "action":verb.id(),
+            "available": catalog.eaclip_verb(&reference, false).is_ok_and(|resolved| resolved == verb),
+            "enabledBindings":active,
+            "wheelSlots":slots,
+        }));
+    }
+    routes
+}
 
 #[derive(Deserialize)]
 struct AppInfo {
@@ -62,6 +104,51 @@ fn summary(info: Option<AppInfo>, registered: bool, same_owner: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_only_exact_direct_references_including_overrides_and_scenes() {
+        let mut catalog = Plugins::default();
+        catalog.simulate_eaclip_install(Ok(Version::new(0, 34, 12)));
+        let mut wheels = Wheels::default();
+        let wheel = &mut wheels.wheels[0];
+        let plugin = |v| ActionSpec::Plugin(PluginActionRef::eaclip(v));
+        wheel.slots[0].action = plugin(Verb::CollectCopy);
+        wheel.slots[1].label = Verb::CollectCopy.wheel_label().to_owned();
+        wheel
+            .copy_layout_to_application(None, "chrome.exe")
+            .unwrap();
+        let slots = &mut wheel.app_overrides[0].slots;
+        slots[0].scene = Some("PRIVATE".into());
+        slots[1].action = plugin(Verb::SavePageLink);
+        let mut invalid = PluginActionRef::eaclip(Verb::SavePageLink);
+        invalid.action_version += 1;
+        slots[2].action = ActionSpec::Plugin(invalid);
+        let mut binding = crate::settings::defaults().remove(0);
+        binding.action = plugin(Verb::SaveSelectedLink);
+        binding.enabled = true;
+        let mut disabled = binding.clone();
+        disabled.enabled = false;
+        let rows = saved_routes(&catalog, &[binding, disabled], &wheels);
+        assert_eq!(rows.len(), HISTORY_VERBS.len() + WHEEL_VERBS.len());
+        assert_eq!(rows[0]["action"], "file-menu");
+        assert_eq!(rows[1]["action"], "clip-toggle");
+        assert_eq!(rows[2]["action"], "search-toggle");
+        for verb in HISTORY_VERBS.into_iter().chain(WHEEL_VERBS) {
+            let row = rows.iter().find(|r| r["action"] == verb.id()).unwrap();
+            let slots = match verb {
+                Verb::CollectCopy => 2,
+                Verb::SavePageLink => 1,
+                _ => 0,
+            };
+            assert_eq!(
+                *row,
+                json!({
+                    "action": verb.id(), "available": true, "wheelSlots": slots,
+                    "enabledBindings": usize::from(verb == Verb::SaveSelectedLink),
+                })
+            );
+        }
+    }
 
     fn info(debug: bool) -> Value {
         json!({

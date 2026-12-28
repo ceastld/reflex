@@ -47,6 +47,46 @@ pub(crate) enum ChromeRoute {
 }
 
 impl Route {
+    pub(crate) fn replacement_label(self) -> Option<&'static str> {
+        match self {
+            Self::EaClip(
+                verb @ (Verb::ReopenList
+                | Verb::CollectCopy
+                | Verb::SavePageLink
+                | Verb::SaveSelectedLink),
+            ) => Some(verb.wheel_label()),
+            _ => None,
+        }
+    }
+
+    // 通用布局没有预定应用。只核对明确的应用布局，运行时仍须确认窗口和实际选区。
+    fn allows_application(
+        self,
+        bindings: &[settings::Binding],
+        wheel_id: &str,
+        process: &str,
+    ) -> bool {
+        let supported = match self {
+            Self::EaClip(Verb::CollectCopy) => {
+                process.eq_ignore_ascii_case("@desktop")
+                    || crate::eaclip::collect_copy::supports_application(process)
+            }
+            Self::EaClip(Verb::SavePageLink) => process.eq_ignore_ascii_case("chrome.exe"),
+            Self::EaClip(Verb::SaveSelectedLink) => {
+                canonical_process_name(process).is_some_and(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "omnitrigger" | "cliphost-app" | "cliphost-gpui"
+                    )
+                })
+            }
+            _ => return true,
+        };
+        supported
+            && application_binding(bindings, wheel_id, process)
+                .is_some_and(|binding| binding.enabled)
+    }
+
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::EaClip(verb) => verb.id(),
@@ -94,6 +134,14 @@ fn distinct_position(slots: &[WheelSlot], index: usize, route: Route) -> bool {
             .position
             .is_some_and(|p| p.ring == position.ring && p.sector == position.sector)
         {
+            return false;
+        }
+        // 改名后的目标也不能与隐藏格重名，旧版引用或附加参数都算已经放置。
+        if route.replacement_label().is_some_and(|name| {
+            other.label.trim() == name
+                || matches!(&other.action, ActionSpec::Plugin(reference)
+                    if reference.plugin_id == crate::eaclip::ID && reference.action_id == route.id())
+        }) {
             return false;
         }
         if other.label.trim() != slot.label.trim() {
@@ -179,6 +227,7 @@ fn candidates(
                 };
                 if canonical_process_name(image)
                     .is_some_and(|name| excluded.names().contains(&name))
+                    || !route.allows_application(bindings, &wheel.id, &app.process)
                 {
                     continue;
                 }
@@ -262,8 +311,8 @@ pub(crate) fn plan(
         match candidate.index {
             Some(index) => {
                 slots[index].action = action;
-                if candidate.row.route == Route::EaClip(Verb::ReopenList) {
-                    slots[index].label = Verb::ReopenList.wheel_label().to_owned();
+                if let Some(label) = candidate.row.route.replacement_label() {
+                    slots[index].label = label.to_owned();
                 }
             }
             None => slots.push(WheelSlot {

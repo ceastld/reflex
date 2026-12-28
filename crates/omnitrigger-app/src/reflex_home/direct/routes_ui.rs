@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     wheel_editor::direction_name,
-    wheel_workspace::{chrome_links::BOOKMARK_HINT, RING_NAMES},
+    wheel_workspace::{chrome_links, RING_NAMES},
 };
 use gpui::FontWeight;
 use std::collections::BTreeMap;
@@ -16,13 +16,18 @@ impl routes::Row {
         let ring = RING_NAMES[usize::from(p.ring)];
         let direction = direction_name(p.sector, (p.sectors, p.half_step));
         let position = format!("{ring}{direction} {}/{}", p.sector + 1, p.sectors);
-        if self.route == Route::EaClip(Verb::ReopenList) {
+        if let Some(label) = self.route.replacement_label() {
+            let width = if self.route == Route::EaClip(Verb::ReopenList) {
+                198.
+            } else {
+                252.
+            };
             return detail_line(
-                format!("{} → 重开列表 · {position}", self.label),
+                format!("{} → {label} · {position}", self.label),
                 theme::TEXT,
             )
             .flex_none()
-            .w(px(198.));
+            .w(px(width));
         }
         let (kind, color) = if self.added {
             ("新增", theme::ACCENT)
@@ -87,8 +92,10 @@ impl routes::Change {
                 Route::OpenLinks => 1,
                 Route::EaClip(Verb::Bookmarks) => 2,
                 Route::EaClip(Verb::FileMenu) => 3,
+                Route::EaClip(Verb::CollectCopy) => 5,
+                Route::EaClip(Verb::SavePageLink | Verb::SaveSelectedLink) => 6,
                 Route::EaClip(_) => 4,
-                Route::Chrome(_) => 5,
+                Route::Chrome(_) => 7,
             });
             let split = rows.partition_point(|row| !matches!(row.route, Route::Chrome(_)));
             let mut cells = div().flex_1().min_w_0().flex().flex_col().gap(px(6.));
@@ -130,6 +137,33 @@ impl routes::Change {
             _ => "日常 EaClip",
         };
         let mut hints = div().flex().flex_col().gap(px(4.));
+        if has(Route::EaClip(Verb::CollectCopy)) {
+            hints = hints.child(
+                detail_line(
+                    format!(
+                        "选中收藏 → 复制选区收藏 · {}",
+                        chrome_links::COLLECT_COPY_HINT
+                    ),
+                    theme::RECORD,
+                )
+                .font_weight(FontWeight::SEMIBOLD),
+            );
+        }
+        if has(Route::EaClip(Verb::SaveSelectedLink)) {
+            hints = hints.child(detail_line(
+                format!(
+                    "通用和非 Chrome 应用的「网页收藏」改为收藏选中网址，不读取后台网页。{}",
+                    chrome_links::eaclip_hint(Verb::SaveSelectedLink).unwrap_or_default()
+                ),
+                theme::RECORD,
+            ));
+        }
+        if has(Route::EaClip(Verb::SavePageLink)) {
+            hints = hints.child(detail_line(
+                format!("Chrome 收藏网页链接 · {}", chrome_links::SAVE_LINK_HINT),
+                theme::TEXT_SOFT,
+            ));
+        }
         if blank || copy_page {
             hints = hints.child(detail_line(
                 "Chrome 专用动作需要浏览器连接器和 Chrome 扩展，请在 Chrome 普通窗口触发。",
@@ -168,7 +202,7 @@ impl routes::Change {
         }
         if selection {
             hints = hints.child(detail_line(
-                "Reflex 从原窗口读取选区，不模拟复制。",
+                "选区搜索和打开网址从原窗口读取选区，不模拟复制。",
                 theme::TEXT_SOFT,
             ));
             for route in [Route::SearchPrefix, Route::OpenLinks] {
@@ -185,7 +219,7 @@ impl routes::Change {
         }
         if has(Route::EaClip(Verb::Bookmarks)) {
             hints = hints.child(detail_line(
-                format!("EaClip · {BOOKMARK_HINT}"),
+                format!("EaClip · {}", chrome_links::BOOKMARK_HINT),
                 theme::TEXT_SOFT,
             ));
         }

@@ -32,7 +32,7 @@ pub(crate) fn eaclip_hint(verb: Verb) -> Option<&'static str> {
 }
 
 pub(super) fn page_collection(verb: Verb) -> bool {
-    matches!(verb, Verb::CollectPage | Verb::SavePageLink)
+    verb.needs_page_connector()
 }
 
 pub(crate) fn needs_chrome_page(action: &ActionSpec) -> bool {

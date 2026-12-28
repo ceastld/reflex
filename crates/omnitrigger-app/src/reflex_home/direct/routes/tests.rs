@@ -5,6 +5,8 @@ use crate::{
     wheels::{WheelActionRef, Wheels},
 };
 
+mod collections;
+
 fn source() -> WheelDefinition {
     let mut source = wheel(&clipboard(json!({"dataRoot":"PRIVATE"})));
     position_slots(&mut source.slots);
@@ -79,10 +81,31 @@ fn common() -> WheelDefinition {
         legacy("搜索选中", 1),
         legacy("打开网页", 2),
         legacy("书签菜单", 3),
-        legacy("选中收藏", 4),
-        legacy("网页收藏", 5),
+        legacy("自定义选中收藏", 4),
+        legacy("自定义网页收藏", 5),
     ];
     position_slots(&mut wheel.slots);
+    wheel
+}
+
+pub(in crate::reflex_home::direct) fn collection_routes() -> WheelDefinition {
+    let mut wheel = Wheels::default().wheels.remove(0);
+    wheel.slots = vec![
+        legacy("选中收藏", 1),
+        legacy("网页收藏", 2),
+        slot("文件菜单", plugin(Verb::FileMenu)),
+        slot("剪贴板", plugin(Verb::ClipToggle)),
+    ];
+    position_slots(&mut wheel.slots);
+    for process in [
+        "Chrome.EXE",
+        "@desktop",
+        "Code.exe",
+        "reader.exe",
+        "WINWORD.EXE",
+    ] {
+        wheel.copy_layout_to_application(None, process).unwrap();
+    }
     wheel
 }
 
@@ -328,7 +351,7 @@ pub(in crate::reflex_home::direct) fn application_routes() -> WheelDefinition {
         legacy("超链接两行", 4),
         legacy("重开", 5),
         legacy("重开", 5),
-        legacy("网页收藏", 6),
+        legacy("其他操作", 6),
         legacy("设置菜单", 7),
         legacy("无痕打开", 8),
         slot("文件菜单", plugin(Verb::FileMenu)),

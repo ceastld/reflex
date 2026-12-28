@@ -6580,36 +6580,7 @@ fn check_eaclip() -> Result<serde_json::Value, String> {
         let loaded = settings::load_trigger_configuration(&config, true)?;
         Ok((loaded.bindings, Wheels::load(&config)?))
     })?;
-    let mut routes = Vec::new();
-    for verb in [
-        eaclip::Verb::FileMenu,
-        eaclip::Verb::ClipToggle,
-        eaclip::Verb::SearchToggle,
-    ] {
-        let reference = PluginActionRef::eaclip(verb);
-        let action = ActionSpec::Plugin(reference.clone());
-        let active = bindings
-            .iter()
-            .filter(|item| item.enabled && item.action == action)
-            .count();
-        let slots = wheels
-            .wheels
-            .iter()
-            .flat_map(|wheel| {
-                wheel
-                    .slots
-                    .iter()
-                    .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
-            })
-            .filter(|slot| slot.action == action)
-            .count();
-        routes.push(serde_json::json!({
-            "action":verb.id(),
-            "available": catalog.eaclip_verb(&reference, false).is_ok_and(|resolved| resolved == verb),
-            "enabledBindings":active,
-            "wheelSlots":slots,
-        }));
-    }
+    let routes = eaclip::saved_routes(&catalog, &bindings, &wheels);
     let running_host = eaclip::check_running()?;
     Ok(serde_json::json!({
         "hostReady":true, "enabled":catalog.eaclip_enabled(),

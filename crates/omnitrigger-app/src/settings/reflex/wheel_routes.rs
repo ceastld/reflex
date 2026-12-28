@@ -52,11 +52,11 @@ pub(super) fn check_dependencies(
         return Err("轮盘直连仅可在日常档提交。".into());
     }
     // 只按已验证的候选检查安装状态，不读取网页、剪贴板或浏览器配置内容。
-    if change
-        .rows
-        .iter()
-        .any(|row| matches!(row.route, routes::Route::Chrome(_)))
-    {
+    if change.rows.iter().any(|row| match row.route {
+        routes::Route::Chrome(_) => true,
+        routes::Route::EaClip(verb) => verb.needs_page_connector(),
+        routes::Route::SearchPrefix | routes::Route::OpenLinks => false,
+    }) {
         let status = crate::browser_connector::load(config).map_err(|e| e.to_string())?;
         if !(status.enabled && status.registered && status.installed) {
             return Err("请先在扩展页安装浏览器连接器。".into());

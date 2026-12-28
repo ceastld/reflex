@@ -44,9 +44,7 @@ impl Workspace {
             .plugins
             .eaclip_verb(reference, self.test_data)
             .map_err(|e| e.to_string())?;
-        if matches!(verb, Verb::CollectPage | Verb::SavePageLink)
-            && !self.browser_connector_ui.installed()
-        {
+        if verb.needs_page_connector() && !self.browser_connector_ui.installed() {
             return Err("网页收藏需要浏览器连接器，请先在扩展页安装。".into());
         }
         Ok(verb)

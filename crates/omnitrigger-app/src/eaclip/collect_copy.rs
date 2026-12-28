@@ -77,6 +77,11 @@ fn source(process: &str, role: WindowRole) -> Result<Source, &'static str> {
     }
 }
 
+/// 只排除在已知应用内一定不能复制的入口。实际调用仍检查原窗口、焦点与选区。
+pub(crate) fn supports_application(process: &str) -> bool {
+    source(process, WindowRole::Application).is_ok()
+}
+
 fn focus_error(err: CopyFocusError) -> &'static str {
     match err {
         CopyFocusError::Changed => FOCUS,

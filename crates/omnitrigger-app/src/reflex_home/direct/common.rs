@@ -90,14 +90,29 @@ impl Batch {
 
     pub(super) fn route_cells(
         wheel: &WheelDefinition,
-    ) -> impl Iterator<Item = (usize, usize, Route)> {
+    ) -> impl Iterator<Item = (usize, usize, Route)> + '_ {
         let (cells, _) = Self::scan(wheel, true);
-        cells.into_iter().filter_map(|cell| {
+        cells.into_iter().filter_map(move |cell| {
             let route = match cell.kind {
                 Kind::Search => Route::SearchPrefix,
                 Kind::Links => Route::OpenLinks,
                 Kind::Bookmarks => Route::EaClip(Verb::Bookmarks),
-                Kind::CollectCopy | Kind::SaveSelectedLink => return None,
+                Kind::CollectCopy => Route::EaClip(Verb::CollectCopy),
+                Kind::SaveSelectedLink => {
+                    let process = cell
+                        .layout
+                        .checked_sub(1)
+                        .map(|index| wheel.app_overrides[index].process.as_str());
+                    match process {
+                        Some(p) if p.eq_ignore_ascii_case("chrome.exe") => {
+                            Route::EaClip(Verb::SavePageLink)
+                        }
+                        Some(p) if p.starts_with('@') || p.eq_ignore_ascii_case("chrome") => {
+                            return None
+                        }
+                        _ => Route::EaClip(Verb::SaveSelectedLink),
+                    }
+                }
             };
             Some((cell.layout, cell.index, route))
         })
@@ -152,10 +167,14 @@ impl Batch {
                     continue;
                 }
                 // 命令行核对的是编号。场景格与其他用途冲突时，不牵连同名但编号不同的普通格。
-                if let Some(other) = ids.insert(id, kind).filter(|&other| other != kind) {
-                    if for_routes {
+                if let Some((other, source)) = ids.insert(id, (kind, &slot.action)) {
+                    // 同编号收藏若实际启动的是不同程序路径，也不能推断用途。
+                    let different_source =
+                        matches!(kind, Kind::CollectCopy | Kind::SaveSelectedLink)
+                            && source != &slot.action;
+                    if for_routes && (other != kind || different_source) {
                         other_ids.insert(id);
-                    } else {
+                    } else if other != kind {
                         ambiguous[kind as usize] = true;
                         ambiguous[other as usize] = true;
                     }

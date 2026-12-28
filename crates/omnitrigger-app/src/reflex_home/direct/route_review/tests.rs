@@ -88,6 +88,82 @@ impl Workspace {
         self.select_wheel(id, cx);
         self.check_selection_proposal(cx);
         self.check_chrome_desktop_proposal(cx);
+        self.check_collection_proposal(cx);
+    }
+
+    fn check_collection_proposal(&mut self, cx: &mut Context<Self>) {
+        let path = settings::path();
+        let original = self.wheels.clone();
+        let mut before = original.clone();
+        before.wheels[0] = routes::tests::collection_routes();
+        let id = before.wheels[0].id.clone();
+        before
+            .save_changes(&path, &original, &self.wheel_scenes)
+            .unwrap();
+        self.replace_wheels(before.clone(), cx);
+        self.select_wheel(id.clone(), cx);
+        let catalog = reflex::wheel_routes::list(&path, &id).unwrap();
+        let request = Request {
+            title: "选区和网页收藏".into(),
+            base: Some(catalog["base"].as_str().unwrap().into()),
+            changes: catalog["items"].as_array().unwrap().clone(),
+        };
+        assert_eq!(request.changes.len(), 11);
+
+        // 只有收藏当前网页需要连接器。取消此预览后，同一份来源仍能核对完整方案。
+        let mut selection = request.clone();
+        selection
+            .changes
+            .retain(|item| item["wheel_route"]["action"] != Verb::SavePageLink.id());
+        assert_eq!(selection.changes.len(), 10);
+        reflex::stage_checked(&path, selection, true, |_| panic!()).unwrap();
+        self.reload_home(cx);
+        let current = self.home.draft.as_ref().unwrap().routes.clone().unwrap();
+        self.check_route_review(&current).unwrap();
+        self.close_route_review(&current, false, cx).unwrap();
+
+        reflex::stage_checked(&path, request, true, |_| panic!()).unwrap();
+        self.reload_home(cx);
+        let loaded = self.home.draft.as_ref().unwrap();
+        let change = loaded.routes.clone().unwrap();
+        drop(self.home_review(loaded, cx));
+        assert!(self
+            .close_route_review(&change, true, cx)
+            .unwrap_err()
+            .contains("连接器"));
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+        self.browser_connector_ui.simulate_installed(true);
+        self.close_route_review(&change, true, cx).unwrap();
+        self.browser_connector_ui.simulate_installed(false);
+
+        let mut expected = before.clone();
+        let wheel = &mut expected.wheels[0];
+        let replace = |cell: &mut crate::wheels::WheelSlot, verb: Verb| {
+            cell.label = verb.wheel_label().into();
+            cell.action = direct(verb);
+        };
+        replace(&mut wheel.slots[0], Verb::CollectCopy);
+        replace(&mut wheel.slots[1], Verb::SaveSelectedLink);
+        for app in &mut wheel.app_overrides {
+            replace(&mut app.slots[0], Verb::CollectCopy);
+            if app.process.eq_ignore_ascii_case("chrome.exe") {
+                replace(&mut app.slots[1], Verb::SavePageLink);
+            } else if app.process != "@desktop" {
+                replace(&mut app.slots[1], Verb::SaveSelectedLink);
+            }
+        }
+        assert_eq!(Wheels::load(&path).unwrap(), expected);
+        assert_eq!(self.wheels, expected);
+        assert!(self.home.draft.is_none());
+        assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
+        let last = self.home.wheel_undo.clone().unwrap();
+        self.undo_retirement(&last, cx).unwrap();
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+        original
+            .save_changes(&path, &before, &self.wheel_scenes)
+            .unwrap();
+        self.replace_wheels(original, cx);
+        self.select_wheel(id, cx);
     }
 
     fn check_chrome_desktop_proposal(&mut self, cx: &mut Context<Self>) {

@@ -8,6 +8,7 @@ mod registered;
 mod running_host;
 mod ui;
 pub(crate) use package::{installed, prepare, Operation, Prepared};
+pub(crate) use running_host::saved_routes;
 
 use omnitrigger_windows::{local_listener_owner, ScriptTarget};
 use serde::Deserialize;
@@ -145,6 +146,11 @@ impl Verb {
 
     pub(crate) fn reviews_link(self) -> bool {
         matches!(self, Self::SavePageLink | Self::SaveSelectedLink)
+    }
+
+    /// 这两类收藏由 Reflex 通过本机浏览器连接器读取前台网页。
+    pub(crate) fn needs_page_connector(self) -> bool {
+        matches!(self, Self::CollectPage | Self::SavePageLink)
     }
 
     pub(crate) fn needs_target(self) -> bool {
