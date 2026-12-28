@@ -304,12 +304,32 @@ impl CommandExecutor {
             )?;
             return Ok((invocation, Some(session)));
         }
+        self.submit_eaclip_window(id, verb, original, false)
+            .map(|invocation| (invocation, None))
+    }
+
+    pub(crate) fn submit_panel_direct(
+        &self,
+        id: u64,
+        action: crate::trigger_panel::PanelDirect,
+        original: omnitrigger_windows::ScriptTarget,
+    ) -> Result<u64, String> {
+        self.submit_eaclip_window(id, action.verb(), original, true)
+    }
+
+    fn submit_eaclip_window(
+        &self,
+        id: u64,
+        verb: crate::eaclip::Verb,
+        original: omnitrigger_windows::ScriptTarget,
+        from_panel_button: bool,
+    ) -> Result<u64, String> {
         self.submit_request_tracked(
             id,
             ExecutableAction::Host(
                 "EaClip",
                 Box::new(move || {
-                    crate::eaclip::invoke(verb, original).map(|()| {
+                    crate::eaclip::invoke(verb, original, from_panel_button).map(|()| {
                         if verb == crate::eaclip::Verb::CollectCopy {
                             "EaClip 已接收复制请求。请核对草稿或宿主提示，尚未确认保存。"
                         } else if verb.opens_draft() {
@@ -323,7 +343,6 @@ impl CommandExecutor {
             Some(crate::eaclip::GROUP.into()),
             None,
         )
-        .map(|invocation| (invocation, None))
     }
 
     pub fn submit_plugin(

@@ -556,6 +556,7 @@ fn isolated_extension_ui() {
                     v.plugins
                         .simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
                     assert!(v.inline_eaclip_setup(cx).is_none());
+                    v.check_panel_direct_status();
                     for (index, verb) in [Verb::NewNote, Verb::SearchFavorites, Verb::OpenFavorites]
                         .into_iter()
                         .enumerate()

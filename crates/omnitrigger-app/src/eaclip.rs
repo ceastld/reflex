@@ -482,7 +482,20 @@ fn stop_for_update(dir: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
+pub(crate) fn invoke(
+    verb: Verb,
+    target: ScriptTarget,
+    from_panel_button: bool,
+) -> Result<(), String> {
+    let check_target = || {
+        target.ensure_foreground().map_err(|error| {
+            if from_panel_button {
+                crate::panel_direct::TARGET_CHANGED.to_owned()
+            } else {
+                error
+            }
+        })
+    };
     if verb == Verb::CollectCopy {
         return collect_copy::run(target);
     }
@@ -490,11 +503,12 @@ pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
         return Err("请先在 Reflex 核对网页链接。".into());
     }
     let capture = verb.needs_target();
-    if capture {
-        target.ensure_foreground()?;
-        if target.snapshot()?.process_id == std::process::id() {
-            return Err("请在目标应用中用组合或轮盘触发此动作。".into());
-        }
+    if capture || from_panel_button {
+        check_target()?;
+    }
+    let panel_menu = from_panel_button && verb == Verb::FileMenu;
+    if capture && !panel_menu && target.snapshot()?.process_id == std::process::id() {
+        return Err("请在目标应用中用组合或轮盘触发此动作。".into());
     }
     let dir = root()?;
     let host = connect(&dir)?;
@@ -506,11 +520,14 @@ pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
     } else {
         snapshot.window_handle
     };
-    let request = if capture {
+    let request = if panel_menu && snapshot.process_id == std::process::id() {
+        // 从设置窗口打开的面板没有外部选区。保留真实句柄，只打开普通菜单。
+        file_menu_request(snapshot.window_handle, Vec::new())?
+    } else if capture {
         if hwnd == 0 {
             return Err("请在目标应用中使用此动作。".into());
         }
-        target.ensure_foreground()?;
+        check_target()?;
         if verb == Verb::FileMenu {
             let paths = crate::selection_actions::read_files(
                 &target,
@@ -543,10 +560,12 @@ pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
             return Err("EaClip 窗口尚未就绪，未发送命令。".into());
         }
     }
-    if capture {
-        target.ensure_foreground()?;
-    }
-    host.send("host/verb", request)
+    host.send_checked("host/verb", request, || {
+        if capture || from_panel_button {
+            check_target()?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

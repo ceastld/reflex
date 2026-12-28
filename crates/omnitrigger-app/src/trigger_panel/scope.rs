@@ -1,7 +1,7 @@
 //! 面板只在呼出时采样。筛选取得焦点、鼠标经过卡片或后台更新状态时沿用同一份应用上下文。
 use crate::settings::{ActionSpec, Binding};
 use omnitrigger_core::{ProcessScope, TriggerSpec, WindowRole};
-use omnitrigger_windows::ShortcutTarget;
+use omnitrigger_windows::{ScriptTarget, ShortcutTarget};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PanelApplication {
@@ -29,6 +29,8 @@ impl PanelApplication {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PanelTarget {
     pub window: Option<ShortcutTarget>,
+    /// 只保留原窗口的进程和线程身份。UI 更新和点击不能重新捕获其他窗口。
+    pub original: Option<ScriptTarget>,
     pub foreground: PanelApplication,
     pub pointer: PanelApplication,
 }
@@ -39,6 +41,7 @@ impl PanelTarget {
         point: Option<(i32, i32)>,
         bindings: &[Binding],
     ) -> Self {
+        let original = window.and_then(|w| ScriptTarget::capture(w).ok());
         let foreground = window
             .and_then(|target| omnitrigger_windows::shortcut_target_scene_context(target).ok())
             .map(|(process, role)| PanelApplication {
@@ -60,6 +63,7 @@ impl PanelTarget {
         }
         Self {
             window,
+            original,
             foreground,
             pointer,
         }

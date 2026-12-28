@@ -37,9 +37,38 @@ const SEARCH_TYPING: &str = "输入以筛选动作…";
 
 pub enum PanelRequest {
     Run(u64, PanelTarget),
+    Direct(PanelDirect, PanelTarget, u64),
     Configure,
     NewScene(PanelApplication),
     Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelDirect {
+    FileMenu,
+    Clipboard,
+}
+
+impl PanelDirect {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::FileMenu => "文件菜单",
+            Self::Clipboard => "剪贴板",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::FileMenu => "直连 EaClip 文件菜单。在资源管理器和桌面会读取选中路径。",
+            Self::Clipboard => "直连 EaClip，打开或收起剪贴板历史。",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DirectButtons {
+    pub(crate) generation: u64,
+    pub(crate) busy: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +108,24 @@ pub struct PanelContext {
     pub(super) listener: Listener,
     pub shortcuts: Vec<Vec<Cap>>,
     pub target: PanelTarget,
+    pub(crate) direct: Option<DirectButtons>,
+}
+
+impl PanelContext {
+    fn direct_ready(&self, generation: u64) -> bool {
+        self.direct
+            .is_some_and(|current| current.generation == generation && !current.busy)
+    }
+
+    fn take_direct(
+        &self,
+        pressed: &mut Option<(PanelDirect, u64)>,
+        action: PanelDirect,
+        generation: u64,
+    ) -> Option<PanelRequest> {
+        (pressed.take() == Some((action, generation)) && self.direct_ready(generation))
+            .then(|| PanelRequest::Direct(action, self.target.clone(), generation))
+    }
 }
 
 /// 窗口的逻辑尺寸。超过四行后在网格内滚动；筛选不改变尺寸，避免输入时窗口跳动。
@@ -294,6 +341,8 @@ pub struct TriggerPanel {
     /// 键盘选中项，元素为 `visible_items` 下标。
     selected: Option<usize>,
     hovered: Option<u64>,
+    // 只接收同一次呼出中，在同一个按钮上完成的左键点击。
+    direct_press: Option<(PanelDirect, u64)>,
     scroll: ScrollHandle,
     smooth_scroll: crate::smooth_scroll::ScrollRegions,
     visible: bool,
@@ -363,6 +412,7 @@ impl TriggerPanel {
             visible_items,
             selected: None,
             hovered: None,
+            direct_press: None,
             scroll: ScrollHandle::new(),
             smooth_scroll: crate::smooth_scroll::ScrollRegions::default(),
             visible: false,
@@ -381,6 +431,7 @@ impl TriggerPanel {
         self.was_active = self.visible && is_foreground(window);
         self.closing = false;
         self.visible = true;
+        self.direct_press = None;
         // 每次呼出都从未筛选、未选中开始。窗口不激活，筛选框的界面焦点只在点击取得前台后生效。
         let placeholder = if self.was_active {
             SEARCH_TYPING
@@ -464,6 +515,7 @@ impl TriggerPanel {
             self.diagnostics.last_event = cause.label();
         }
         self.visible = false;
+        self.direct_press = None;
         self.smooth_scroll.cancel("panel-items");
         self.closing = true;
         self.was_active = false;
@@ -541,6 +593,12 @@ impl TriggerPanel {
             self.smooth_scroll.cancel("panel-items");
         }
         self.items = items;
+        if self
+            .direct_press
+            .is_some_and(|(_, generation)| !context.direct_ready(generation))
+        {
+            self.direct_press = None;
+        }
         self.context = context;
         self.error = error;
         if !self.items.iter().any(|item| self.group.includes(item)) {
@@ -596,7 +654,7 @@ impl TriggerPanel {
             return;
         }
         let cause = match request {
-            PanelRequest::Run(..) => HideCause::Run,
+            PanelRequest::Run(..) | PanelRequest::Direct(..) => HideCause::Run,
             PanelRequest::Configure | PanelRequest::NewScene(_) => HideCause::Configure,
             PanelRequest::Close => HideCause::Close,
         };
@@ -679,6 +737,67 @@ impl TriggerPanel {
             })
     }
 
+    fn direct_buttons(&self, buttons: DirectButtons, cx: &mut Context<Self>) -> Div {
+        let generation = buttons.generation;
+        let mut row = div().flex_none().flex().items_center().gap(px(5.));
+        for (id, action) in [
+            ("panel-file-menu", PanelDirect::FileMenu),
+            ("panel-clipboard", PanelDirect::Clipboard),
+        ] {
+            let press = (action, generation);
+            let hint = if buttons.busy {
+                format!("EaClip 正忙，请稍后再试。{}", action.hint())
+            } else {
+                action.hint().to_owned()
+            };
+            row = row.child(
+                small(button(
+                    (id, generation),
+                    action.label(),
+                    Tone::Secondary,
+                    !buttons.busy,
+                ))
+                .tooltip(theme::text_tooltip(hint.into()))
+                .when(!buttons.busy, |el| {
+                    el.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, _| {
+                            this.direct_press = (this.visible
+                                && !this.closing
+                                && this.context.direct_ready(generation))
+                            .then_some(press);
+                        }),
+                    )
+                    .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                        if event.button == MouseButton::Left && this.direct_press == Some(press) {
+                            this.direct_press = None;
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            if let Some(request) =
+                                this.context
+                                    .take_direct(&mut this.direct_press, action, generation)
+                            {
+                                this.request(request, window, cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, _| {
+                            if this.direct_press == Some(press) {
+                                this.direct_press = None;
+                            }
+                        }),
+                    )
+                }),
+            );
+        }
+        row
+    }
+
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         // 不激活的窗口不会收到键盘输入，只在面板取得前台后显示输入框焦点。
         let focused = self.was_active && self.search.focus_handle(cx).is_focused(window);
@@ -723,6 +842,9 @@ impl TriggerPanel {
                     .child(icon(Icon::Search, 14., theme::TEXT_FAINT))
                     .child(div().flex_1().min_w_0().child(self.search.clone())),
             )
+            .when_some(self.context.direct, |el, buttons| {
+                el.child(self.direct_buttons(buttons, cx))
+            })
             .child(status_pill(self.context.listener))
             .child(
                 tool_button("panel-configure", Icon::Sliders, 16.)
@@ -1461,6 +1583,128 @@ mod tests {
             detail: detail.into(),
             state,
             status: None,
+        }
+    }
+
+    fn direct_context() -> PanelContext {
+        let app = |process: &str| PanelApplication {
+            process: Some(process.into()),
+            ..Default::default()
+        };
+        PanelContext {
+            listener: Listener::Listening,
+            shortcuts: Vec::new(),
+            target: PanelTarget {
+                foreground: app("explorer.exe"),
+                pointer: app("chrome.exe"),
+                ..Default::default()
+            },
+            direct: Some(DirectButtons {
+                generation: 7,
+                busy: false,
+            }),
+        }
+    }
+
+    #[test]
+    #[ignore = "独立 GPUI 面板，无监听和执行器，仅用测试通道核对按钮点击"]
+    fn isolated_direct_button_click() {
+        use gpui::{size, Application, Bounds, WindowBounds, WindowOptions};
+        use std::{sync::mpsc, time::Duration};
+        let expected = match std::env::var("REFLEX_PANEL_CLICK").as_deref() {
+            Ok("files") => PanelDirect::FileMenu,
+            Ok("clips") => PanelDirect::Clipboard,
+            _ => panic!("请指定 files 或 clips 并在测试窗口点击对应按钮。"),
+        };
+        let (done, result) = mpsc::channel();
+        Application::new().with_assets(crate::Assets).run(move |cx| {
+            crate::message_input::init(cx);
+            let (requests, rx) = mpsc::sync_channel(4);
+            let items = vec![
+                item(1,"新建标签","合成动作",PanelState::Ready),
+                item(2,"关闭标签","合成动作",PanelState::Ready),
+                item(3,"显示桌面","合成动作",PanelState::Ready),
+            ];
+            let (width,height) = panel_size(items.len());
+            let bounds = Bounds::centered(None,size(px(width),px(height)),cx);
+            let handle = cx.open_window(WindowOptions{
+                window_bounds:Some(WindowBounds::Windowed(bounds)),
+                titlebar:None,
+                focus:false,
+                is_resizable:false,
+                ..Default::default()
+            }, |window,cx| {
+                window.set_window_title("Reflex · 面板隔离测试");
+                cx.new(|cx|TriggerPanel::new(items,direct_context(),requests,UiWake::new(),window,cx))
+            }).unwrap();
+            handle.update(cx,|panel,window,cx|panel.present(window,cx)).unwrap();
+            cx.spawn(async move |cx| {
+                let mut matched = false;
+                for _ in 0..600 {
+                    cx.background_executor().timer(Duration::from_millis(100)).await;
+                    if let Ok(request) = rx.try_recv() {
+                        matched = matches!(request,PanelRequest::Direct(action,target,7)
+                            if action == expected && target.foreground.process.as_deref()==Some("explorer.exe"));
+                        break;
+                    }
+                }
+                let hidden = handle.update(cx,|panel,_,_|!panel.is_visible()).unwrap_or(false);
+                done.send(matched && hidden && rx.try_recv().is_err()).unwrap();
+                cx.update(|cx|cx.quit()).unwrap();
+            }).detach();
+        });
+        assert!(result.recv().unwrap());
+    }
+
+    #[test]
+    fn direct_click_keeps_the_panel_target_and_consumes_the_press_once() {
+        let context = direct_context();
+        for (action, label) in [
+            (PanelDirect::FileMenu, "文件菜单"),
+            (PanelDirect::Clipboard, "剪贴板"),
+        ] {
+            assert_eq!(action.label(), label);
+            assert!(action.hint().contains("EaClip"));
+            let mut press = Some((action, 7));
+            let Some(PanelRequest::Direct(sent, origin, generation)) =
+                context.take_direct(&mut press, action, 7)
+            else {
+                panic!("首次点击应提交到原窗口")
+            };
+            assert_eq!((sent, generation), (action, 7));
+            assert_eq!(origin.foreground, context.target.foreground);
+            assert_eq!(origin.pointer, context.target.pointer);
+            assert!(context.take_direct(&mut press, action, 7).is_none());
+        }
+        assert!(PanelDirect::FileMenu.hint().contains("选中路径"));
+    }
+
+    #[test]
+    fn direct_buttons_reject_changed_generation_busy_or_a_different_release() {
+        use PanelDirect::{Clipboard, FileMenu};
+        let mut context = direct_context();
+        let ready = context.direct.unwrap();
+        let busy = DirectButtons {
+            busy: true,
+            ..ready
+        };
+        let newer = DirectButtons {
+            generation: 8,
+            ..ready
+        };
+        for (direct, action, generation) in [
+            (None, FileMenu, 7),
+            (Some(busy), FileMenu, 7),
+            (Some(newer), FileMenu, 7),
+            (Some(ready), Clipboard, 7),
+            (Some(ready), FileMenu, 8),
+        ] {
+            context.direct = direct;
+            let mut press = Some((FileMenu, 7));
+            assert!(context
+                .take_direct(&mut press, action, generation)
+                .is_none());
+            assert_eq!(press, None);
         }
     }
 

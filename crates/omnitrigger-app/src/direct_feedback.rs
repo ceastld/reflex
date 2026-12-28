@@ -139,21 +139,60 @@ impl Pending {
     }
 
     pub(crate) fn host_reply(&mut self, event: &ExecutionEvent) -> Option<Notice> {
+        self.finish_host(event, direct)?.err()
+    }
+
+    pub(crate) fn panel_accepted(
+        &mut self,
+        id: u64,
+        invocation: u64,
+        action: crate::trigger_panel::PanelDirect,
+    ) {
+        self.host = Some(HostCall {
+            id,
+            invocation,
+            verb: action.verb(),
+            source: HitSource::Panel,
+        });
+    }
+
+    pub(crate) fn panel_reply(
+        &mut self,
+        event: &ExecutionEvent,
+    ) -> Option<Result<&'static str, Notice>> {
+        self.finish_host(event, |source| source == HitSource::Panel)
+    }
+
+    fn finish_host(
+        &mut self,
+        event: &ExecutionEvent,
+        accepts: impl FnOnce(HitSource) -> bool,
+    ) -> Option<Result<&'static str, Notice>> {
         let call = self.host.as_ref()?;
-        if (call.id, call.invocation) != (event.id, event.invocation_id) {
+        if !accepts(call.source) || (call.id, call.invocation) != (event.id, event.invocation_id) {
             return None;
         }
         let hint = match &event.outcome {
             ExecutionOutcome::HostReply(Ok(_)) => None,
+            ExecutionOutcome::HostReply(Err(error))
+                if call.source == HitSource::Panel
+                    && error == crate::panel_direct::TARGET_CHANGED =>
+            {
+                Some("前台已变化，未提交。请回到原窗口重新呼出。")
+            }
             ExecutionOutcome::HostReply(Err(error)) => Some(host_hint(call.verb, error)),
             ExecutionOutcome::Failed { .. } => Some("未能启动 EaClip 调用，本次未执行。"),
             _ => return None,
         };
         let call = self.host.take()?;
-        Some(Notice {
-            source: call.source,
-            label: call.verb.wheel_label(),
-            hint: hint?,
+        let label = call.verb.wheel_label();
+        Some(match hint {
+            None => Ok(label),
+            Some(hint) => Err(Notice {
+                source: call.source,
+                label,
+                hint,
+            }),
         })
     }
 

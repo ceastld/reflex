@@ -1,5 +1,7 @@
 use super::*;
-use crate::{browser_actions::BrowserAction, selection_actions::SelectionAction};
+use crate::{
+    browser_actions::BrowserAction, selection_actions::SelectionAction, trigger_panel::PanelDirect,
+};
 use BrowserCommand::{CopyMarkdown, CopyTitleUrl, CopyUrl};
 use ExecutionOutcome::HostReply;
 use HitSource::{Input, Wheel};
@@ -29,6 +31,68 @@ fn host(id: u64, invocation_id: u64, outcome: ExecutionOutcome) -> ExecutionEven
         id,
         invocation_id,
         outcome,
+    }
+}
+
+#[test]
+fn panel_buttons_consume_only_their_own_terminal_receipt_once() {
+    let mut pending = Pending::default();
+    let fail = |id, n| host(id, n, HostReply(Err(PRIVATE.into())));
+    pending.panel_accepted(7, 31, PanelDirect::Clipboard);
+    assert!(pending.panel_reply(&fail(8, 31)).is_none());
+    assert!(pending.panel_reply(&fail(7, 30)).is_none());
+    assert!(pending
+        .panel_reply(&host(7, 31, ExecutionOutcome::Started { pid: 42 }))
+        .is_none());
+    let done = host(7, 31, HostReply(Ok(PRIVATE)));
+    assert!(pending.host_reply(&done).is_none());
+    assert!(matches!(pending.panel_reply(&done), Some(Ok("剪贴板历史"))));
+    assert!(pending.panel_reply(&fail(7, 31)).is_none());
+
+    pending.host_accepted(7, 32, Verb::FileMenu, Wheel);
+    let event = fail(7, 32);
+    assert!(pending.panel_reply(&event).is_none());
+    check(
+        pending.host_reply(&event).unwrap(),
+        Wheel,
+        "文件菜单",
+        "原窗口",
+    );
+    pending.host_accepted(7, 33, Verb::FileMenu, HitSource::Panel);
+    assert!(pending.panel_reply(&fail(7, 33)).is_none());
+}
+
+#[test]
+fn panel_failures_use_fixed_hints_and_require_an_exact_target_change_code() {
+    let mut pending = Pending::default();
+    let changed = crate::panel_direct::TARGET_CHANGED;
+    for (index, (outcome, hint)) in [
+        (
+            HostReply(Err(changed.into())),
+            "前台已变化，未提交。请回到原窗口重新呼出。",
+        ),
+        (
+            HostReply(Err(format!("{changed}{PRIVATE}"))),
+            "请检查原窗口",
+        ),
+        (HostReply(Err(eaclip::UNCONFIRMED.into())), "未重复提交"),
+        (
+            ExecutionOutcome::Failed {
+                message: PRIVATE.into(),
+            },
+            "未能启动",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let invocation = index as u64 + 1;
+        pending.panel_accepted(7, invocation, PanelDirect::FileMenu);
+        let event = host(7, invocation, outcome);
+        let notice = pending.panel_reply(&event).unwrap().unwrap_err();
+        check(notice, HitSource::Panel, "文件菜单", hint);
+        assert!(pending.panel_reply(&event).is_none());
+        assert!(pending.host_reply(&event).is_none());
     }
 }
 

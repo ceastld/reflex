@@ -63,6 +63,7 @@ mod local_text_smoke;
 mod message_input;
 mod mouse_shortcut_dispatch;
 mod package_feedback;
+mod panel_direct;
 mod plugin_install;
 mod plugins;
 mod presets;
@@ -2023,6 +2024,10 @@ impl Workspace {
                     self.run_panel_action(id, target, cx);
                     changed = true;
                 }
+                Ok(PanelRequest::Direct(action, target, generation)) => {
+                    self.run_panel_direct(action, target, generation, cx);
+                    changed = true;
+                }
                 Ok(PanelRequest::Configure) => {
                     self.text_history.cancel_send();
                     self.page = Page::Triggers;
@@ -2111,6 +2116,9 @@ impl Workspace {
                 from_shortcut_executor,
                 &event,
             );
+            if !from_shortcut_executor && self.finish_panel_direct(&event, cx) {
+                continue;
+            }
             let from_search = !from_shortcut_executor
                 && matches!(
                     &event.outcome,
@@ -2826,6 +2834,7 @@ impl Workspace {
     fn panel_context(&self, target: PanelTarget) -> PanelContext {
         PanelContext {
             listener: self.listener(),
+            direct: self.panel_direct_buttons(&target),
             shortcuts: self
                 .triggers
                 .bindings()
@@ -3244,13 +3253,13 @@ impl Workspace {
             .ok()
             .flatten()
             .unwrap_or_else(|| PanelTarget::capture(target, pointer, self.triggers.bindings()));
+        self.panel_show_generation = self.panel_show_generation.wrapping_add(1);
+        let generation = self.panel_show_generation;
         let items = self.panel_items(&target);
         let context = self.panel_context(target);
         // 显示时按动作行数调整窗口高度；筛选不改变尺寸。
         let (panel_width, panel_height) = panel_size(items.len());
         let error = self.action_error.as_ref().map(|(_, text)| text.clone());
-        self.panel_show_generation = self.panel_show_generation.wrapping_add(1);
-        let generation = self.panel_show_generation;
         let result = panel.update(cx, |view, window, cx| {
             if behavior == PanelBehavior::Toggle && view.is_visible() {
                 view.hide(window);
