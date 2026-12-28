@@ -98,7 +98,7 @@ fn sample(index: usize) -> Request {
 }
 
 impl Workspace {
-    fn can_paste_home(&self) -> bool {
+    fn home_idle(&self) -> bool {
         self.page == Page::Home
             && !self.recording
             && self.home.job.is_none()
@@ -110,7 +110,7 @@ impl Workspace {
     }
 
     fn paste_home(&mut self, cx: &mut Context<Self>) {
-        if !self.can_paste_home() {
+        if !self.home_idle() {
             return;
         }
         if !self.home.input.read(cx).text_ref().is_empty() {
@@ -775,7 +775,7 @@ impl Workspace {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("我的操作"),
         );
-        if self.can_paste_home() {
+        if self.home_idle() {
             header = header.child(
                 small(button("home-paste", "粘贴方案", Tone::Secondary, true))
                     .on_click(cx.listener(|this, _, _, cx| this.paste_home(cx))),

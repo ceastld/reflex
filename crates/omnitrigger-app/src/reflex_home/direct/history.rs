@@ -133,15 +133,45 @@ impl Choice {
         Ok(())
     }
 
-    fn label(&self, index: usize) -> String {
-        let layouts = self.rows.len() / 2;
-        let layout = match index % layouts {
+    fn layout_name(&self, index: usize) -> &str {
+        match index {
             0 => "通用",
             n => match self.plan.source.app_overrides[n - 1].process.as_str() {
                 "@desktop" => "桌面",
                 other => other,
             },
-        };
+        }
+    }
+
+    // 首页只确认能完整列清范围的普通布局。多个同名格、场景或额外补位留在详细核对页。
+    fn paired_layouts(&self) -> Option<String> {
+        if self.pending.is_some() || self.add_chrome {
+            return None;
+        }
+        let mut names = Vec::new();
+        for (index, row) in self.rows.iter().enumerate() {
+            let paired = index < self.rows.len() / 2 && row.menus > 0 && row.clips > 0;
+            if row.selected != paired {
+                return None;
+            }
+            if paired {
+                if (row.menus, row.clips) != (1, 1) {
+                    return None;
+                }
+                let name = self.layout_name(index);
+                if name.contains('、') || name.chars().any(char::is_control) {
+                    return None;
+                }
+                names.push(name);
+            }
+        }
+        let names = names.join("、");
+        (!names.is_empty() && names.chars().count() <= 64).then_some(names)
+    }
+
+    fn label(&self, index: usize) -> String {
+        let layouts = self.rows.len() / 2;
+        let layout = self.layout_name(index % layouts);
         let scene = if index >= layouts {
             " · 场景格"
         } else {
@@ -197,6 +227,7 @@ impl Workspace {
         }
         let choice = Rc::new(choice);
         let enabled = !self.recording && self.home.trial.is_none() && self.home.job.is_none();
+        let draft = choice.clone();
         let open = small(button(
             ("history-routes", index),
             "选择直连布局…",
@@ -220,7 +251,51 @@ impl Workspace {
                 }
             }))
         });
-        layout::route_row(&name, summary, open)
+        let Some(names) = draft.paired_layouts() else {
+            return layout::route_row(&name, summary, open);
+        };
+        let (clips, menus) = draft.replacements();
+        let enabled = self.home_idle() && self.check_history(&draft).is_ok();
+        let save = small(button(
+            ("history-pairs", index),
+            draft.save_label(),
+            Tone::Primary,
+            enabled,
+        )).when(enabled, |el| {
+            el.on_click(cx.listener(move |this, _, _, cx| {
+                this.home.notice = Some(match this.save_home_pairs(&draft, cx) {
+                    Ok(()) => format!("已直连 EaClip，文件菜单 {menus} 格、剪贴板 {clips} 格。其他格子和快捷键未变。"),
+                    Err(reason) => reason,
+                });
+                cx.notify();
+            }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(save.flex_none())
+                    .child(open.flex_none())
+                    .child(
+                        detail_line(
+                            format!(
+                                "「{name}」文件菜单 {menus} 格、剪贴板 {clips} 格改用日常 EaClip"
+                            ),
+                            theme::TEXT,
+                        )
+                        .min_w_0()
+                        .flex_1(),
+                    ),
+            )
+            .child(detail_line(
+                format!("仅替换 {names} 的普通格。不沿用旧数据目录参数，文件菜单会附带选中路径。"),
+                theme::TEXT_SOFT,
+            ))
     }
 
     fn reviewing_history(&self, choice: &Rc<Choice>) -> bool {
@@ -255,10 +330,25 @@ impl Workspace {
         choice: &Rc<Choice>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let stale = "方案或布局已改变，请返回重新核对。";
         if !self.reviewing_history(choice) {
-            return Err(stale.into());
+            return Err("方案或布局已改变，请返回重新核对。".into());
         }
+        self.apply_history(choice, cx)
+    }
+
+    pub(super) fn save_home_pairs(
+        &mut self,
+        choice: &Choice,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !self.home_idle() || choice.paired_layouts().is_none() {
+            return Err("请返回「我的操作」核对轮盘布局。".into());
+        }
+        self.apply_history(choice, cx)
+    }
+
+    fn apply_history(&mut self, choice: &Choice, cx: &mut Context<Self>) -> Result<(), String> {
+        let stale = "方案或布局已改变，请返回重新核对。";
         let plan = &choice.plan;
         let old = match (&self.home.draft, choice.pending) {
             (Some(preview), Some(id)) if preview.ids.as_slice() == [id] => {

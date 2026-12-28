@@ -23,6 +23,11 @@ const ORIGINAL: &str = "无法确认原窗口，请在选中文字的窗口中�
 pub(crate) const TOO_MANY_FILES: &str = "选择过多或路径过长，请减少选择后重试。";
 pub(crate) const FILES_REQUIRED: &str = "请选择具有文件系统路径的文件或文件夹。";
 pub(crate) const DESKTOP_UNCONFIRMED: &str = "无法确认桌面选区，请保持桌面在前台并重新选择。";
+pub(crate) const FOLDER_UNCONFIRMED: &str = "无法确认资源管理器选区，请保持原标签页在前台后重试。";
+pub(crate) const FOLDER_AMBIGUOUS: &str = "无法确定活动标签页，请在资源管理器中重新选择。";
+pub(crate) const SELECTION_CHANGED: &str = "目录或选区已变化，请重新选择后再试。";
+pub(crate) const MENU_TIMEOUT: &str = "读取选区超时，请等窗口响应后重试。";
+pub(crate) const MENU_TARGET_CHANGED: &str = "无法确认原窗口，请回到原窗口重新呼出。";
 
 /// 只用于填写搜索模板。轮盘仍保存完整网址，自定义参数不按主机名归并。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -152,10 +157,34 @@ pub(crate) enum FileUse {
     CopyDraft,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FileSource {
     Folder,
     Desktop,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct MenuSelection {
+    source: FileSource,
+    current_directory: Option<String>,
+    pub(crate) paths: Vec<String>,
+}
+
+#[cfg(test)]
+pub(crate) fn synthetic_menu_selection(
+    directory: Option<&str>,
+    paths: &[&str],
+    desktop: bool,
+) -> MenuSelection {
+    MenuSelection {
+        source: if desktop {
+            FileSource::Desktop
+        } else {
+            FileSource::Folder
+        },
+        current_directory: directory.map(str::to_owned),
+        paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+    }
 }
 
 fn file_source(
@@ -173,10 +202,49 @@ fn file_source(
         (FileUse::FileMenu | FileUse::CopyDraft, WindowRole::Desktop) => {
             Ok(Some(FileSource::Desktop))
         }
-        (FileUse::FileMenu, WindowRole::Unknown) => Err("无法确认文件菜单的原窗口。"),
+        (FileUse::FileMenu, WindowRole::Unknown) => Err(MENU_TARGET_CHANGED),
         (FileUse::CopyDraft, WindowRole::Unknown) => Err("无法确认选区所在的原窗口。"),
         _ => Ok(None),
     }
+}
+
+fn file_read_error(usage: FileUse, source: FileSource, code: &str) -> &'static str {
+    match (usage, source, code) {
+        (_, _, "selection_too_large") => TOO_MANY_FILES,
+        (_, _, "unsupported_item") => FILES_REQUIRED,
+        (FileUse::FileMenu, _, "target_changed") => MENU_TARGET_CHANGED,
+        (FileUse::FileMenu, _, "selection_changed") => SELECTION_CHANGED,
+        (FileUse::FileMenu, _, "timeout") => MENU_TIMEOUT,
+        (_, FileSource::Desktop, _) => DESKTOP_UNCONFIRMED,
+        (FileUse::FileMenu, _, "ambiguous_target") => FOLDER_AMBIGUOUS,
+        (FileUse::FileMenu, _, _) => FOLDER_UNCONFIRMED,
+        _ => "无法确认资源管理器的选区，请保持原窗口和选区后重试。",
+    }
+}
+
+fn file_context(
+    target: &ScriptTarget,
+    token: &CancellationToken,
+    usage: FileUse,
+) -> Result<Option<(FileSource, serde_json::Value)>, String> {
+    use crate::explorer_context_helper;
+    let original = match usage {
+        FileUse::FileMenu => MENU_TARGET_CHANGED,
+        _ => ORIGINAL,
+    };
+    let info = target.info().map_err(|_| original)?;
+    if !info.is_foreground {
+        return Err(original.into());
+    }
+    let Some(source) = file_source(usage, &info.process_name, info.window_role)? else {
+        return Ok(None);
+    };
+    let result = match source {
+        FileSource::Folder => explorer_context_helper::read(target, token, None),
+        FileSource::Desktop => explorer_context_helper::read_desktop_file_menu(target, token),
+    }
+    .map_err(|error| file_read_error(usage, source, &error.code))?;
+    Ok(Some((source, result)))
 }
 
 /// None 表示该入口不读取这个窗口。空数组表示已核实没有选中项。
@@ -185,27 +253,41 @@ pub(crate) fn read_files(
     token: &CancellationToken,
     usage: FileUse,
 ) -> Result<Option<Vec<String>>, String> {
-    use crate::explorer_context_helper;
-    let info = target.info().map_err(|_| ORIGINAL)?;
-    if !info.is_foreground {
-        return Err(ORIGINAL.into());
-    }
-    let Some(source) = file_source(usage, &info.process_name, info.window_role)? else {
+    let Some((_, mut result)) = file_context(target, token, usage)? else {
         return Ok(None);
     };
-    let mut result = match source {
-        FileSource::Folder => explorer_context_helper::read(target, token, None),
-        FileSource::Desktop => explorer_context_helper::read_desktop_file_menu(target, token),
-    }
-    .map_err(|e| match e.code.as_str() {
-        "selection_too_large" => TOO_MANY_FILES,
-        "unsupported_item" => FILES_REQUIRED,
-        _ if source == FileSource::Desktop => DESKTOP_UNCONFIRMED,
-        _ => "无法确认资源管理器的选区，请保持原窗口和选区后重试。",
-    })?;
     serde_json::from_value(result["selectedPaths"].take())
         .map(Some)
         .map_err(|_| "无法确认完整的文件选区。".into())
+}
+
+/// 受控读取已验证路径。虚拟目录和桌面的目录字段都可能为空，核对时仍须区分来源。
+fn menu_selection(
+    source: FileSource,
+    mut value: serde_json::Value,
+) -> Result<MenuSelection, String> {
+    use serde_json::Value;
+    let invalid = file_read_error(FileUse::FileMenu, source, "invalid_response");
+    let current_directory = match value.get("currentDirectory") {
+        Some(Value::Null) => None,
+        Some(Value::String(path)) if source == FileSource::Folder => Some(path.clone()),
+        _ => return Err(invalid.into()),
+    };
+    let paths = serde_json::from_value(value["selectedPaths"].take()).map_err(|_| invalid)?;
+    Ok(MenuSelection {
+        source,
+        current_directory,
+        paths,
+    })
+}
+
+pub(crate) fn file_menu_selection(
+    target: &ScriptTarget,
+    token: &CancellationToken,
+) -> Result<Option<MenuSelection>, String> {
+    file_context(target, token, FileUse::FileMenu)?
+        .map(|(source, value)| menu_selection(source, value))
+        .transpose()
 }
 
 enum Event {
@@ -487,6 +569,92 @@ mod tests {
     use super::*;
     use crate::ActionSpec;
     use serde_json::json;
+
+    #[test]
+    fn menu_selection_keeps_the_source_directory_and_complete_ordered_selection() {
+        let paths = [r"C:\sample\b", r"C:\sample\a"];
+        let selected = menu_selection(
+            FileSource::Folder,
+            json!({"currentDirectory":r"C:\sample","selectedPaths":paths}),
+        )
+        .unwrap();
+        assert_eq!(
+            selected,
+            synthetic_menu_selection(Some(r"C:\sample"), &paths, false)
+        );
+        assert_ne!(
+            selected,
+            synthetic_menu_selection(Some(r"C:\other"), &paths, false)
+        );
+        assert_ne!(
+            selected,
+            synthetic_menu_selection(Some(r"C:\sample"), &[paths[1], paths[0]], false)
+        );
+
+        let empty = json!({"currentDirectory":null,"selectedPaths":[]});
+        let desktop = menu_selection(FileSource::Desktop, empty.clone()).unwrap();
+        assert_eq!(desktop, synthetic_menu_selection(None, &[], true));
+        assert_ne!(desktop, menu_selection(FileSource::Folder, empty).unwrap());
+    }
+
+    #[test]
+    fn incomplete_selection_never_becomes_an_empty_menu_or_echoes_private_data() {
+        for value in [
+            json!({"selectedPaths":[]}),
+            json!({"currentDirectory":null}),
+            json!({"currentDirectory":null,"selectedPaths":null}),
+            json!({"currentDirectory":null,"selectedPaths":[r"C:\PRIVATE",42]}),
+        ] {
+            assert_eq!(
+                menu_selection(FileSource::Folder, value).unwrap_err(),
+                FOLDER_UNCONFIRMED
+            );
+        }
+        let physical = json!({"currentDirectory":r"C:\PRIVATE","selectedPaths":[]});
+        assert_eq!(
+            menu_selection(FileSource::Desktop, physical).unwrap_err(),
+            DESKTOP_UNCONFIRMED
+        );
+    }
+
+    #[test]
+    fn detailed_selection_failures_are_specific_to_the_file_menu() {
+        use FileSource::{Desktop, Folder};
+        use FileUse::{CopyDraft, FileMenu, Search};
+        for (code, message) in [
+            ("timeout", MENU_TIMEOUT),
+            ("target_changed", MENU_TARGET_CHANGED),
+            ("selection_changed", SELECTION_CHANGED),
+            ("selection_too_large", TOO_MANY_FILES),
+            ("unsupported_item", FILES_REQUIRED),
+        ] {
+            for source in [Desktop, Folder] {
+                assert_eq!(file_read_error(FileMenu, source, code), message);
+            }
+        }
+        assert_eq!(
+            file_read_error(FileMenu, Folder, "ambiguous_target"),
+            FOLDER_AMBIGUOUS
+        );
+        assert_eq!(
+            file_read_error(FileMenu, Desktop, "ambiguous_target"),
+            DESKTOP_UNCONFIRMED
+        );
+        assert_eq!(
+            file_read_error(FileMenu, Folder, r"C:\PRIVATE"),
+            FOLDER_UNCONFIRMED
+        );
+        for usage in [Search, CopyDraft] {
+            assert_eq!(
+                file_read_error(usage, Folder, "timeout"),
+                "无法确认资源管理器的选区，请保持原窗口和选区后重试。"
+            );
+            assert_eq!(
+                file_read_error(usage, Desktop, "selection_changed"),
+                DESKTOP_UNCONFIRMED
+            );
+        }
+    }
 
     #[test]
     fn desktop_access_is_limited_to_file_menu_and_explicit_copy_drafts() {

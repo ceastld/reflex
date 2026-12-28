@@ -14,7 +14,7 @@ mod tests;
 pub(crate) struct Notice {
     source: HitSource,
     label: &'static str,
-    hint: &'static str,
+    pub(crate) hint: &'static str,
 }
 
 impl Workspace {
@@ -27,10 +27,23 @@ impl Workspace {
             cx,
         );
     }
+
+    pub(crate) fn refresh_after_host_error(&mut self, error: &str) {
+        // 重新下发触发器会取消正在进行的长按和拖拽。仅本地核对失败时不重置监听。
+        if local_failure_hint(error).is_none() {
+            self.plugins.refresh_availability();
+            self.sync_bindings();
+        }
+    }
 }
 
 fn direct(source: HitSource) -> bool {
     matches!(source, HitSource::Input | HitSource::Wheel)
+}
+
+fn host_notice(verb: Verb, source: HitSource) -> bool {
+    direct(source)
+        || (source == HitSource::Panel && matches!(verb, Verb::FileMenu | Verb::ClipToggle))
 }
 
 pub(crate) enum Issue {
@@ -41,14 +54,15 @@ pub(crate) enum Issue {
 
 impl Issue {
     pub(crate) fn notice(self, action: &ActionSpec, source: HitSource) -> Option<Notice> {
-        if !direct(source) {
-            return None;
-        }
         let (label, unavailable) = match action {
-            ActionSpec::Plugin(reference) => (
-                Verb::from_reference(reference)?.wheel_label(),
-                "请在扩展页检查 EaClip。",
-            ),
+            ActionSpec::Plugin(reference) => {
+                let verb = Verb::from_reference(reference)?;
+                if !host_notice(verb, source) {
+                    return None;
+                }
+                (verb.wheel_label(), "请在扩展页检查 EaClip。")
+            }
+            _ if !direct(source) => return None,
             ActionSpec::Browser(browser) if browser.command.needs_target() => {
                 (browser.command.label(), "请在扩展页检查浏览器连接器。")
             }
@@ -69,21 +83,27 @@ impl Issue {
 }
 
 pub(crate) fn host_rejection(reference: &PluginActionRef, source: HitSource) -> Option<Notice> {
-    if !direct(source) {
-        return None;
-    }
-    Some(Notice {
+    let verb = Verb::from_reference(reference)?;
+    host_notice(verb, source).then(|| Notice {
         source,
-        label: Verb::from_reference(reference)?.wheel_label(),
+        label: verb.wheel_label(),
         hint: "未提交，请检查原窗口和 EaClip 状态。",
     })
+}
+
+// 普通面板卡片仍需更新绑定状态。只有顶部独立按钮的回执可提前消费。
+#[derive(Clone, Copy)]
+enum HostRoute {
+    Action(HitSource),
+    PanelButton,
+    Search,
 }
 
 struct HostCall {
     id: u64,
     invocation: u64,
     verb: Verb,
-    source: HitSource,
+    route: HostRoute,
 }
 
 pub(crate) struct BrowserCall {
@@ -128,18 +148,41 @@ impl Pending {
         verb: Verb,
         source: HitSource,
     ) {
-        if direct(source) {
-            self.host = Some(HostCall {
-                id,
-                invocation,
-                verb,
-                source,
-            });
+        // 网页链接有独立并发组和核对流程，不可覆盖普通窗口命令。
+        if verb == Verb::SavePageLink {
+            return;
         }
+        let route = if host_notice(verb, source) {
+            HostRoute::Action(source)
+        } else if source == HitSource::Search {
+            HostRoute::Search
+        } else {
+            return;
+        };
+        self.host = Some(HostCall {
+            id,
+            invocation,
+            verb,
+            route,
+        });
     }
 
     pub(crate) fn host_reply(&mut self, event: &ExecutionEvent) -> Option<Notice> {
-        self.finish_host(event, direct)?.err()
+        let HostRoute::Action(source) = self.host.as_ref()?.route else {
+            return None;
+        };
+        self.finish_host(event, source)?.err()
+    }
+
+    /// 快搜已有独立提示，只交还与本次执行完全匹配的结果。
+    pub(crate) fn search_reply(
+        &mut self,
+        event: &ExecutionEvent,
+    ) -> Option<Result<&'static str, Notice>> {
+        if !matches!(self.host.as_ref()?.route, HostRoute::Search) {
+            return None;
+        }
+        self.finish_host(event, HitSource::Search)
     }
 
     pub(crate) fn panel_accepted(
@@ -152,7 +195,7 @@ impl Pending {
             id,
             invocation,
             verb: action.verb(),
-            source: HitSource::Panel,
+            route: HostRoute::PanelButton,
         });
     }
 
@@ -160,36 +203,42 @@ impl Pending {
         &mut self,
         event: &ExecutionEvent,
     ) -> Option<Result<&'static str, Notice>> {
-        self.finish_host(event, |source| source == HitSource::Panel)
+        if !matches!(self.host.as_ref()?.route, HostRoute::PanelButton) {
+            return None;
+        }
+        self.finish_host(event, HitSource::Panel)
+    }
+
+    fn take_host(&mut self, event: &ExecutionEvent) -> Option<HostCall> {
+        let call = self.host.as_ref()?;
+        if (call.id, call.invocation) != (event.id, event.invocation_id)
+            || !matches!(
+                event.outcome,
+                ExecutionOutcome::HostReply(_) | ExecutionOutcome::Failed { .. }
+            )
+        {
+            return None;
+        }
+        self.host.take()
     }
 
     fn finish_host(
         &mut self,
         event: &ExecutionEvent,
-        accepts: impl FnOnce(HitSource) -> bool,
+        source: HitSource,
     ) -> Option<Result<&'static str, Notice>> {
-        let call = self.host.as_ref()?;
-        if !accepts(call.source) || (call.id, call.invocation) != (event.id, event.invocation_id) {
-            return None;
-        }
+        let call = self.take_host(event)?;
         let hint = match &event.outcome {
             ExecutionOutcome::HostReply(Ok(_)) => None,
-            ExecutionOutcome::HostReply(Err(error))
-                if call.source == HitSource::Panel
-                    && error == crate::panel_direct::TARGET_CHANGED =>
-            {
-                Some("前台已变化，未提交。请回到原窗口重新呼出。")
-            }
             ExecutionOutcome::HostReply(Err(error)) => Some(host_hint(call.verb, error)),
             ExecutionOutcome::Failed { .. } => Some("未能启动 EaClip 调用，本次未执行。"),
             _ => return None,
         };
-        let call = self.host.take()?;
         let label = call.verb.wheel_label();
         Some(match hint {
             None => Ok(label),
             Some(hint) => Err(Notice {
-                source: call.source,
+                source,
                 label,
                 hint,
             }),
@@ -235,29 +284,46 @@ fn browser_hint(code: &str, effect: Option<&str>) -> &'static str {
     }
 }
 
-fn host_hint(verb: Verb, error: &str) -> &'static str {
+// 只认提交前的固定本地错误。未知消息和宿主失败仍走可用性复核。
+fn local_failure_hint(error: &str) -> Option<&'static str> {
+    use crate::selection_actions::{
+        DESKTOP_UNCONFIRMED, FILES_REQUIRED, FOLDER_AMBIGUOUS, FOLDER_UNCONFIRMED,
+        MENU_TARGET_CHANGED, MENU_TIMEOUT, SELECTION_CHANGED, TOO_MANY_FILES,
+    };
     use eaclip::collect_copy;
-    match error {
+    Some(match error {
+        crate::panel_direct::TARGET_CHANGED => "前台已变化，未提交。请回到原窗口重新呼出。",
         collect_copy::UNSAFE => collect_copy::UNSAFE,
         collect_copy::FOCUS => collect_copy::FOCUS,
         collect_copy::BUSY => collect_copy::BUSY,
-        collect_copy::HOST_VERSION => collect_copy::HOST_VERSION,
         collect_copy::EMPTY => collect_copy::EMPTY,
+        eaclip::MENU_WRONG_WINDOW => eaclip::MENU_WRONG_WINDOW,
+        eaclip::PATH_DELIMITER => "路径含分号或末尾空白，未提交。",
+        FILES_REQUIRED => FILES_REQUIRED,
+        DESKTOP_UNCONFIRMED => DESKTOP_UNCONFIRMED,
+        FOLDER_UNCONFIRMED => FOLDER_UNCONFIRMED,
+        FOLDER_AMBIGUOUS => FOLDER_AMBIGUOUS,
+        SELECTION_CHANGED => SELECTION_CHANGED,
+        MENU_TIMEOUT => MENU_TIMEOUT,
+        MENU_TARGET_CHANGED => MENU_TARGET_CHANGED,
+        eaclip::PATHS_INVALID | TOO_MANY_FILES => "请减少选中的文件或缩短路径。",
+        eaclip::EDIT_PENDING => "请先在 EaClip 中完成编辑。",
+        _ => return None,
+    })
+}
+
+fn host_hint(verb: Verb, error: &str) -> &'static str {
+    if let Some(hint) = local_failure_hint(error) {
+        return hint;
+    }
+    match error {
+        eaclip::collect_copy::HOST_VERSION => eaclip::collect_copy::HOST_VERSION,
         eaclip::UNCONFIRMED | eaclip::INCOMPATIBLE if verb == Verb::CollectCopy => {
             "复制结果未知，请检查剪贴板和 EaClip 提示，未重复提交。"
         }
         eaclip::UNCONFIRMED => "EaClip 未确认结果，未重复提交。",
         eaclip::ACCESS_DENIED => "请检查 EaClip 的本机访问权限。",
         eaclip::INCOMPATIBLE => "请检查 EaClip 版本是否支持这个动作。",
-        eaclip::PATH_DELIMITER => "路径含分号或末尾空白，未提交。",
-        crate::selection_actions::FILES_REQUIRED => crate::selection_actions::FILES_REQUIRED,
-        crate::selection_actions::DESKTOP_UNCONFIRMED => {
-            crate::selection_actions::DESKTOP_UNCONFIRMED
-        }
-        eaclip::PATHS_INVALID | crate::selection_actions::TOO_MANY_FILES => {
-            "请减少选中的文件或缩短路径。"
-        }
-        eaclip::EDIT_PENDING => "请先在 EaClip 中完成编辑。",
         _ if verb.needs_target() => "未能执行，请检查原窗口、选区和 EaClip。",
         _ => "未能执行，请检查 EaClip 是否就绪。",
     }

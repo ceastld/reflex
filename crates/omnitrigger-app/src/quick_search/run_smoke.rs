@@ -93,6 +93,12 @@ fn isolated_eaclip_search() {
                 // 仅在建立索引时模拟日常插件。输入搜索词不会执行任何动作。
                 let original_plugins = v.plugins.clone();
                 v.test_data = false;
+                  v.plugins.simulate_eaclip_install(Err(r"D:\private\example.exe".into()));
+                  for verb in [Verb::FileMenu, Verb::ClipToggle] {
+                      let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+                      let error = v.run_search_action(action, None, cx).unwrap_err();
+                      assert_eq!(error, "请在扩展页检查 EaClip。");
+                  }
                 v.browser_connector_ui.simulate_installed(true);
                 v.plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 9)));
                 let index = SearchIndex::from_workspace(v);

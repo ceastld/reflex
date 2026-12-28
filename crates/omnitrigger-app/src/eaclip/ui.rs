@@ -85,10 +85,18 @@ impl Workspace {
             self.record_action_status(id, format!("正在请求 EaClip · {}…", verb.wheel_label()));
             Ok(())
         });
-        if let Err(error) = result {
+        if let Err(mut error) = result {
             if !self.test_data {
                 if let Some(notice) = crate::direct_feedback::host_rejection(reference, source) {
+                    error = notice.hint.into();
                     self.direct_notice(notice, cx);
+                } else if source == crate::HitSource::Search
+                    && matches!(
+                        Verb::from_reference(reference),
+                        Some(Verb::FileMenu | Verb::ClipToggle)
+                    )
+                {
+                    error = "未提交，请检查原窗口和 EaClip 状态。".into();
                 }
             }
             self.action_error = Some((id, error.clone()));

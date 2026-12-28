@@ -1,5 +1,6 @@
 //! EaClip 只通过宿主的本机接口接收动作。启动宿主和提交动作是两件事。
 pub(crate) mod collect_copy;
+mod file_menu;
 mod link_review;
 mod package;
 pub(crate) mod page_link;
@@ -23,6 +24,7 @@ const PORT: u16 = 28965;
 const EXE: &str = "cliphost-app.exe";
 pub(crate) const EDIT_PENDING: &str = "请先在 EaClip 中保存或取消编辑，再从其他窗口使用此动作。";
 pub(crate) const PATHS_INVALID: &str = "无法完整传递已选路径，请减少选择后重试。";
+pub(crate) const MENU_WRONG_WINDOW: &str = "请在目标窗口中触发文件菜单。";
 pub(crate) const PATH_DELIMITER: &str =
     "路径包含分号或末尾空白，无法准确传递，已取消整个文件菜单请求。";
 pub(crate) const ACCESS_DENIED: &str = "EaClip 拒绝本机访问，请检查用户和权限设置。";
@@ -499,6 +501,9 @@ pub(crate) fn invoke(
     if verb == Verb::CollectCopy {
         return collect_copy::run(target);
     }
+    if verb == Verb::FileMenu {
+        return file_menu::run(target, from_panel_button);
+    }
     if verb == Verb::SavePageLink {
         return Err("请先在 Reflex 核对网页链接。".into());
     }
@@ -506,8 +511,7 @@ pub(crate) fn invoke(
     if capture || from_panel_button {
         check_target()?;
     }
-    let panel_menu = from_panel_button && verb == Verb::FileMenu;
-    if capture && !panel_menu && target.snapshot()?.process_id == std::process::id() {
+    if capture && target.snapshot()?.process_id == std::process::id() {
         return Err("请在目标应用中用组合或轮盘触发此动作。".into());
     }
     let dir = root()?;
@@ -520,36 +524,24 @@ pub(crate) fn invoke(
     } else {
         snapshot.window_handle
     };
-    let request = if panel_menu && snapshot.process_id == std::process::id() {
-        // 从设置窗口打开的面板没有外部选区。保留真实句柄，只打开普通菜单。
-        file_menu_request(snapshot.window_handle, Vec::new())?
-    } else if capture {
+    let request = if capture {
         if hwnd == 0 {
             return Err("请在目标应用中使用此动作。".into());
         }
         check_target()?;
-        if verb == Verb::FileMenu {
-            let paths = crate::selection_actions::read_files(
+        let text = if verb == Verb::CollectSelection {
+            crate::selection_actions::read_text(
                 &target,
                 &omnitrigger_actions::CancellationToken::new(),
-                crate::selection_actions::FileUse::FileMenu,
-            )?;
-            file_menu_request(hwnd, paths.unwrap_or_default())?
+            )?
         } else {
-            let text = if verb == Verb::CollectSelection {
-                crate::selection_actions::read_text(
-                    &target,
-                    &omnitrigger_actions::CancellationToken::new(),
-                )?
-            } else {
-                let (title, url) = crate::script_browser::foreground_page(
-                    &target,
-                    crate::script_browser::PageUse::Collection,
-                )?;
-                format!("{title}\r\n{url}")
-            };
-            verb.request(hwnd, Some(&text))?
-        }
+            let (title, url) = crate::script_browser::foreground_page(
+                &target,
+                crate::script_browser::PageUse::Collection,
+            )?;
+            format!("{title}\r\n{url}")
+        };
+        verb.request(hwnd, Some(&text))?
     } else {
         verb.request(hwnd, None)?
     };

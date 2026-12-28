@@ -76,6 +76,36 @@ impl Workspace {
 }
 
 #[test]
+fn home_confirm_lists_only_paired_ordinary_layouts_and_never_adds_slots() {
+    let old = clipboard(json!({}));
+    let mut source = crowded_layout(&old);
+    source.app_overrides[0].process = "@desktop".into();
+    source.app_overrides[1].slots[1].label = "另一个菜单".into();
+    let plan = || Plan::new(&source, &old).unwrap();
+    assert!(Choice::new(plan(), Some(1)).paired_layouts().is_none());
+    let mut choice = Choice::new(plan(), None);
+    assert_eq!(
+        choice.paired_layouts().as_deref(),
+        Some("通用、桌面、three.exe、four.exe")
+    );
+    assert_eq!(choice.replacements(), (4, 4));
+    assert!(choice.additions().is_empty());
+    choice.add_chrome = true;
+    assert!(choice.paired_layouts().is_none());
+    choice.add_chrome = false;
+    for index in [0, 2, 6] {
+        choice.toggle(index);
+        assert!(choice.paired_layouts().is_none());
+        choice.toggle(index);
+    }
+    let duplicate = source.slots[0].clone();
+    source.slots.push(duplicate);
+    assert!(Choice::new(Plan::new(&source, &old).unwrap(), None)
+        .paired_layouts()
+        .is_none());
+}
+
+#[test]
 fn chrome_supplement_and_replacements_share_one_review_without_moving_the_original_slots() {
     let old = clipboard(json!({}));
     let source = crowded_layout(&old);
@@ -194,6 +224,7 @@ fn unpaired_layouts_require_explicit_selection_and_keep_original_indices() {
     let mut choice = Choice::new(Plan::new(&source, &old).unwrap(), None);
     let mut expected = source.clone();
     assert_eq!(choice.counts(), (0, 0));
+    assert!(choice.paired_layouts().is_none());
     choice.toggle(1);
     assert_eq!(choice.counts(), (0, 0));
     choice.toggle(2);
@@ -224,6 +255,7 @@ fn ordinary_layout_toggles_ignore_scene_pairs_at_the_same_positions() {
     source.app_overrides[0].slots[1].label = "自定义".into();
     let mut choice = Choice::new(Plan::new(&source, &old).unwrap(), None);
     assert_eq!(choice.counts(), (1, 1));
+    assert_eq!(choice.paired_layouts().as_deref(), Some("通用"));
     choice.toggle(1);
     assert_eq!(choice.counts(), (2, 1));
     let mut expected = source.clone();

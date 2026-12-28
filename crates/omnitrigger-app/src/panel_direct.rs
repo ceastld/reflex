@@ -113,10 +113,8 @@ impl Workspace {
         match reply {
             Ok(label) => self.record_action_status(event.id, format!("EaClip 已接收{label}请求。")),
             Err(notice) => {
-                if matches!(&event.outcome, ExecutionOutcome::HostReply(Err(error)) if error != TARGET_CHANGED)
-                {
-                    self.plugins.refresh_availability();
-                    self.sync_bindings();
+                if let ExecutionOutcome::HostReply(Err(error)) = &event.outcome {
+                    self.refresh_after_host_error(error);
                 }
                 self.direct_notice(notice, cx);
                 self.record_action_status(event.id, "面板操作未确认完成，未重复提交。".into());

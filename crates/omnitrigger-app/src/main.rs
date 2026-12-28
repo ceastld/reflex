@@ -2125,17 +2125,22 @@ impl Workspace {
                     ExecutionOutcome::HostReply(_) | ExecutionOutcome::Failed { .. }
                 )
                 && self.search_invocations.remove(&event.id);
+            let mut host_error = None;
             if !from_shortcut_executor {
                 self.finish_link_review(&event, cx);
-                if let Some(notice) = self.direct_feedback.host_reply(&event) {
+                if from_search {
+                    if let Some(Err(notice)) = self.direct_feedback.search_reply(&event) {
+                        host_error = Some(notice.hint);
+                    }
+                } else if let Some(notice) = self.direct_feedback.host_reply(&event) {
+                    host_error = Some(notice.hint);
                     self.direct_notice(notice, cx);
                 }
             }
             let (text, failed) = match event.outcome {
                 ExecutionOutcome::HostReply(Ok(message)) => (message.into(), false),
                 ExecutionOutcome::HostReply(Err(message)) => {
-                    self.plugins.refresh_availability();
-                    self.sync_bindings();
+                    self.refresh_after_host_error(&message);
                     (message, true)
                 }
                 ExecutionOutcome::ShortcutSent => ("已发送快捷键".into(), false),
@@ -2155,6 +2160,7 @@ impl Workspace {
                 ExecutionOutcome::Failed { message } => (message, true),
                 ExecutionOutcome::Unknown { message } => (format!("进程状态未知：{message}"), true),
             };
+            let text = host_error.map(str::to_owned).unwrap_or(text);
             if failed {
                 if from_search {
                     self.show_toast(Vec::new(), text.clone(), HitSource::Search, cx);
@@ -2977,6 +2983,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if let Some(reason) = self.action_unavailable_reason(&action) {
+            if matches!(&action, ActionSpec::Plugin(reference)
+                if matches!(eaclip::Verb::from_reference(reference), Some(eaclip::Verb::FileMenu | eaclip::Verb::ClipToggle)))
+            {
+                return Err("请在扩展页检查 EaClip。".into());
+            }
             return Err(reason);
         }
         let original = target
@@ -3412,6 +3423,11 @@ impl Workspace {
         match checked {
             Ok(window) => self.fire_at(id, HitSource::Panel, None, Some(window), cx),
             Err(reason) => {
+                if let Some(notice) =
+                    direct_feedback::Issue::Changed.notice(&binding.action, HitSource::Panel)
+                {
+                    self.direct_notice(notice, cx);
+                }
                 self.action_error = Some((id, reason.clone()));
                 self.record_action_status(id, reason);
             }
@@ -3435,12 +3451,23 @@ impl Workspace {
             if !binding.enabled || self.recording {
                 return;
             }
-            if source == HitSource::Panel
-                && (matches!(binding.action, ActionSpec::ShowPanel)
-                    || !self.action_available(&binding.action)
-                    || self.action_busy(id, &binding.action))
-            {
-                return;
+            if source == HitSource::Panel {
+                if matches!(binding.action, ActionSpec::ShowPanel) {
+                    return;
+                }
+                let issue = if !self.action_available(&binding.action) {
+                    Some(direct_feedback::Issue::Unavailable)
+                } else if self.action_busy(id, &binding.action) {
+                    Some(direct_feedback::Issue::Busy)
+                } else {
+                    None
+                };
+                if let Some(issue) = issue {
+                    if let Some(notice) = issue.notice(&binding.action, source) {
+                        self.direct_notice(notice, cx);
+                    }
+                    return;
+                }
             }
             let caps = caps_for(&binding.spec);
             let message = binding.message.clone();

@@ -45,6 +45,7 @@ fn panel_buttons_consume_only_their_own_terminal_receipt_once() {
         .panel_reply(&host(7, 31, ExecutionOutcome::Started { pid: 42 }))
         .is_none());
     let done = host(7, 31, HostReply(Ok(PRIVATE)));
+    assert!(pending.search_reply(&done).is_none());
     assert!(pending.host_reply(&done).is_none());
     assert!(matches!(pending.panel_reply(&done), Some(Ok("剪贴板历史"))));
     assert!(pending.panel_reply(&fail(7, 31)).is_none());
@@ -58,8 +59,66 @@ fn panel_buttons_consume_only_their_own_terminal_receipt_once() {
         "文件菜单",
         "原窗口",
     );
-    pending.host_accepted(7, 33, Verb::FileMenu, HitSource::Panel);
-    assert!(pending.panel_reply(&fail(7, 33)).is_none());
+}
+
+#[test]
+fn ordinary_panel_bindings_report_only_file_menu_and_clipboard_failures() {
+    let source = HitSource::Panel;
+    for verb in eaclip::WHEEL_VERBS.into_iter().chain(eaclip::HISTORY_VERBS) {
+        let mut pending = Pending::default();
+        let reference = PluginActionRef::eaclip(verb);
+        let rejected = host_rejection(&reference, source);
+        let busy = Issue::Busy.notice(&ActionSpec::Plugin(reference), source);
+        pending.host_accepted(7, 33, verb, source);
+        let event = host(7, 33, HostReply(Err(PRIVATE.into())));
+        assert!(pending.panel_reply(&event).is_none());
+        assert!(pending.search_reply(&event).is_none());
+        let notice = pending.host_reply(&event);
+        if matches!(verb, Verb::FileMenu | Verb::ClipToggle) {
+            check(rejected.unwrap(), source, verb.wheel_label(), "未提交");
+            check(busy.unwrap(), source, verb.wheel_label(), "上次操作");
+            check(notice.unwrap(), source, verb.wheel_label(), "EaClip");
+        } else {
+            assert!(rejected.is_none() && busy.is_none() && notice.is_none());
+        }
+        assert!(pending.host_reply(&event).is_none());
+    }
+}
+
+#[test]
+fn search_takes_only_its_exact_terminal_receipt_without_a_second_notice() {
+    let mut pending = Pending::default();
+    for outcome in [
+        HostReply(Err(PRIVATE.into())),
+        HostReply(Ok(PRIVATE)),
+        ExecutionOutcome::Failed {
+            message: PRIVATE.into(),
+        },
+    ] {
+        pending.host_accepted(7, 33, Verb::FileMenu, HitSource::Search);
+        // 独立的网页核对不覆盖或消费普通窗口命令。
+        pending.host_accepted(8, 34, Verb::SavePageLink, HitSource::Search);
+        for other in [
+            host(8, 34, HostReply(Ok(PRIVATE))),
+            host(7, 34, HostReply(Ok(PRIVATE))),
+            host(8, 33, HostReply(Ok(PRIVATE))),
+            host(7, 33, ExecutionOutcome::Started { pid: 42 }),
+        ] {
+            assert!(pending.search_reply(&other).is_none());
+        }
+        let success = matches!(&outcome, HostReply(Ok(_)));
+        let event = host(7, 33, outcome);
+        assert!(pending.host_reply(&event).is_none());
+        assert!(pending.panel_reply(&event).is_none());
+        match pending.search_reply(&event).unwrap() {
+            Ok(label) => assert!(success && label == "文件菜单"),
+            Err(notice) => {
+                assert!(!success);
+                check(notice, HitSource::Search, "文件菜单", "EaClip");
+            }
+        }
+        assert!(pending.search_reply(&event).is_none());
+    }
 }
 
 #[test]
@@ -224,16 +283,73 @@ fn unknown_partial_and_untrusted_failures_use_only_fixed_hints() {
 }
 
 #[test]
-fn desktop_menu_failure_reports_a_fixed_reason_once_without_paths() {
+fn file_menu_failures_retain_only_exact_fixed_reasons_without_paths() {
+    use crate::selection_actions as selection;
     let mut pending = Pending::default();
-    for (error, hint) in [
-        (crate::selection_actions::FILES_REQUIRED, "文件系统路径"),
-        (crate::selection_actions::DESKTOP_UNCONFIRMED, "桌面选区"),
+    for error in [
+        selection::FILES_REQUIRED,
+        selection::DESKTOP_UNCONFIRMED,
+        selection::FOLDER_UNCONFIRMED,
+        selection::FOLDER_AMBIGUOUS,
+        selection::SELECTION_CHANGED,
+        selection::MENU_TIMEOUT,
+        selection::MENU_TARGET_CHANGED,
+        eaclip::MENU_WRONG_WINDOW,
     ] {
-        pending.host_accepted(1, 12, Verb::FileMenu, Wheel);
-        let event = host(1, 12, HostReply(Err(error.into())));
-        check(pending.host_reply(&event).unwrap(), Wheel, "文件菜单", hint);
-        assert!(pending.host_reply(&event).is_none());
+        assert_eq!(local_failure_hint(error), Some(error));
+        assert_eq!(local_failure_hint(&format!("{error}{PRIVATE}")), None);
+        assert_eq!(host_hint(Verb::FileMenu, error), error);
+        assert_eq!(
+            host_hint(Verb::FileMenu, &format!("{error}{PRIVATE}")),
+            host_hint(Verb::FileMenu, PRIVATE)
+        );
+        for source in [Input, Wheel, HitSource::Panel] {
+            pending.host_accepted(1, 12, Verb::FileMenu, source);
+            let event = host(1, 12, HostReply(Err(error.into())));
+            check(
+                pending.host_reply(&event).unwrap(),
+                source,
+                "文件菜单",
+                error,
+            );
+            assert!(pending.host_reply(&event).is_none());
+        }
+    }
+    assert!(host_hint(Verb::FileMenu, selection::TOO_MANY_FILES).contains("减少"));
+    assert!(host_hint(Verb::FileMenu, eaclip::PATH_DELIMITER).contains("分号"));
+    assert_eq!(
+        host_hint(Verb::ClipToggle, PRIVATE),
+        "未能执行，请检查 EaClip 是否就绪。"
+    );
+}
+
+#[test]
+fn only_local_preflight_errors_skip_the_trigger_reset() {
+    use eaclip::collect_copy;
+    for error in [
+        crate::panel_direct::TARGET_CHANGED,
+        crate::selection_actions::TOO_MANY_FILES,
+        eaclip::PATH_DELIMITER,
+        eaclip::PATHS_INVALID,
+        eaclip::EDIT_PENDING,
+        collect_copy::BUSY,
+        collect_copy::FOCUS,
+        collect_copy::UNSAFE,
+        collect_copy::EMPTY,
+    ] {
+        assert_eq!(
+            local_failure_hint(error),
+            Some(host_hint(Verb::FileMenu, error))
+        );
+    }
+    for error in [
+        eaclip::UNCONFIRMED,
+        eaclip::ACCESS_DENIED,
+        eaclip::INCOMPATIBLE,
+        collect_copy::HOST_VERSION,
+        PRIVATE,
+    ] {
+        assert_eq!(local_failure_hint(error), None);
     }
 }
 
@@ -262,6 +378,8 @@ fn immediate_notices_are_limited_to_known_direct_actions() {
     for source in [HitSource::Preview, HitSource::Panel, HitSource::Search] {
         assert!(BrowserCall::new(&CopyUrl, source).is_none());
         assert!(Issue::Busy.notice(&selection, source).is_none());
+    }
+    for source in [HitSource::Preview, HitSource::Search] {
         assert!(host_rejection(&reference, source).is_none());
         let mut pending = Pending::default();
         pending.host_accepted(1, 2, Verb::FileMenu, source);
@@ -269,6 +387,7 @@ fn immediate_notices_are_limited_to_known_direct_actions() {
         assert!(pending.host_reply(&event).is_none());
     }
     reference.action_version += 1;
+    assert!(host_rejection(&reference, HitSource::Panel).is_none());
     assert!(host_rejection(&reference, Wheel).is_none());
     assert!(Issue::Unavailable
         .notice(&ActionSpec::Plugin(reference), Input)

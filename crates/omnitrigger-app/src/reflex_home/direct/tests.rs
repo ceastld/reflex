@@ -300,10 +300,22 @@ impl Workspace {
             None,
         ));
         assert_eq!(remaining.counts(), (5, 5));
+        let previous_page = self.page;
+        self.page = crate::Page::Home;
         self.home.wheel_batch = Some(Review::History(remaining.clone()));
         assert!(self.save_direct_wheel(&plan, cx).is_err());
-        self.save_direct_wheel(&remaining, cx).unwrap();
+        assert!(self.save_home_pairs(&remaining, cx).is_err());
+        self.home.wheel_batch = None;
+        assert!(self.save_home_pairs(&plan, cx).is_err());
+        self.eaclip_changing = true;
+        assert!(self.save_home_pairs(&remaining, cx).is_err());
+        self.eaclip_changing = false;
+        assert_eq!(Wheels::load(&path).unwrap(), copy);
+        self.save_home_pairs(&remaining, cx).unwrap();
+        assert!(self.save_home_pairs(&remaining, cx).is_err());
         assert_eq!(Wheels::load(&path).unwrap(), saved);
+        assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
+        self.page = previous_page;
         let mut last =
             history::Choice::new(self.remaining_history(&saved.wheels[0]).unwrap(), None);
         assert_eq!(last.counts(), (0, 0));
