@@ -1,4 +1,5 @@
 //! 只在确认时修改当前轮盘。未保存的快捷键方案由原流程负责。
+use super::super::Review;
 use super::{ActionSpec, Batch, Kind, Rc, WheelDefinition};
 use crate::{
     button, reflex_home::detail_line, small, theme, wheel_workspace::chrome_links, Tone, Workspace,
@@ -28,25 +29,48 @@ impl Workspace {
         ))
         .when(enabled, |el| {
             el.on_click(cx.listener(move |this, _, _, cx| {
-                if this.home.trial.is_none() && !this.recording && !this.test_data {
-                    this.home.wheel_batch = Some(batch.clone());
-                    this.home.notice = None;
-                    this.home.scroll.set_offset(point(px(0.), px(0.)));
-                    cx.notify();
-                }
+                this.open_common_batch(&batch, cx);
             }))
         });
         Some(super::super::layout::route_row(&wheel.name, actions, open))
     }
 
-    fn update_batch(
+    pub(super) fn open_common_batch(&mut self, batch: &Rc<Batch>, cx: &mut Context<Self>) {
+        if self.home.wheel_batch.is_some()
+            || self.home.trial.is_some()
+            || self.recording
+            || self.test_data
+            || !self.uses_wheel(&batch.source)
+            || !self.wheels.wheels.contains(&batch.source)
+        {
+            return;
+        }
+        self.home.wheel_batch = Some(Review::Common(batch.clone()));
+        self.home.notice = None;
+        self.home.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn showing_common_batch(&self, expected: &Rc<Batch>) -> bool {
+        matches!(&self.home.wheel_batch, Some(Review::Common(current)) if Rc::ptr_eq(current, expected))
+    }
+
+    pub(super) fn close_common_batch(&mut self, expected: &Rc<Batch>, cx: &mut Context<Self>) {
+        if self.showing_common_batch(expected) {
+            self.home.wheel_batch = None;
+            self.home.notice = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn update_batch(
         &mut self,
-        expected: &Batch,
+        expected: &Rc<Batch>,
         update: impl FnOnce(&mut Batch),
         cx: &mut Context<Self>,
     ) {
-        if let Some(current) = &mut self.home.wheel_batch {
-            if Rc::ptr_eq(&current.source, &expected.source) {
+        if let Some(Review::Common(current)) = &mut self.home.wheel_batch {
+            if Rc::ptr_eq(current, expected) {
                 update(Rc::make_mut(current));
                 self.home.notice = None;
                 cx.notify();
@@ -59,12 +83,7 @@ impl Workspace {
         batch: &Rc<Batch>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if !self
-            .home
-            .wheel_batch
-            .as_ref()
-            .is_some_and(|current| Rc::ptr_eq(batch, current))
-        {
+        if !self.showing_common_batch(batch) {
             return Err("选择已变化，请重新核对。".into());
         }
         let mut next = self.wheels.clone();
@@ -186,6 +205,7 @@ impl Workspace {
             .check(|action| self.action_unavailable_reason(action))
             .err();
         let enabled = problem.is_none() && !self.recording && self.home.trial.is_none();
+        let back = batch.clone();
         let draft = batch.clone();
         let save = button(
             "common-apply",
@@ -195,6 +215,9 @@ impl Workspace {
         )
         .when(enabled, |el| {
             el.on_click(cx.listener(move |this, _, _, cx| {
+                if !this.showing_common_batch(&draft) {
+                    return;
+                }
                 this.home.notice = Some(match this.save_wheel_batch(&draft, cx) {
                     Ok(()) => format!(
                         "「{}」已替换 {total} 格。呼出组合和其他格子保持不变。",
@@ -213,11 +236,7 @@ impl Workspace {
             .when_some(problem,|el,reason|el.child(detail_line(reason,theme::RECORD)))
             .child(div().flex().items_center().gap(px(8.))
                 .child(button("common-back","返回",Tone::Ghost,true)
-                    .on_click(cx.listener(|this,_,_,cx| {
-                        this.home.wheel_batch=None;
-                        this.home.notice=None;
-                        cx.notify();
-                    })))
+                    .on_click(cx.listener(move |this,_,_,cx| this.close_common_batch(&back, cx))))
                 .child(div().flex_1()).child(save))
     }
 }

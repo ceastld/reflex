@@ -12,7 +12,7 @@ mod tests;
 pub(super) struct Home {
     input: Entity<MessageInput>,
     draft: Option<Preview>,
-    wheel_batch: Option<std::rc::Rc<direct::Batch>>,
+    wheel_batch: Option<direct::Review>,
     invalid: Option<String>,
     notice: Option<String>,
     has_undo: bool,
@@ -816,7 +816,10 @@ impl Workspace {
             body = body.child(detail_line(message.clone(), theme::ACCENT));
         }
         if let Some(batch) = &self.home.wheel_batch {
-            body = body.child(self.wheel_batch_review(batch, cx));
+            body = body.child(match batch {
+                direct::Review::Common(batch) => self.wheel_batch_review(batch, cx),
+                direct::Review::History(choice) => self.history_review(choice, cx),
+            });
         } else if let Some(e) = &self.home.invalid {
             body = body
                 .child(detail_line(e.clone(), theme::DANGER))

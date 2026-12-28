@@ -1,3 +1,4 @@
+use super::super::Review;
 use super::*;
 use crate::{
     execution::CommandAction,
@@ -249,11 +250,33 @@ impl crate::Workspace {
         assert_eq!(batch.counts(), [6, 5, 0]);
         batch.toggle_kind(Kind::Bookmarks);
         assert_eq!(batch.counts(), [6, 5, 5]);
-        let batch = Rc::new(batch);
+        let initial = Rc::new(batch);
         copy.save_changes(&path, &self.wheels, &self.wheel_scenes)
             .unwrap();
         self.replace_wheels(copy.clone(), cx);
-        self.home.wheel_batch = Some(batch.clone());
+        self.open_common_batch(&initial, cx);
+        self.close_common_batch(&initial, cx);
+        assert!(self.home.wheel_batch.is_none());
+        let stale = Rc::new((*initial).clone());
+        self.open_common_batch(&stale, cx);
+        self.update_batch(&stale, |b| b.site = SearchSite::Google, cx);
+        let Some(Review::Common(current)) = &self.home.wheel_batch else {
+            panic!("应保留选区与书签草稿");
+        };
+        assert_eq!(current.site, SearchSite::Google);
+        let current = current.clone();
+        self.update_batch(&current, |b| b.site = SearchSite::GoogleHk, cx);
+        let Some(Review::Common(batch)) = &self.home.wheel_batch else {
+            panic!("切换站点后应保留草稿");
+        };
+        let batch = batch.clone();
+        // 旧按钮即使引用同一份来源轮盘，也不能重开、编辑或关闭当前草稿。
+        self.home.notice = Some("仍在核对".into());
+        self.open_common_batch(&initial, cx);
+        self.update_batch(&stale, |_| panic!("旧草稿不能修改当前选择"), cx);
+        self.close_common_batch(&initial, cx);
+        assert!(self.save_wheel_batch(&stale, cx).is_err());
+        assert_eq!(self.home.notice.as_deref(), Some("仍在核对"));
         let _ = self.wheel_batch_review(&batch, cx);
         self.browser_connector_ui.simulate_installed(false);
         assert!(batch.check(|a| self.action_unavailable_reason(a)).is_ok());
@@ -263,8 +286,6 @@ impl crate::Workspace {
         self.test_data = true;
         assert!(self.save_wheel_batch(&batch, cx).is_err());
         self.test_data = false;
-        let stale = Rc::new((*batch).clone());
-        assert!(self.save_wheel_batch(&stale, cx).is_err());
         assert_eq!(Wheels::load(&path).unwrap(), copy);
         self.save_wheel_batch(&batch, cx).unwrap();
         assert!(self.home.wheel_batch.is_none());

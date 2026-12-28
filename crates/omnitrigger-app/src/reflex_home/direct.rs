@@ -7,15 +7,29 @@ use crate::{
 use gpui::{div, prelude::*, px, Context, Div};
 
 mod common;
-pub(super) use common::Batch;
+mod history;
 mod layout;
 #[cfg(test)]
 mod tests;
+use std::rc::Rc;
 
+pub(super) enum Review {
+    Common(Rc<common::Batch>),
+    History(Rc<history::Choice>),
+}
+
+#[derive(PartialEq, Eq)]
+struct Cell {
+    layout: usize,
+    index: usize,
+    scene: bool,
+    verb: Verb,
+}
 #[derive(PartialEq, Eq)]
 pub(super) struct Plan {
     source: WheelDefinition,
     original: ActionSpec,
+    cells: Vec<Cell>,
     clips: usize,
     menus: usize,
 }
@@ -61,49 +75,66 @@ impl Plan {
         {
             return None;
         }
-        let mut clips = 0;
-        let mut menus = 0;
+        let mut cells = Vec::new();
         let mut menu = None;
         let mut ambiguous = false;
-        for slot in wheel
-            .slots
-            .iter()
-            .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
+        for (layout, slots) in std::iter::once(&wheel.slots)
+            .chain(wheel.app_overrides.iter().map(|app| &app.slots))
+            .enumerate()
         {
-            if slot.label == "剪贴板" && slot.action == *old {
-                clips += 1;
-            } else if slot.label == "文件菜单" && legacy_id(&slot.action).is_some() {
-                ambiguous |= menu.is_some_and(|previous| previous != &slot.action);
-                menu = Some(&slot.action);
-                menus += 1;
+            for (index, slot) in slots.iter().enumerate() {
+                let verb = if slot.label == "剪贴板" && slot.action == *old {
+                    Verb::ClipToggle
+                } else if slot.label == "文件菜单" && legacy_id(&slot.action).is_some() {
+                    ambiguous |= menu.is_some_and(|previous| previous != &slot.action);
+                    menu = Some(&slot.action);
+                    Verb::FileMenu
+                } else {
+                    continue;
+                };
+                cells.push(Cell {
+                    layout,
+                    index,
+                    scene: slot.scene.is_some(),
+                    verb,
+                });
             }
         }
+        if ambiguous {
+            cells.retain(|cell| cell.verb != Verb::FileMenu);
+        }
+        let clips = cells
+            .iter()
+            .filter(|cell| cell.verb == Verb::ClipToggle)
+            .count();
         (clips > 0).then(|| Self {
             source: wheel.clone(),
             original: old.clone(),
             clips,
-            menus: if ambiguous { 0 } else { menus },
+            menus: cells.len() - clips,
+            cells,
         })
     }
 
-    fn apply(&self, wheel: &mut WheelDefinition, old: &ActionSpec) -> Result<(), String> {
+    fn apply(
+        &self,
+        wheel: &mut WheelDefinition,
+        old: &ActionSpec,
+        selected: impl Fn(&Cell) -> bool,
+    ) -> Result<(), String> {
         if wheel != &self.source || old != &self.original {
             return Err("原轮盘或剪贴板动作已变化，请重新核对。".into());
         }
-        for slot in wheel.slots.iter_mut().chain(
-            wheel
-                .app_overrides
-                .iter_mut()
-                .flat_map(|app| &mut app.slots),
-        ) {
-            if slot.label == "剪贴板" && slot.action == *old {
-                slot.action = direct(Verb::ClipToggle);
-            } else if self.menus > 0
-                && slot.label == "文件菜单"
-                && legacy_id(&slot.action).is_some()
-            {
-                slot.action = direct(Verb::FileMenu);
-            }
+        let mut chosen = self.cells.iter().filter(|cell| selected(cell)).peekable();
+        if chosen.peek().is_none() {
+            return Err("请选择要替换的布局。".into());
+        }
+        for cell in chosen {
+            let slots = match cell.layout {
+                0 => &mut wheel.slots,
+                n => &mut wheel.app_overrides[n - 1].slots,
+            };
+            slots[cell.index].action = direct(cell.verb);
         }
         Ok(())
     }
@@ -153,59 +184,6 @@ impl Workspace {
             return None;
         }
         Plan::new(wheel, source)
-    }
-
-    fn history_row(&self, plan: Plan, index: usize, cx: &mut Context<Self>) -> Div {
-        let count = plan.clips + plan.menus;
-        let summary = format!(
-            "剪贴板 {} 格、文件菜单 {} 格。改用日常 EaClip，不沿用原数据目录参数。",
-            plan.clips, plan.menus
-        );
-        let name = plan.source.name.clone();
-        let enabled = !self.recording
-            && self.action_available(&direct(Verb::ClipToggle))
-            && (plan.menus == 0 || self.action_available(&direct(Verb::FileMenu)));
-        let apply = small(button(
-            ("history-routes", index),
-            format!("替换 {count} 格"),
-            Tone::Secondary,
-            enabled,
-        ))
-        .when(enabled, |el| {
-            el.on_click(cx.listener(move |this, _, _, cx| {
-                this.home.notice = Some(match this.save_direct_wheel(&plan, cx) {
-                    Ok(()) => format!("已将 {count} 格改为直连 EaClip。"),
-                    Err(error) => error,
-                });
-                cx.notify();
-            }))
-        });
-        layout::route_row(&name, summary, apply)
-    }
-
-    fn save_direct_wheel(&mut self, plan: &Plan, cx: &mut Context<Self>) -> Result<(), String> {
-        let stale = "方案已改变，请重新核对。";
-        let old = if let Some(preview) = &self.home.draft {
-            preview.verify(self.triggers.bindings())?;
-            self.original_clip(preview).ok_or(stale)?
-        } else {
-            if self.remaining_history(&plan.source).as_ref() != Some(plan) {
-                return Err(stale.into());
-            }
-            &plan.original
-        };
-        self.eaclip_verb(&PluginActionRef::eaclip(Verb::ClipToggle))?;
-        if plan.menus > 0 {
-            self.eaclip_verb(&PluginActionRef::eaclip(Verb::FileMenu))?;
-        }
-        let mut next = self.wheels.clone();
-        let wheel = next
-            .wheels
-            .iter_mut()
-            .find(|w| w.id == plan.source.id)
-            .ok_or(stale)?;
-        plan.apply(wheel, old)?;
-        self.commit_direct_wheels(next, cx)
     }
 
     fn commit_direct_wheels(
@@ -274,11 +252,6 @@ impl Workspace {
         let old = self.original_clip(preview)?;
         let mut row = div().flex().flex_col().gap(px(6.));
         let setup = self.inline_eaclip_setup(cx);
-        let ready = setup.is_none()
-            && self.home.trial.is_none()
-            && !self.recording
-            && self.home.job.is_none()
-            && self.wheels_error.is_none();
         let mut has_action = setup.is_some();
         row = row.children(setup);
         for (index, wheel) in self.wheels.wheels.iter().enumerate() {
@@ -286,31 +259,13 @@ impl Workspace {
                 continue;
             };
             has_action = true;
-            let mut summary = format!("「{}」剪贴板 {} 格", wheel.name, plan.clips);
-            if plan.menus > 0 {
-                summary.push_str(&format!("、外部文件菜单 {} 格", plan.menus));
-            }
-            summary.push_str("。包含应用布局和场景，保留原位。");
-            let count = plan.clips + plan.menus;
-            let apply = small(button(
-                ("direct-wheel", index),
-                format!("单独替换 {count} 格"),
-                Tone::Secondary,
-                ready,
-            ))
-            .when(ready, |el| {
-                el.on_click(cx.listener(move |this, _, _, cx| {
-                    this.home.notice = Some(match this.save_direct_wheel(&plan, cx) {
-                        Ok(()) => format!("轮盘已直连 EaClip，共 {count} 格。快捷键仍待确认。"),
-                        Err(e) => e,
-                    });
-                    cx.notify();
-                }))
-            });
-            row = row.child(detail_line(summary, theme::TEXT)).child(
-                div().flex().items_center().gap(px(8.)).child(apply.flex_none())
-                    .child(detail_line("改用日常 EaClip，停用这些格子的旧参数。轮盘单独保存，撤销快捷键不影响轮盘。", theme::TEXT_SOFT)));
+            row = row.child(self.history_row(plan, index, Some(preview.ids[0]), cx));
         }
-        has_action.then_some(row)
+        has_action.then(|| {
+            row.child(detail_line(
+                "轮盘单独保存，撤销快捷键不影响轮盘。",
+                theme::TEXT_SOFT,
+            ))
+        })
     }
 }

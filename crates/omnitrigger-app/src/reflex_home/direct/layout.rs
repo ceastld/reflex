@@ -186,7 +186,7 @@ impl Workspace {
             if let Some(plan) = self.remaining_history(wheel) {
                 needs_clip = true;
                 count += 1;
-                section = section.child(self.history_row(plan, count, cx));
+                section = section.child(self.history_row(plan, count, None, cx));
             }
             for target in [Target::Chrome, Target::Desktop] {
                 let Some(plan) = LayoutPlan::new(wheel, target) else {
