@@ -48,6 +48,65 @@ fn check(config: &Path, request: Request, save: bool) -> Result<Preview, Rejecti
 }
 
 #[test]
+fn editing_a_layout_is_local_even_when_available_note_choices_cannot_be_resolved() {
+    let (_dir, path, _) = fixture();
+    let mut wheel = Wheels::load(&path).unwrap().wheels.remove(0);
+    let slots = &mut wheel.app_overrides[0].slots;
+    for (i, label) in ["设置菜单", "云笔记"].into_iter().enumerate() {
+        let command = crate::execution::CommandAction {
+            program: r"C:\Synthetic Tools\QuickerStarter.exe".into(),
+            args: vec![format!(
+                "quicker:runaction:12345678-1234-4abc-8def-0123456789a{i}"
+            )],
+            working_directory: None,
+        };
+        slots[i].label = label.into();
+        slots[i].action = ActionSpec::External(crate::external_action::ExternalAction {
+            provider: "Quicker".into(),
+            command,
+            disabled_reason: None,
+        });
+    }
+    let source = json!({"version":6,"wheels":[wheel]}).to_string();
+    let file = path.with_file_name("wheels.json");
+    fs::write(&file, &source).unwrap();
+    fs::write(path.with_file_name("plugins.json"), b"invalid").unwrap();
+    let catalog = list(&path, &wheel.id).unwrap();
+    let entry = |action: &str| {
+        catalog["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["wheel_route"]["action"] == action)
+            .unwrap()
+            .clone()
+    };
+    let request = Request {
+        title: "编辑 Chrome 轮盘".into(),
+        base: Some(catalog["base"].as_str().unwrap().into()),
+        changes: vec![entry("edit-wheel")],
+    };
+    for verb in [Verb::OpenFavorites, Verb::NewNote, Verb::SearchFavorites] {
+        let mut mixed = request.clone();
+        mixed.changes.push(entry(verb.id()));
+        assert!(stage_cli(&path, mixed, true, false).is_err());
+        assert!(pending(&path, false).unwrap().is_none());
+    }
+    let preview = stage_cli(&path, request, true, false).unwrap();
+    let mut expected = wheel.clone();
+    let changed = &mut expected.app_overrides[0].slots[0];
+    changed.label = "编辑轮盘".into();
+    changed.action = ActionSpec::EditWheel {};
+    let change = preview.routes.unwrap();
+    assert_eq!(change.after, expected);
+    assert_eq!(
+        pending(&path, false).unwrap().unwrap().routes.unwrap(),
+        change
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+}
+
+#[test]
 fn only_current_page_collection_checks_the_browser_before_eaclip() {
     let (_dir, path, request) = fixture();
     let mut preview = check(&path, request, false).unwrap();

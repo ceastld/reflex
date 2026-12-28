@@ -38,12 +38,10 @@ pub(super) fn replace_settings(slots: &mut [WheelSlot], index: usize) -> Result<
     {
         return Err("原「设置菜单」格已变化，请返回重新核对。".into());
     }
-    if slots.iter().any(|slot| {
-        slot.label.trim() == "编辑轮盘" || matches!(slot.action, ActionSpec::EditWheel {})
-    }) {
+    if slots.iter().any(super::edit_target) {
         return Err("已有「编辑轮盘」或同名格，请取消该布局的选择。".into());
     }
-    slots[index].label = "编辑轮盘".into();
+    slots[index].label = super::EDIT_LABEL.into();
     slots[index].action = ActionSpec::EditWheel {};
     Ok(())
 }

@@ -79,6 +79,61 @@ fn editor_uses_the_original_source_and_rejects_missing_ambiguous_or_stale_ids() 
 }
 
 impl Workspace {
+    /// 在隔离窗口中从已保存的轮盘解析实际入口，确认同名格不会跳到另一个布局。
+    pub(crate) fn check_migrated_layouts(&mut self, cx: &mut Context<Self>) {
+        let saved = self.wheels.clone();
+        let wheel = &saved.wheels[0];
+        let path = crate::settings::path();
+        assert!(path.starts_with(std::env::temp_dir()));
+        assert_eq!(wheel.app_overrides.len(), 5);
+        let mut seen = std::collections::HashSet::new();
+        let layouts = std::iter::once(None).chain(
+            wheel
+                .app_overrides
+                .iter()
+                .map(|app| Some(app.process.as_str())),
+        );
+        for layout in layouts {
+            let key = layout.unwrap_or("other.exe").to_lowercase();
+            let (image, role) = if key == "@desktop" {
+                ("explorer.exe", WindowRole::Desktop)
+            } else {
+                (key.as_str(), WindowRole::Application)
+            };
+            let active = ActiveWheel::for_target(
+                wheel,
+                &self.wheel_scenes,
+                Some(&key),
+                TargetContext {
+                    process: Some(image),
+                    role,
+                },
+                &mut self.wheel_runtime_ids,
+                &mut self.triggers,
+            )
+            .unwrap();
+            let index = active
+                .definition
+                .slots
+                .iter()
+                .position(|s| s.action == ActionSpec::EditWheel {})
+                .unwrap();
+            let (id, name, entry) = active.selection(index).unwrap();
+            let position = entry.position.unwrap();
+            assert!(seen.insert(id));
+            self.locate_invoking_layout(id, &name, &entry, cx).unwrap();
+            assert_eq!(self.page, Page::Wheels);
+            assert_eq!(self.wheel_scope, layout.map(|s| WheelScope::App(s.into())));
+            assert_eq!(self.wheel_cell, Some((position.ring, position.sector)));
+            assert_eq!(self.selected_wheel_runtime_id(), Some(id));
+            assert_eq!(self.wheel_slot_label.read(cx).text_ref(), "编辑轮盘");
+        }
+        self.select_wheel(wheel.id.clone(), cx);
+        self.open_page(Page::Home, cx);
+        assert_eq!(self.wheels, saved);
+        assert_eq!(Wheels::load(&path).unwrap(), saved);
+    }
+
     /// 仅由使用临时配置的隔离 GPUI 窗口调用，不激活窗口或派发动作。
     pub(crate) fn check_edit_layout(&mut self, cx: &mut Context<Self>) {
         let (wheels, scenes) = fixture();

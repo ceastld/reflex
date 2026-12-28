@@ -1,6 +1,7 @@
 //! 命令行只列出可复核的普通格。提案复用同一份候选，不接收动作参数和任意槽位。
 use super::{
-    chrome, common::Batch, direct, layout, settings, ActionSpec, Plan, Verb, WheelDefinition,
+    chrome, common::Batch, direct, layout, retire, settings, ActionSpec, Plan, Verb,
+    WheelDefinition,
 };
 use crate::{
     selection_actions::{SearchSite, SelectionAction},
@@ -21,6 +22,15 @@ pub(crate) struct Change {
     pub rows: Vec<Row>,
 }
 
+impl Change {
+    /// 确认、保存和撤销共用替换、新增、清空的数量。
+    pub(super) fn counts(&self) -> (usize, usize, usize) {
+        let added = self.rows.iter().filter(|row| row.added).count();
+        let cleared = self.rows.iter().filter(|row| row.route.clears()).count();
+        (self.rows.len() - added - cleared, added, cleared)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Row {
     pub process: Option<String>,
@@ -33,6 +43,9 @@ pub(crate) struct Row {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Route {
     EaClip(Verb),
+    EditWheel,
+    ClearDesktopPage,
+    ClearDisabledHide,
     SearchPrefix,
     OpenLinks,
     Chrome(ChromeRoute),
@@ -47,10 +60,18 @@ pub(crate) enum ChromeRoute {
 }
 
 impl Route {
+    pub(super) fn clears(self) -> bool {
+        matches!(self, Self::ClearDesktopPage | Self::ClearDisabledHide)
+    }
+
     pub(crate) fn replacement_label(self) -> Option<&'static str> {
         match self {
+            Self::EditWheel => Some(retire::EDIT_LABEL),
             Self::EaClip(
                 verb @ (Verb::ReopenList
+                | Verb::NewNote
+                | Verb::SearchFavorites
+                | Verb::OpenFavorites
                 | Verb::CollectCopy
                 | Verb::SavePageLink
                 | Verb::SaveSelectedLink),
@@ -67,6 +88,11 @@ impl Route {
         process: &str,
     ) -> bool {
         let supported = match self {
+            Self::ClearDesktopPage | Self::ClearDisabledHide => {
+                process.eq_ignore_ascii_case("@desktop")
+            }
+            Self::EditWheel
+            | Self::EaClip(Verb::NewNote | Verb::SearchFavorites | Verb::OpenFavorites) => true,
             Self::EaClip(Verb::CollectCopy) => {
                 process.eq_ignore_ascii_case("@desktop")
                     || crate::eaclip::collect_copy::supports_application(process)
@@ -90,6 +116,9 @@ impl Route {
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::EaClip(verb) => verb.id(),
+            Self::EditWheel => "edit-wheel",
+            Self::ClearDesktopPage => "clear-desktop-page",
+            Self::ClearDisabledHide => "clear-disabled-hide",
             Self::SearchPrefix => "search-google-hk-128",
             Self::OpenLinks => "open-links",
             Self::Chrome(ChromeRoute::OpenBlank) => "chrome-open-blank",
@@ -99,9 +128,11 @@ impl Route {
         }
     }
 
-    pub(crate) fn action(self) -> ActionSpec {
-        match self {
+    pub(crate) fn action(self) -> Option<ActionSpec> {
+        Some(match self {
+            Self::ClearDesktopPage | Self::ClearDisabledHide => return None,
             Self::EaClip(verb) => direct(verb),
+            Self::EditWheel => ActionSpec::EditWheel {},
             Self::SearchPrefix => ActionSpec::Selection(SelectionAction::SearchPrefixOrOpenFile {
                 url: SearchSite::GoogleHk.template().to_owned(),
             }),
@@ -110,7 +141,7 @@ impl Route {
             Self::Chrome(ChromeRoute::CopyUrl) => chrome_links::LINKS[0].action(),
             Self::Chrome(ChromeRoute::CopyMarkdown) => chrome_links::LINKS[1].action(),
             Self::Chrome(ChromeRoute::CopyTitleUrl) => chrome_links::LINKS[2].action(),
-        }
+        })
     }
 }
 
@@ -137,11 +168,14 @@ fn distinct_position(slots: &[WheelSlot], index: usize, route: Route) -> bool {
             return false;
         }
         // 改名后的目标也不能与隐藏格重名，旧版引用或附加参数都算已经放置。
-        if route.replacement_label().is_some_and(|name| {
-            other.label.trim() == name
-                || matches!(&other.action, ActionSpec::Plugin(reference)
-                    if reference.plugin_id == crate::eaclip::ID && reference.action_id == route.id())
-        }) {
+        let duplicate = match route {
+            Route::EditWheel => retire::edit_target(other),
+            Route::EaClip(verb) if route.replacement_label().is_some() => {
+                retire::plugin_target(other, verb)
+            }
+            _ => false,
+        };
+        if duplicate {
             return false;
         }
         if other.label.trim() != slot.label.trim() {
@@ -174,7 +208,13 @@ fn candidates(
             .checked_sub(1)
             .map(|i| wheel.app_overrides[i].process.clone());
         let added = index.is_none();
-        let operation = if added { "add" } else { "replace" };
+        let operation = if route.clears() {
+            "clear"
+        } else if added {
+            "add"
+        } else {
+            "replace"
+        };
         let entry = json!({"wheel_route": {
             "wheel": wheel.id, "process": process, "operation": operation,
             "action": route.id(), "position": position,
@@ -215,6 +255,7 @@ fn candidates(
         .chain(Batch::route_cells(wheel))
         .chain(pages)
         .chain(desktop)
+        .chain(retire::route_cells(wheel))
     {
         let slots = match layout {
             0 => &wheel.slots,
@@ -261,6 +302,19 @@ pub(crate) fn list(
 ) -> Vec<Value> {
     candidates(wheel, bindings, excluded)
         .into_iter()
+        .filter(|c| !c.row.route.clears())
+        .map(|c| c.entry)
+        .collect()
+}
+
+pub(crate) fn cleanup(
+    wheel: &WheelDefinition,
+    bindings: &[settings::Binding],
+    excluded: &ExcludedApplications,
+) -> Vec<Value> {
+    candidates(wheel, bindings, excluded)
+        .into_iter()
+        .filter(|c| c.row.route.clears())
         .map(|c| c.entry)
         .collect()
 }
@@ -299,6 +353,7 @@ pub(crate) fn plan(
     }
     let mut after = wheel.clone();
     let mut rows = Vec::new();
+    let mut removals = Vec::new();
     for (candidate, picked) in candidates.into_iter().zip(selected) {
         if !picked {
             continue;
@@ -307,22 +362,36 @@ pub(crate) fn plan(
             0 => &mut after.slots,
             n => &mut after.app_overrides[n - 1].slots,
         };
-        let action = candidate.row.route.action();
-        match candidate.index {
-            Some(index) => {
+        match (candidate.index, candidate.row.route.action()) {
+            (Some(index), Some(action)) => {
                 slots[index].action = action;
                 if let Some(label) = candidate.row.route.replacement_label() {
                     slots[index].label = label.to_owned();
                 }
             }
-            None => slots.push(WheelSlot {
+            (None, Some(action)) => slots.push(WheelSlot {
                 label: candidate.row.label.clone(),
                 position: Some(candidate.row.position),
                 scene: None,
                 action,
             }),
+            (Some(index), None) => removals.push((candidate.layout, index)),
+            (None, None) => return Err("清空需要明确的原格。".into()),
         }
         rows.push(candidate.row);
+    }
+    // 替换全部沿用原下标。最后倒序清空，避免移动后续仍待替换的格子。
+    removals.sort_unstable();
+    for (layout, index) in removals.into_iter().rev() {
+        let app = layout
+            .checked_sub(1)
+            .and_then(|i| after.app_overrides.get_mut(i))
+            .filter(|app| app.process.eq_ignore_ascii_case("@desktop"))
+            .ok_or("只能清空桌面布局中已核对的旧格。")?;
+        if app.slots.iter().filter(|s| s.scene.is_none()).count() <= 1 {
+            return Err("桌面布局至少要保留一个普通格。".into());
+        }
+        app.slots.remove(index);
     }
     after.validate()?;
     Ok(Change {

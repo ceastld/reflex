@@ -5,7 +5,9 @@ use crate::{
     wheels::{WheelActionRef, Wheels},
 };
 
+mod cleanup;
 mod collections;
+mod local;
 
 fn source() -> WheelDefinition {
     let mut source = wheel(&clipboard(json!({"dataRoot":"PRIVATE"})));
@@ -88,11 +90,11 @@ fn common() -> WheelDefinition {
     wheel
 }
 
-pub(in crate::reflex_home::direct) fn collection_routes() -> WheelDefinition {
+fn six_layouts(first: WheelSlot, second: WheelSlot) -> WheelDefinition {
     let mut wheel = Wheels::default().wheels.remove(0);
     wheel.slots = vec![
-        legacy("选中收藏", 1),
-        legacy("网页收藏", 2),
+        first,
+        second,
         slot("文件菜单", plugin(Verb::FileMenu)),
         slot("剪贴板", plugin(Verb::ClipToggle)),
     ];
@@ -105,6 +107,19 @@ pub(in crate::reflex_home::direct) fn collection_routes() -> WheelDefinition {
         "WINWORD.EXE",
     ] {
         wheel.copy_layout_to_application(None, process).unwrap();
+    }
+    wheel
+}
+
+pub(in crate::reflex_home::direct) fn collection_routes() -> WheelDefinition {
+    six_layouts(legacy("选中收藏", 1), legacy("网页收藏", 2))
+}
+
+pub(in crate::reflex_home::direct) fn settings_and_notes() -> WheelDefinition {
+    let mut wheel = six_layouts(legacy("设置菜单", 7), legacy("云笔记", 8));
+    for app in &mut wheel.app_overrides[3..] {
+        app.slots[1].label = "其他操作".into();
+        app.slots[1].action = ActionSpec::Notification;
     }
     wheel
 }
@@ -352,7 +367,7 @@ pub(in crate::reflex_home::direct) fn application_routes() -> WheelDefinition {
         legacy("重开", 5),
         legacy("重开", 5),
         legacy("其他操作", 6),
-        legacy("设置菜单", 7),
+        legacy("自定义设置菜单", 7),
         legacy("无痕打开", 8),
         slot("文件菜单", plugin(Verb::FileMenu)),
         slot("剪贴板", plugin(Verb::ClipToggle)),

@@ -24,7 +24,11 @@ impl Workspace {
             return Err("当前轮盘或呼出组合已变化，请重新载入。".into());
         }
         for row in &change.rows {
-            if let Some(reason) = self.action_unavailable_reason(&row.route.action()) {
+            if let Some(reason) = row
+                .route
+                .action()
+                .and_then(|action| self.action_unavailable_reason(&action))
+            {
                 return Err(format!("「{}」不可用。{reason}", row.label));
             }
         }
@@ -59,12 +63,19 @@ impl Workspace {
             return Err("请先完成或取消未保存的轮盘编辑。".into());
         }
         let locked = draft.lock_routes(&path, self.triggers.bindings())?;
-        let added = change.rows.iter().filter(|row| row.added).count();
-        let replaced = change.rows.len() - added;
-        self.commit_history_change(&change.before, &change.after, replaced, added, cx)?;
+        let counts = change.counts();
+        self.commit_history_change(&change.before, &change.after, counts, cx)?;
         let warning = locked.finish();
         self.reload_home(cx);
         self.home.notice = Some(warning.unwrap_or_else(|| {
+            if counts.2 > 0 {
+                return format!(
+                    "「{}」已调整 {} 格，其中清空 {} 格。呼出组合未变。",
+                    change.before.name,
+                    change.rows.len(),
+                    counts.2
+                );
+            }
             format!(
                 "「{}」已保存 {} 格直连，呼出组合未变。",
                 change.before.name,

@@ -5,7 +5,8 @@ mod notes;
 mod tests;
 mod ui;
 
-use super::{settings::Binding, ActionSpec, Review, WheelDefinition, Workspace};
+use super::{routes::Route, settings::Binding, ActionSpec, Review, WheelDefinition, Workspace};
+use crate::{eaclip::Verb, wheels::WheelSlot};
 use gpui::{point, px, Context};
 use notes::NoteTarget;
 use omnitrigger_core::ExcludedApplications;
@@ -27,6 +28,50 @@ struct Cell {
     layout: usize,
     index: usize,
     kind: Kind,
+}
+
+pub(super) const EDIT_LABEL: &str = "编辑轮盘";
+
+pub(super) fn edit_target(slot: &WheelSlot) -> bool {
+    slot.label.trim() == EDIT_LABEL || matches!(slot.action, ActionSpec::EditWheel {})
+}
+
+pub(super) fn plugin_target(slot: &WheelSlot, verb: Verb) -> bool {
+    slot.label.trim() == verb.wheel_label()
+        || matches!(&slot.action, ActionSpec::Plugin(reference)
+            if Verb::from_wheel_action(reference) == Some(verb))
+}
+
+/// 与手动清理共用旧调用、用途和方位核对。清空候选单独查询，只开放桌面上这两种旧格。
+pub(super) fn route_cells(wheel: &WheelDefinition) -> Vec<(usize, usize, Route)> {
+    let mut entries = Vec::new();
+    for cell in candidates::scan(wheel) {
+        let at = |route| (cell.layout, cell.index, route);
+        match cell.kind {
+            Kind::Settings => entries.push(at(Route::EditWheel)),
+            Kind::Note => entries.extend(
+                NoteTarget::ALL
+                    .into_iter()
+                    .filter_map(NoteTarget::verb)
+                    .map(|verb| at(Route::EaClip(verb))),
+            ),
+            Kind::Page | Kind::Hidden => {
+                let Some(app) = cell.layout.checked_sub(1).map(|i| &wheel.app_overrides[i]) else {
+                    continue;
+                };
+                if app.process.eq_ignore_ascii_case("@desktop")
+                    && app.slots.iter().filter(|s| s.scene.is_none()).count() > 1
+                {
+                    entries.push(at(if cell.kind == Kind::Page {
+                        Route::ClearDesktopPage
+                    } else {
+                        Route::ClearDisabledHide
+                    }));
+                }
+            }
+        }
+    }
+    entries
 }
 
 struct Source {
@@ -344,11 +389,11 @@ impl Workspace {
         &mut self,
         before: &WheelDefinition,
         after: &WheelDefinition,
-        replaced: usize,
-        added: usize,
+        (replaced, added, cleared): (usize, usize, usize),
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if before.id != after.id || before == after || (replaced == 0 && added == 0) {
+        let count = replaced + added + cleared;
+        if before.id != after.id || before == after || count == 0 {
             return Err(CHANGED.into());
         }
         // 快捷键提案可能仍待用户确认。这里只记录当前轮盘及它的呼出条件。
@@ -361,8 +406,8 @@ impl Workspace {
         self.home.wheel_undo = Some(Rc::new(Undo {
             source,
             saved: after.clone(),
-            count: replaced + added,
-            replacements: 0,
+            count,
+            replacements: replaced,
             history_added: Some(added),
         }));
         Ok(())

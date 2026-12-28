@@ -10,12 +10,47 @@ use crate::{
 use gpui::FontWeight;
 use std::collections::BTreeMap;
 
+fn confirmation((replaced, added, cleared): (usize, usize, usize)) -> (String, Tone) {
+    let label = [("替换", replaced), ("新增", added), ("清空", cleared)]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(kind, count)| format!("{kind} {count} 格"))
+        .collect::<Vec<_>>()
+        .join("，");
+    let tone = if cleared > 0 {
+        Tone::DangerSolid
+    } else {
+        Tone::Primary
+    };
+    (label, tone)
+}
+
 impl routes::Row {
     fn route_cell(&self) -> Div {
         let p = self.position;
         let ring = RING_NAMES[usize::from(p.ring)];
         let direction = direction_name(p.sector, (p.sectors, p.half_step));
         let position = format!("{ring}{direction} {}/{}", p.sector + 1, p.sectors);
+        if self.route.clears() {
+            let reason = if self.route == Route::ClearDesktopPage {
+                "桌面没有当前网页可收藏。"
+            } else {
+                "原入口已停用。"
+            };
+            return div()
+                .flex_none()
+                .w(px(252.))
+                .flex()
+                .flex_col()
+                .child(
+                    detail_line(
+                        format!("清空「{}」 · {position}", self.label),
+                        theme::DANGER,
+                    )
+                    .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(detail_line(reason, theme::TEXT_SOFT));
+        }
         if let Some(label) = self.route.replacement_label() {
             let width = if self.route == Route::EaClip(Verb::ReopenList) {
                 198.
@@ -94,8 +129,12 @@ impl routes::Change {
                 Route::EaClip(Verb::FileMenu) => 3,
                 Route::EaClip(Verb::CollectCopy) => 5,
                 Route::EaClip(Verb::SavePageLink | Verb::SaveSelectedLink) => 6,
+                Route::EditWheel => 7,
+                Route::EaClip(Verb::NewNote | Verb::SearchFavorites | Verb::OpenFavorites) => 8,
                 Route::EaClip(_) => 4,
-                Route::Chrome(_) => 7,
+                Route::ClearDesktopPage => 9,
+                Route::ClearDisabledHide => 10,
+                Route::Chrome(_) => 11,
             });
             let split = rows.partition_point(|row| !matches!(row.route, Route::Chrome(_)));
             let mut cells = div().flex_1().min_w_0().flex().flex_col().gap(px(6.));
@@ -117,6 +156,7 @@ impl routes::Change {
 
     fn route_details(&self, added: usize) -> (&'static str, Div) {
         let has = |route| self.rows.iter().any(|row| row.route == route);
+        let edit = has(Route::EditWheel);
         let selection = has(Route::SearchPrefix) || has(Route::OpenLinks);
         let blank = has(Route::Chrome(ChromeRoute::OpenBlank));
         let copy_page = self.rows.iter().any(|row| {
@@ -131,12 +171,38 @@ impl routes::Change {
             .rows
             .iter()
             .any(|row| matches!(row.route, Route::EaClip(_)));
-        let target = match (selection || blank || copy_page, eaclip) {
+        let target = match (edit || selection || blank || copy_page, eaclip) {
             (true, true) => "Reflex 内置动作和日常 EaClip",
             (true, false) => "Reflex 内置动作",
-            _ => "日常 EaClip",
+            (false, true) => "日常 EaClip",
+            (false, false) => "清空桌面旧入口",
         };
         let mut hints = div().flex().flex_col().gap(px(4.));
+        if edit {
+            hints = hints.child(detail_line(
+                "「编辑轮盘」只打开该格所在布局的编辑页，不再显示旧设置列表。",
+                theme::TEXT_SOFT,
+            ));
+        }
+        let notes = [
+            (Verb::NewNote, "新建空白笔记后需手动保存。"),
+            (Verb::SearchFavorites, "搜索收藏默认查找本机收藏。"),
+            (
+                Verb::OpenFavorites,
+                "打开收藏会进入收藏页并请求聚焦搜索框。",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(verb, hint)| has(Route::EaClip(verb)).then_some(hint))
+        .collect::<String>();
+        if !notes.is_empty() {
+            hints = hints
+                .child(detail_line(
+                    "「云笔记」入口改用本机 EaClip，不读取、迁移或同步原笔记。",
+                    theme::RECORD,
+                ))
+                .child(detail_line(notes, theme::TEXT_SOFT));
+        }
         if has(Route::EaClip(Verb::CollectCopy)) {
             hints = hints.child(
                 detail_line(
@@ -209,7 +275,7 @@ impl routes::Change {
                 let Some(row) = self.rows.iter().find(|row| row.route == route) else {
                     continue;
                 };
-                if let ActionSpec::Selection(action) = route.action() {
+                if let Some(ActionSpec::Selection(action)) = route.action() {
                     hints = hints.child(detail_line(
                         format!("{} · {}", row.label, action.description()),
                         theme::TEXT_SOFT,
@@ -256,19 +322,14 @@ impl Workspace {
         change: &Rc<routes::Change>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let added = change.rows.iter().filter(|row| row.added).count();
-        let replaced = change.rows.len() - added;
+        let counts @ (_, added, cleared) = change.counts();
         let (count, list) = change.layout_rows();
         let (target, hints) = change.route_details(added);
-        let label = match (replaced, added) {
-            (0, _) => format!("新增 {added} 格"),
-            (_, 0) => format!("替换 {replaced} 格"),
-            _ => format!("替换 {replaced} 格，新增 {added} 格"),
-        };
+        let (label, tone) = confirmation(counts);
         let problem = self.check_route_review(change).err();
         let enabled = problem.is_none() && !change.rows.is_empty();
         let draft = change.clone();
-        let save = button("routes-save", label, Tone::Primary, enabled).when(enabled, |el| {
+        let save = button("routes-save", label, tone, enabled).when(enabled, |el| {
             el.on_click(cx.listener(move |this, _, _, cx| {
                 this.finish_route_review(&draft, true, cx);
             }))
@@ -308,6 +369,15 @@ impl Workspace {
                 theme::TEXT_SOFT,
             ))
             .child(list)
+            .when(cleared > 0, |el| {
+                el.child(
+                    detail_line(
+                        format!("清空后，桌面轮盘的这 {cleared} 个方位将留空。只移除旧入口，不卸载软件或删除数据。"),
+                        theme::DANGER,
+                    )
+                    .font_weight(FontWeight::SEMIBOLD),
+                )
+            })
             .child(hints)
             .when(self.home.wheel_undo.is_some(), |el| {
                 el.child(detail_line(
@@ -326,5 +396,27 @@ impl Workspace {
                     .child(div().flex_1())
                     .child(save),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmation_lists_only_requested_operations_and_marks_clearing() {
+        for (counts, label) in [
+            ((3, 0, 0), "替换 3 格"),
+            ((0, 2, 0), "新增 2 格"),
+            ((3, 2, 0), "替换 3 格，新增 2 格"),
+            ((0, 0, 1), "清空 1 格"),
+            ((10, 0, 2), "替换 10 格，清空 2 格"),
+            ((0, 1, 2), "新增 1 格，清空 2 格"),
+            ((10, 2, 1), "替换 10 格，新增 2 格，清空 1 格"),
+        ] {
+            let (actual, tone) = confirmation(counts);
+            assert_eq!(actual, label);
+            assert_eq!(tone == Tone::DangerSolid, counts.2 > 0);
+        }
     }
 }

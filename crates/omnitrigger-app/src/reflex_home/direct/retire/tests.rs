@@ -52,16 +52,19 @@ fn history_undo_distinguishes_restoring_existing_cells_from_removing_chrome_addi
         source: draft(&wheel).source,
         saved: wheel,
         count: 2,
-        replacements: 0,
+        replacements: 2,
         history_added: Some(0),
     };
     assert_eq!(record.labels().0, "撤销直连 2 格");
+    record.replacements = 1;
     record.history_added = Some(1);
     assert_eq!(record.labels().0, "撤销直连 1 格及 Chrome 新增 1 格");
     assert_eq!(
         record.labels().1,
         "已恢复 1 格的原动作，移除 Chrome 新增的 1 格。"
     );
+    record.replacements = 0;
+    assert_eq!(record.labels().0, "撤销调整 2 格");
     record.history_added = Some(2);
     assert_eq!(record.labels().0, "撤销直连 · Chrome 新增 2 格");
     assert_eq!(record.labels().1, "已移除 Chrome 新增的 2 格。");

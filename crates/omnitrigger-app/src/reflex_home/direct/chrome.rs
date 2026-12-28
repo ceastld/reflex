@@ -41,7 +41,7 @@ pub(super) fn browser_routes(wheel: &WheelDefinition) -> impl Iterator<Item = (u
         ]
         .into_iter()
         .map(Route::Chrome)
-        .find(|route| route.action() == item.action)
+        .find(|route| route.action().as_ref() == Some(&item.action))
         .map(|route| (item.index, route))
     })
 }

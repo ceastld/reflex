@@ -1,5 +1,5 @@
 use super::super::{direct, legacy_id};
-use crate::{eaclip::Verb, wheels::WheelSlot, ActionSpec};
+use crate::{eaclip::Verb, wheels::WheelSlot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NoteTarget {
@@ -53,10 +53,7 @@ impl NoteTarget {
             {
                 return Err("「云笔记」与其他格同名或同方位，请到轮盘页核对。".into());
             }
-            if slot.label.trim() == label
-                || matches!(&slot.action, ActionSpec::Plugin(reference)
-                    if Verb::from_wheel_action(reference) == Some(verb))
-            {
+            if super::plugin_target(slot, verb) {
                 return Err(format!("此布局已有「{label}」或同名格，请选择其他操作。"));
             }
         }
@@ -73,6 +70,7 @@ mod tests {
         plugins::PluginActionRef,
         reflex_home::direct::tests::{menu, slot},
         wheels::WheelPosition,
+        ActionSpec,
     };
 
     fn note() -> WheelSlot {

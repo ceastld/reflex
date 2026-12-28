@@ -4,6 +4,8 @@ use crate::{
     wheels::{WheelPosition, Wheels},
 };
 
+mod settings_notes;
+
 impl Workspace {
     /// 接续隔离窗口的 Chrome 补位测试。已有 26 个 Chrome 格和五份普通布局。
     pub(in crate::reflex_home::direct) fn check_proposed_routes(&mut self, cx: &mut Context<Self>) {
@@ -89,6 +91,7 @@ impl Workspace {
         self.check_selection_proposal(cx);
         self.check_chrome_desktop_proposal(cx);
         self.check_collection_proposal(cx);
+        self.check_settings_notes_proposal(cx);
     }
 
     fn check_collection_proposal(&mut self, cx: &mut Context<Self>) {
@@ -305,9 +308,12 @@ impl Workspace {
         let saved = Wheels::load(&path).unwrap();
         assert_eq!(
             saved.wheels[0].slots[0].action,
-            Route::SearchPrefix.action()
+            Route::SearchPrefix.action().unwrap()
         );
-        assert_eq!(saved.wheels[0].slots[1].action, Route::OpenLinks.action());
+        assert_eq!(
+            saved.wheels[0].slots[1].action,
+            Route::OpenLinks.action().unwrap()
+        );
         assert_eq!(saved.wheels[0].slots[2].action, direct(Verb::Bookmarks));
         assert_eq!(saved.wheels[0].app_overrides[4].slots.len(), 1);
         assert_eq!(saved.wheels[0], change.after);

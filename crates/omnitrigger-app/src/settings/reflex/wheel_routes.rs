@@ -38,8 +38,21 @@ fn source(
 }
 
 pub(crate) fn list(config: &Path, id: &str) -> Result<Value, String> {
+    catalog(config, id, false)
+}
+
+pub(crate) fn cleanup(config: &Path, id: &str) -> Result<Value, String> {
+    catalog(config, id, true)
+}
+
+fn catalog(config: &Path, id: &str, cleanup: bool) -> Result<Value, String> {
     let (wheel, data, base) = source(config, id)?;
-    let items = routes::list(&wheel, &data.bindings, &data.excluded_applications);
+    let query = if cleanup {
+        routes::cleanup
+    } else {
+        routes::list
+    };
+    let items = query(&wheel, &data.bindings, &data.excluded_applications);
     Ok(json!({"wheel":wheel.id, "name":wheel.name, "base":base, "items":items}))
 }
 
@@ -55,7 +68,11 @@ pub(super) fn check_dependencies(
     if change.rows.iter().any(|row| match row.route {
         routes::Route::Chrome(_) => true,
         routes::Route::EaClip(verb) => verb.needs_page_connector(),
-        routes::Route::SearchPrefix | routes::Route::OpenLinks => false,
+        routes::Route::SearchPrefix
+        | routes::Route::OpenLinks
+        | routes::Route::EditWheel
+        | routes::Route::ClearDesktopPage
+        | routes::Route::ClearDisabledHide => false,
     }) {
         let status = crate::browser_connector::load(config).map_err(|e| e.to_string())?;
         if !(status.enabled && status.registered && status.installed) {

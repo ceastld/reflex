@@ -59,6 +59,16 @@ impl Undo {
         match self.history_added {
             None if self.replacements == 0 => (format!("撤销清空 {count} 格"), restored),
             None => (format!("撤销调整 {count} 格"), restored),
+            Some(added) if self.replacements + added < count => {
+                let cleared = count - self.replacements - added;
+                let action = if count == cleared { "清空" } else { "调整" };
+                let message = if added == 0 {
+                    restored
+                } else {
+                    format!("已恢复原格，移除 Chrome 新增的 {added} 格。")
+                };
+                (format!("撤销{action} {count} 格"), message)
+            }
             Some(0) => (format!("撤销直连 {count} 格"), restored),
             Some(added) if count == added => (
                 format!("撤销直连 · Chrome 新增 {added} 格"),

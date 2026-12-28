@@ -433,8 +433,7 @@ impl Workspace {
         self.commit_history_change(
             &plan.source,
             &wheel,
-            clips + menus,
-            choice.additions().count(),
+            (clips + menus, choice.additions().count(), 0),
             cx,
         )?;
         self.home.wheel_batch = None;

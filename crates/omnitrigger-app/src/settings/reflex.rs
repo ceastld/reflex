@@ -508,6 +508,7 @@ pub(crate) fn cli(args: &[String], startup: &crate::profiles::Startup) -> Result
             Ok(json!({"product":"Reflex","version":env!("CARGO_PKG_VERSION"),"guide":GUIDE}))
         }
         ["wheel-routes", id] => Ok(wheel_routes::list(&config, id)?),
+        ["wheel-cleanup", id] => Ok(wheel_routes::cleanup(&config, id)?),
         ["list"] | ["get", _] => {
             let (snapshot, base) = snapshot(&config)?;
             let bindings = snapshot.configuration.bindings;
@@ -563,7 +564,7 @@ pub(crate) fn cli(args: &[String], startup: &crate::profiles::Startup) -> Result
             )
         }
         _ => Err(
-            "用法：--reflex guide | list | get <编号> | wheel-routes <轮盘标识> | check <文件或 -> | propose <文件或 ->"
+            "用法：--reflex guide | list | get <编号> | wheel-routes <轮盘标识> | wheel-cleanup <轮盘标识> | check <文件或 -> | propose <文件或 ->"
                 .into(),
         ),
     }
