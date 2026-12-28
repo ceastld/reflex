@@ -617,6 +617,7 @@ fn isolated_extension_ui() {
                     v.check_direct_review(cx);
                     v.check_eaclip_alternatives(cx);
                     v.check_legacy_entries(cx);
+                    v.check_edit_layout(cx);
                     v.test_data = true;
                 })
                 .unwrap();

@@ -4,6 +4,8 @@ mod app_scene_tests;
 mod application;
 pub(super) mod chrome_links;
 pub(super) mod chrome_picker;
+mod configure;
+mod edit_layout;
 pub(super) mod history;
 pub(super) mod layout_copy;
 mod legacy_feedback;
@@ -124,6 +126,7 @@ fn remap_wheel_runtime_ids(old: &Wheels, new: &Wheels, ids: &mut HashMap<WheelSl
 #[derive(Clone)]
 pub(super) struct ActiveWheel {
     definition: WheelDefinition,
+    application: Option<String>,
     runtime_ids: Vec<u64>,
     outside_chrome: bool,
 }
@@ -140,6 +143,7 @@ impl ActiveWheel {
         use std::collections::hash_map::Entry;
         let (definition, keys) =
             crate::wheel_scenes::resolve_for_target(wheel, scenes, process, context);
+        let application = keys.first().and_then(|k| k.application.clone());
         let mut runtime_ids = Vec::with_capacity(keys.len());
         for key in keys {
             let id = match ids.entry(key) {
@@ -156,6 +160,7 @@ impl ActiveWheel {
             );
         Ok(Self {
             definition,
+            application,
             runtime_ids,
             outside_chrome,
         })
@@ -276,9 +281,10 @@ pub(super) enum Preset {
     Window(WindowOperation),
     SearchSelection,
     OpenSelection,
+    EditWheel,
 }
 
-pub(super) const WHEEL_PRESETS: [(&str, Preset); 14] = [
+pub(super) const WHEEL_PRESETS: [(&str, Preset); 15] = [
     ("复制", Preset::Keys("Ctrl+C")),
     ("粘贴", Preset::Keys("Ctrl+V")),
     ("撤销", Preset::Keys("Ctrl+Z")),
@@ -296,6 +302,7 @@ pub(super) const WHEEL_PRESETS: [(&str, Preset); 14] = [
     ("关闭窗口", Preset::Window(WindowOperation::Close)),
     ("搜索选中", Preset::SearchSelection),
     ("打开选中网址", Preset::OpenSelection),
+    ("编辑轮盘", Preset::EditWheel),
 ];
 
 pub(super) fn preset_action(preset: &Preset) -> ActionSpec {
@@ -309,6 +316,7 @@ pub(super) fn preset_action(preset: &Preset) -> ActionSpec {
         }),
         Preset::SearchSelection => ActionSpec::Selection(SelectionAction::search()),
         Preset::OpenSelection => ActionSpec::Selection(SelectionAction::OpenLinks {}),
+        Preset::EditWheel => ActionSpec::EditWheel {},
     }
 }
 
@@ -2300,6 +2308,10 @@ impl Workspace {
             self.error = Some("此轮盘动作仍在执行，请稍后重试。".into());
             return;
         }
+        if matches!(entry.action, ActionSpec::EditWheel {}) {
+            self.edit_invoking_layout(id, &wheel_name, &entry, cx);
+            return;
+        }
         let label = format!("{wheel_name} · {}", entry.label);
         if matches!(entry.action, ActionSpec::Notification) {
             self.show_message(Vec::new(), label, HitSource::Wheel, cx);
@@ -2355,12 +2367,11 @@ impl Workspace {
                         }
                     }
                 }
-                WheelRequest::Configure => {
-                    self.hide_wheel(cx);
-                    self.page = Page::Wheels;
-                    let _ = self
-                        .main_window
-                        .update(cx, |_, window, _| window.activate_window());
+                WheelRequest::Configure {
+                    wheel_id,
+                    generation,
+                } => {
+                    self.configure_visible_wheel(&wheel_id, generation, cx);
                 }
                 WheelRequest::Close => {}
             }

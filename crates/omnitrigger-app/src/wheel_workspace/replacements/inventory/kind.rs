@@ -62,6 +62,7 @@ impl Kind {
                 ActionSpec::Notification
                     | ActionSpec::ShowPanel
                     | ActionSpec::ShowSearch
+                    | ActionSpec::EditWheel {}
                     | ActionSpec::ShowWheel(_)
                     | ActionSpec::SendShortcut(_)
                     | ActionSpec::Window(_)
@@ -154,6 +155,7 @@ pub(super) fn summary(action: &ActionSpec) -> String {
         | ActionSpec::Notification
         | ActionSpec::ShowPanel
         | ActionSpec::ShowSearch
+        | ActionSpec::EditWheel {}
         | ActionSpec::ShowWheel(_)
         | ActionSpec::SendShortcut(_)
         | ActionSpec::Window(_)
@@ -187,6 +189,14 @@ mod tests {
         let text = summary(&action);
         assert!(!text.is_empty() && text.chars().count() <= 48 && !text.contains("private"));
         text
+    }
+
+    #[test]
+    fn editing_the_current_wheel_is_a_local_builtin() {
+        assert_eq!(
+            check(ActionSpec::EditWheel {}, &[Kind::All, Kind::Builtin]),
+            "编辑当前轮盘布局"
+        );
     }
 
     #[test]

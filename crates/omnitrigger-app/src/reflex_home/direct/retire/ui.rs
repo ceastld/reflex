@@ -20,7 +20,7 @@ impl Kind {
 
     fn hint(self) -> &'static str {
         match self {
-            Self::Settings => "如果还想把 Chrome 的设置格换成文件菜单，请先用「Chrome 直连」。",
+            Self::Settings => "改为「编辑轮盘」后，点此格会打开所在布局的编辑页，不启动外部程序。",
             Self::Page => "不清空 Chrome 使用的网页收藏。其他应用仍需要此入口时请保留。",
             Self::Note => "只改选中的入口。旧笔记和同步设置不会迁移，仍需原服务时请保留。",
             Self::Hidden => "仅列出原来已经停用的格子。",
@@ -57,7 +57,7 @@ impl Undo {
         let count = self.count;
         let restored = format!("已恢复 {count} 格的原动作和方位。");
         match self.history_added {
-            None if self.notes == 0 => (format!("撤销清空 {count} 格"), restored),
+            None if self.replacements == 0 => (format!("撤销清空 {count} 格"), restored),
             None => (format!("撤销调整 {count} 格"), restored),
             Some(0) => (format!("撤销直连 {count} 格"), restored),
             Some(added) if count == added => (
@@ -86,14 +86,14 @@ impl Workspace {
         let names = Kind::ALL
             .into_iter()
             .filter(|k| choice.cells.iter().any(|cell| cell.kind == *k))
-            .map(Kind::name)
+            .map(|kind| match kind {
+                Kind::Settings => "设置菜单（可改为编辑轮盘）",
+                Kind::Note => "云笔记（可改用 EaClip）",
+                other => other.name(),
+            })
             .collect::<Vec<_>>()
             .join("、");
-        let summary = if choice.cells.iter().any(|c| c.kind == Kind::Note) {
-            format!("{names}。云笔记可改用 EaClip，默认全部保留。")
-        } else {
-            format!("{names}。按布局选格，默认全部保留。")
-        };
+        let summary = format!("{names}。默认全部保留。");
         let enabled = self.home_idle();
         let open = small(button(
             ("retire-entry", index),
@@ -148,6 +148,39 @@ impl Workspace {
         )
     }
 
+    fn settings_picker(&self, choice: &Rc<Choice>, cx: &mut Context<Self>) -> Div {
+        let mut menu = div().flex().items_center().flex_wrap().gap(px(6.));
+        for (id, label, edit) in [
+            ("retire-settings-clear", "清空", false),
+            ("retire-settings-edit", "设置菜单 → 编辑轮盘", true),
+        ] {
+            let draft = choice.clone();
+            let tone = if edit != choice.edit_settings {
+                Tone::Secondary
+            } else if edit {
+                Tone::Primary
+            } else {
+                Tone::DangerSolid
+            };
+            menu = menu.child(small(button(id, label, tone, true)).on_click(
+                cx.listener(move |this, _, _, cx| this.set_edit_settings(&draft, edit, cx)),
+            ));
+        }
+        let chrome = choice.cells.iter().any(|cell| {
+            cell.kind == Kind::Settings
+                && cell.layout > 0
+                && choice.source.wheel.app_overrides[cell.layout - 1]
+                    .process
+                    .eq_ignore_ascii_case("chrome.exe")
+        });
+        menu.when(chrome, |el| {
+            el.child(detail_line(
+                "若要改作文件菜单，请保留 Chrome 这格，到「Chrome 直连」核对。",
+                theme::TEXT_SOFT,
+            ))
+        })
+    }
+
     fn note_target_picker(&self, choice: &Rc<Choice>, cx: &mut Context<Self>) -> Div {
         let mut menu = div()
             .flex()
@@ -198,7 +231,7 @@ impl Workspace {
                 any = true;
                 let active = choice.selected[index];
                 let title = format!("{} {}", if active { "✓" } else { "+" }, cell.label(source));
-                let replace = kind == Kind::Note && choice.note_target.verb().is_some();
+                let replace = choice.replaces(kind);
                 let tone = match (active, replace) {
                     (false, _) => Tone::Secondary,
                     (true, true) => Tone::Primary,
@@ -235,6 +268,9 @@ impl Workspace {
                                         .flex_1(),
                                 ),
                         )
+                        .when(kind == Kind::Settings, |el| {
+                            el.child(self.settings_picker(choice, cx))
+                        })
                         .when(kind == Kind::Note, |el| {
                             el.child(self.note_target_picker(choice, cx))
                         })
@@ -257,7 +293,7 @@ impl Workspace {
         let save = button(
             "retire-save",
             choice.action_label(),
-            if count > notes {
+            if count > choice.replacement_count() {
                 Tone::DangerSolid
             } else {
                 Tone::Primary

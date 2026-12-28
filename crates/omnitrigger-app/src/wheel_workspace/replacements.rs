@@ -413,6 +413,7 @@ fn can_copy(action: &ActionSpec) -> bool {
             | ActionSpec::Window(_)
             | ActionSpec::AdjustSystem(_)
             | ActionSpec::ShowSearch
+            | ActionSpec::EditWheel {}
     ) || eaclip_choice(action).is_some()
         || chrome_links::is_link(action)
         || chrome_links::is_blank(action)

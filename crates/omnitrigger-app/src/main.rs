@@ -497,6 +497,7 @@ fn action_detail(action: &ActionSpec) -> String {
         ActionSpec::Notification => "仅提示".into(),
         ActionSpec::ShowPanel => "打开 / 收起触发面板".into(),
         ActionSpec::ShowSearch => "打开 / 收起快速搜索".into(),
+        ActionSpec::EditWheel {} => "编辑当前轮盘布局".into(),
         ActionSpec::ShowWheel(reference) => format!("轨道轮盘 · {}", reference.wheel_id),
         ActionSpec::SendShortcut(shortcut) => format!("发送快捷键 · {}", shortcut.display()),
         ActionSpec::Window(action) => format!("窗口 · {}", action.display()),
@@ -674,7 +675,7 @@ fn action_look(action: &ActionSpec) -> (Icon, u32) {
         ActionSpec::Notification => (Icon::Bell, theme::VIOLET),
         ActionSpec::ShowPanel => (Icon::Panel, theme::ACCENT),
         ActionSpec::ShowSearch => (Icon::Search, theme::ACCENT),
-        ActionSpec::ShowWheel(_) => (Icon::Pulse, theme::VIOLET),
+        ActionSpec::ShowWheel(_) | ActionSpec::EditWheel {} => (Icon::Pulse, theme::VIOLET),
         ActionSpec::SendShortcut(_) => (Icon::Keyboard, theme::ACCENT_2),
         ActionSpec::Window(_) => (Icon::Panel, theme::ACCENT_2),
         ActionSpec::AdjustSystem(_) => (Icon::Pulse, theme::ACCENT_2),
@@ -3938,6 +3939,13 @@ impl Workspace {
             }
             ActionSpec::ShowWheel(reference) => {
                 self.open_wheel_for(&reference.wheel_id, target, cx)
+            }
+            ActionSpec::EditWheel {} => {
+                // 只有轮盘格拥有布局和方位，普通动作派发不能猜测目标。
+                let error = "请从轮盘格打开对应布局。".to_owned();
+                self.action_error = Some((id, error.clone()));
+                self.record_action_status(id, error);
+                cx.notify();
             }
             ActionSpec::SendShortcut(shortcut) => {
                 let result = if self.is_mouse_shortcut_binding(id) {

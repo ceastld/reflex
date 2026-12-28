@@ -38,6 +38,7 @@ pub(super) use rules::{load_rule_definitions, save_rule_definitions};
 
 static CUSTOM_PATH: OnceLock<PathBuf> = OnceLock::new();
 const CONFIG_VERSION: u32 = 25;
+const WHEEL_ONLY: &str = "「编辑当前轮盘」只能用于轮盘格。";
 
 pub fn use_path(path: PathBuf) -> Result<(), String> {
     CUSTOM_PATH.set(path).map_err(|_| "配置路径已设置。".into())
@@ -60,6 +61,8 @@ pub enum ActionSpec {
     ShowPanel,
     ShowSearch,
     ShowWheel(WheelActionRef),
+    /// 只由当前轮盘提供目标。空结构拒绝额外的标识、命令或参数。
+    EditWheel {},
     Command(CommandAction),
     SendShortcut(ShortcutAction),
     Window(WindowAction),
@@ -771,6 +774,9 @@ impl BindingDto {
                 ActionSpec::Notification
             }
         };
+        if matches!(action, ActionSpec::EditWheel {}) {
+            return Err(WHEEL_ONLY.into());
+        }
         if version < 6 && matches!(action, ActionSpec::AdjustSystem(_)) {
             return Err("系统调节动作需要版本 6 配置。".into());
         }
@@ -1216,6 +1222,7 @@ fn validate_actions(bindings: &[Binding]) -> Result<(), String> {
             ActionSpec::Browser(action) => action.validate(),
             ActionSpec::Selection(action) => action.validate(),
             ActionSpec::ShowWheel(reference) => reference.validate(),
+            ActionSpec::EditWheel {} => Err(WHEEL_ONLY.into()),
             ActionSpec::Plugin(reference) => {
                 reference.validate().map_err(|error| error.to_string())
             }
@@ -3877,6 +3884,39 @@ mod tests {
             actual[0].action,
             ActionSpec::SendShortcut(ShortcutAction::new(vec![8]))
         );
+    }
+
+    #[test]
+    fn edit_wheel_accepts_no_payload_and_is_never_a_trigger_action() {
+        let action = ActionSpec::EditWheel {};
+        assert_eq!(
+            serde_json::to_value(&action).unwrap(),
+            json!({"kind":"edit_wheel"})
+        );
+        for extra in [
+            json!({"kind":"edit_wheel","wheel_id":"other"}),
+            json!({"kind":"edit_wheel","command":"ignored"}),
+            json!({"kind":"edit_wheel","parameters":{}}),
+        ] {
+            assert!(serde_json::from_value::<ActionSpec>(extra).is_err());
+        }
+        for enabled in [true, false] {
+            let mut binding = defaults().remove(0);
+            binding.action = action.clone();
+            binding.enabled = enabled;
+            let bindings = [binding];
+            assert!(validate(&bindings).unwrap_err().contains(WHEEL_ONLY));
+            assert!(decode(&encode(&bindings)).unwrap_err().contains(WHEEL_ONLY));
+            // 方案导入也直接从单个 DTO 建立绑定，不能依赖写入文件时才拒绝。
+            for version in [5, CONFIG_VERSION] {
+                assert_eq!(
+                    BindingDto::from(&bindings[0])
+                        .into_binding(version, &AppSets::new(), &CompiledScenes::default())
+                        .unwrap_err(),
+                    WHEEL_ONLY
+                );
+            }
+        }
     }
 
     #[test]

@@ -41,13 +41,14 @@ pub(in crate::reflex_home) struct Choice {
     cells: Rc<[Cell]>,
     selected: Vec<bool>,
     note_target: NoteTarget,
+    edit_settings: bool,
 }
 
 pub(in crate::reflex_home) struct Undo {
     source: Rc<Source>,
     saved: WheelDefinition,
     count: usize,
-    notes: usize,
+    replacements: usize,
     // 直连记录中 count 是实际改动总数，含 Chrome 尾部追加的格子。
     history_added: Option<usize>,
 }
@@ -71,6 +72,7 @@ impl Choice {
             selected: vec![false; cells.len()],
             cells: cells.into(),
             note_target: NoteTarget::New,
+            edit_settings: false,
         })
     }
 
@@ -85,20 +87,44 @@ impl Choice {
             .filter_map(|(cell, on)| on.then_some(cell))
     }
 
-    fn note_count(&self) -> usize {
-        if self.note_target == NoteTarget::Clear {
-            return 0;
+    fn replaces(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Settings => self.edit_settings,
+            Kind::Note => self.note_target != NoteTarget::Clear,
+            Kind::Page | Kind::Hidden => false,
         }
-        self.chosen().filter(|cell| cell.kind == Kind::Note).count()
+    }
+
+    fn replacement_count(&self) -> usize {
+        self.chosen()
+            .filter(|cell| self.replaces(cell.kind))
+            .count()
+    }
+
+    fn note_count(&self) -> usize {
+        self.chosen()
+            .filter(|cell| cell.kind == Kind::Note && self.replaces(cell.kind))
+            .count()
     }
 
     fn action_label(&self) -> String {
         let notes = self.note_count();
-        match (self.count() - notes, notes) {
-            (0, 0) => "保存所选".into(),
-            (n, 0) => format!("清空 {n} 格"),
-            (0, n) => format!("{n} 格改用{}", self.note_target.label()),
-            (n, m) => format!("清空 {n} 格，{m} 格改用{}", self.note_target.label()),
+        let replaced = self.replacement_count();
+        let cleared = self.count() - replaced;
+        let mut parts = Vec::new();
+        if cleared > 0 {
+            parts.push(format!("清空 {cleared} 格"));
+        }
+        if notes > 0 {
+            parts.push(format!("{notes} 格改用{}", self.note_target.label()));
+        }
+        if replaced > notes {
+            parts.push(format!("{} 格改为编辑轮盘", replaced - notes));
+        }
+        if parts.is_empty() {
+            "保存所选".into()
+        } else {
+            parts.join("，")
         }
     }
 
@@ -107,7 +133,7 @@ impl Choice {
             return Err("请选择要调整的格子。".into());
         }
         let mut after = self.source.wheel.clone();
-        // 先改动副本。按原始下标倒序处理，避免同时清空前面的格子后，笔记指向错误位置。
+        // 按原始下标倒序处理，避免清空其他格子后替换了错误的位置。
         let mut chosen: Vec<_> = self.chosen().copied().collect();
         chosen.sort_unstable_by_key(|cell| (cell.layout, cell.index));
         for Cell {
@@ -122,10 +148,13 @@ impl Choice {
                 let app = &mut after.app_overrides[layout - 1];
                 (app.process.as_str(), &mut app.slots)
             };
-            if kind == Kind::Note && self.note_target != NoteTarget::Clear {
-                self.note_target
-                    .replace(slots, index)
-                    .map_err(|reason| format!("「{name}」{reason}"))?;
+            if self.replaces(kind) {
+                let result = if kind == Kind::Settings {
+                    candidates::replace_settings(slots, index)
+                } else {
+                    self.note_target.replace(slots, index)
+                };
+                result.map_err(|reason| format!("「{name}」{reason}"))?;
                 continue;
             }
             if slots.iter().filter(|s| s.scene.is_none()).count() < 2 {
@@ -239,6 +268,16 @@ impl Workspace {
         }
     }
 
+    fn set_edit_settings(&mut self, choice: &Rc<Choice>, edit: bool, cx: &mut Context<Self>) {
+        if let Some(Review::Retire(live)) = &mut self.home.wheel_batch {
+            if Rc::ptr_eq(live, choice) && choice.edit_settings != edit {
+                Rc::make_mut(live).edit_settings = edit;
+                self.home.notice = None;
+                cx.notify();
+            }
+        }
+    }
+
     fn retirement_preview(&self, choice: &Choice) -> Result<WheelDefinition, String> {
         self.check_retirement(&choice.source, &choice.source.wheel)?;
         if let Some(verb) = choice
@@ -294,7 +333,7 @@ impl Workspace {
             source: source.clone(),
             saved,
             count: choice.count(),
-            notes: choice.note_count(),
+            replacements: choice.replacement_count(),
             history_added: None,
         }));
         self.close_retirement(choice, cx);
@@ -323,7 +362,7 @@ impl Workspace {
             source,
             saved: after.clone(),
             count: replaced + added,
-            notes: 0,
+            replacements: 0,
             history_added: Some(added),
         }));
         Ok(())

@@ -6,6 +6,8 @@ use std::{
     path::Path,
 };
 
+const EDIT_WHEEL_VERSION: u32 = 7;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WheelActionRef {
@@ -201,7 +203,10 @@ fn validate_slots(slots: &[WheelSlot]) -> Result<(), String> {
         }
         validate_label(&slot.label, "槽位名称")
             .and_then(|()| match &slot.action {
-                ActionSpec::Notification | ActionSpec::ShowSearch | ActionSpec::Window(_) => Ok(()),
+                ActionSpec::Notification
+                | ActionSpec::ShowSearch
+                | ActionSpec::EditWheel {}
+                | ActionSpec::Window(_) => Ok(()),
                 ActionSpec::Command(command) => command.validate(),
                 ActionSpec::External(action) => action.validate(),
                 ActionSpec::AdjustSystem(action) => action.validate(),
@@ -539,15 +544,18 @@ impl Wheels {
         if &stored != previous {
             return Err("轮盘配置已在其他窗口或文件中修改，请点击“重新载入”后再编辑。".into());
         }
-        if let Some((version, text)) = &original {
-            if *version < 6 {
-                crate::settings::backup_legacy(&destination, *version, text.as_bytes())?;
+        let mut version = self.write_version();
+        if let Some((previous_version, text)) = &original {
+            // 已升级的文件不降版，避免再次升级时与首次保留的旧版原文冲突。
+            version = version.max(*previous_version);
+            if *previous_version < version {
+                crate::settings::backup_legacy(&destination, *previous_version, text.as_bytes())?;
             }
         }
         crate::settings::save_editor_file(
             &destination,
             original.as_ref().map(|(_, text)| text.as_str()),
-            &self.contents()?,
+            &self.contents(version)?,
         )
     }
 
@@ -570,12 +578,30 @@ impl Wheels {
         if self != &Self::default() {
             return Err("轮盘配置文件已移走，请先恢复文件，再点击“重新载入”。".into());
         }
-        crate::settings::atomic_create(&destination, &self.contents()?)
+        crate::settings::atomic_create(&destination, &self.contents(self.write_version())?)
     }
 
-    fn contents(&self) -> Result<Vec<u8>, String> {
+    fn has_edit_wheel(&self) -> bool {
+        self.wheels.iter().any(|wheel| {
+            wheel
+                .slots
+                .iter()
+                .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
+                .any(|slot| matches!(slot.action, ActionSpec::EditWheel {}))
+        })
+    }
+
+    fn write_version(&self) -> u32 {
+        if self.has_edit_wheel() {
+            EDIT_WHEEL_VERSION
+        } else {
+            6
+        }
+    }
+
+    fn contents(&self, version: u32) -> Result<Vec<u8>, String> {
         serde_json::to_vec_pretty(&WheelsFile {
-            version: 6,
+            version,
             wheels: self.wheels.clone(),
         })
         .map_err(|error| format!("编码轮盘配置失败：{error}"))
@@ -588,7 +614,7 @@ impl Wheels {
     fn decode_version(text: &str) -> Result<(Self, u32), String> {
         let file: WheelsFile = crate::local_files::parse_config_json(text)
             .map_err(|error| format!("轮盘配置格式有误：{error}"))?;
-        if !(1..=6).contains(&file.version) {
+        if !(1..=EDIT_WHEEL_VERSION).contains(&file.version) {
             return Err("轮盘配置版本不受支持，原文件已保留。".into());
         }
         if file.version < 2
@@ -663,6 +689,9 @@ impl Wheels {
         let wheels = Self {
             wheels: file.wheels,
         };
+        if file.version < EDIT_WHEEL_VERSION && wheels.has_edit_wheel() {
+            return Err("编辑当前轮盘需要版本 7 轮盘配置。".into());
+        }
         wheels.validate()?;
         Ok((wheels, file.version))
     }
@@ -746,7 +775,7 @@ pub(super) mod tests {
 
     fn encode(wheels: &Wheels) -> String {
         serde_json::to_string(&WheelsFile {
-            version: 6,
+            version: wheels.write_version(),
             wheels: wheels.wheels.clone(),
         })
         .unwrap()
@@ -1326,14 +1355,90 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn edit_wheel_requires_v7_in_shared_application_and_scene_slots() {
+        for application in [false, true] {
+            for scene in [false, true] {
+                let mut wheels = Wheels::default();
+                let wheel = &mut wheels.wheels[0];
+                let slots = if application {
+                    wheel
+                        .copy_layout_to_application(None, "editor.exe")
+                        .unwrap();
+                    &mut wheel.app_overrides[0].slots
+                } else {
+                    &mut wheel.slots
+                };
+                if scene {
+                    for (index, slot) in slots.iter_mut().enumerate() {
+                        slot.position = Some(WheelPosition {
+                            ring: 0,
+                            sector: index as u8,
+                            sectors: 4,
+                            half_step: false,
+                        });
+                    }
+                    slots.push(WheelSlot {
+                        scene: Some("work".into()),
+                        action: ActionSpec::EditWheel {},
+                        ..slots[0].clone()
+                    });
+                } else {
+                    slots[0].action = ActionSpec::EditWheel {};
+                }
+                let text = encode(&wheels);
+                assert_eq!(Wheels::decode_version(&text).unwrap(), (wheels, 7));
+                let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+                old["version"] = 6.into();
+                assert!(Wheels::decode(&old.to_string())
+                    .unwrap_err()
+                    .contains("版本 7"));
+            }
+        }
+    }
+
+    #[test]
+    fn edit_wheel_upgrades_only_when_used_and_preserves_the_first_v6_backup() {
+        let scratch = Scratch::new();
+        let backup = scratch.0.join("wheels.json.v6.bak");
+        let mut wheels = Wheels::default();
+        let saved_version = || {
+            let text = std::fs::read_to_string(scratch.wheels()).unwrap();
+            Wheels::decode_version(&text).unwrap().1
+        };
+        scratch.save(&wheels).unwrap();
+        wheels.wheels[0].name = "普通编辑".into();
+        scratch.save(&wheels).unwrap();
+        assert_eq!(saved_version(), 6);
+        assert!(!backup.exists());
+        let original = format!("\u{feff} {}\r\n", encode(&wheels));
+        std::fs::write(scratch.wheels(), &original).unwrap();
+        let mut edited = wheels.clone();
+        edited.wheels[0].slots[0].action = ActionSpec::EditWheel {};
+        scratch.save(&edited).unwrap();
+        assert_eq!(saved_version(), 7);
+        assert_eq!(std::fs::read(&backup).unwrap(), original.as_bytes());
+        scratch.save(&wheels).unwrap();
+        assert_eq!(saved_version(), 7);
+        scratch.save(&edited).unwrap();
+        assert_eq!(Wheels::load(&scratch.bindings()).unwrap(), edited);
+        assert_eq!(std::fs::read(&backup).unwrap(), original.as_bytes());
+    }
+
+    #[test]
     fn unknown_fields_future_versions_and_bad_originals_are_never_overwritten() {
         let scratch = Scratch::new();
         let wheels = Wheels::default();
         let base: serde_json::Value = serde_json::from_str(&encode(&wheels)).unwrap();
         let mut bad_values = vec!["not-json".to_string()];
         let mut future = base.clone();
-        future["version"] = 7.into();
+        future["version"] = (EDIT_WHEEL_VERSION + 1).into();
         bad_values.push(future.to_string());
+        let mut mislabeled = base.clone();
+        mislabeled["wheels"][0]["slots"][0]["action"] = json!({"kind":"edit_wheel"});
+        bad_values.push(mislabeled.to_string());
+        mislabeled["version"] = 7.into();
+        mislabeled["wheels"][0]["slots"][0]["action"]["wheel_id"] = "another".into();
+        bad_values.push(mislabeled.to_string());
         for pointer in [
             "",
             "/wheels/0",

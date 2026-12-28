@@ -63,6 +63,7 @@ impl Preview {
                 ActionSpec::Window(_) => "窗口操作",
                 ActionSpec::AdjustSystem(_) => "系统调节",
                 ActionSpec::ShowSearch => "快速搜索",
+                ActionSpec::EditWheel {} => "轮盘编辑",
                 _ => "其他操作",
             };
             if !kinds.contains(&kind) {

@@ -76,7 +76,10 @@ pub enum WheelRequest {
         slot: usize,
         generation: u64,
     },
-    Configure,
+    Configure {
+        wheel_id: String,
+        generation: u64,
+    },
     Close,
 }
 
@@ -1743,7 +1746,15 @@ impl Render for RadialWheel {
                         cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             if this.drag_origin.is_none() {
-                                this.request(WheelRequest::Configure, window);
+                                if let Some(definition) = &this.definition {
+                                    this.request(
+                                        WheelRequest::Configure {
+                                            wheel_id: definition.id.clone(),
+                                            generation: this.generation,
+                                        },
+                                        window,
+                                    );
+                                }
                             }
                             cx.notify();
                         }),

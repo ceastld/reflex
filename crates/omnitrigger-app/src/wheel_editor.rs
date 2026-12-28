@@ -53,6 +53,7 @@ fn action_text(action: &ActionSpec) -> String {
         ActionSpec::ShowPanel => "打开触发面板".into(),
         ActionSpec::ShowSearch => "打开 / 收起快速搜索".into(),
         ActionSpec::ShowWheel(_) => "打开轮盘".into(),
+        ActionSpec::EditWheel {} => "编辑当前轮盘布局".into(),
     }
 }
 
@@ -1727,6 +1728,7 @@ impl Workspace {
                 Preset::Window(_) => "窗口",
                 Preset::SearchSelection => "Google",
                 Preset::OpenSelection => "多选",
+                Preset::EditWheel => "当前布局",
             };
             presets = presets.child(
                 tile()
@@ -1739,6 +1741,11 @@ impl Workspace {
                     .justify_between()
                     .gap(px(8.))
                     .text_size(px(13.))
+                    .when(matches!(preset, Preset::EditWheel), |el| {
+                        el.tooltip(theme::text_tooltip(
+                            "从这个格子打开它所在的轮盘布局。已有编辑会保留。".into(),
+                        ))
+                    })
                     .when(
                         matches!(preset, Preset::SearchSelection | Preset::OpenSelection),
                         |el| {

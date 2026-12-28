@@ -52,7 +52,7 @@ fn history_undo_distinguishes_restoring_existing_cells_from_removing_chrome_addi
         source: draft(&wheel).source,
         saved: wheel,
         count: 2,
-        notes: 0,
+        replacements: 0,
         history_added: Some(0),
     };
     assert_eq!(record.labels().0, "撤销直连 2 格");
@@ -65,6 +65,70 @@ fn history_undo_distinguishes_restoring_existing_cells_from_removing_chrome_addi
     record.history_added = Some(2);
     assert_eq!(record.labels().0, "撤销直连 · Chrome 新增 2 格");
     assert_eq!(record.labels().1, "已移除 Chrome 新增的 2 格。");
+}
+
+#[test]
+fn choosing_the_editor_only_changes_checked_settings_cells_and_keeps_their_position() {
+    let mut source = fixture();
+    let chrome = &mut source.app_overrides[0].slots;
+    chrome.retain(|s| s.label != "文件菜单");
+    let mut choice = draft(&source);
+    assert!(!choice.edit_settings);
+    choice.edit_settings = true;
+    assert_eq!(choice.count(), 0);
+    assert!(choice.preview().is_err());
+    let index = choice
+        .cells
+        .iter()
+        .position(|c| c.layout == 1 && c.kind == Kind::Settings)
+        .unwrap();
+    choice.selected[index] = true;
+    assert_eq!(choice.action_label(), "1 格改为编辑轮盘");
+    let mut expected = source.clone();
+    let target = &mut expected.app_overrides[0].slots[0];
+    target.action = ActionSpec::EditWheel {};
+    target.label = "编辑轮盘".into();
+    assert_eq!(choice.preview().unwrap(), expected);
+
+    // 同格改成文件菜单后不再是旧设置格，不能拿原先的选择覆盖。
+    let chrome = &mut source.app_overrides[0].slots;
+    chrome[0].action = super::super::direct(crate::eaclip::Verb::FileMenu);
+    chrome[0].label = "文件菜单".into();
+    assert!(candidates::replace_settings(chrome, 0).is_err());
+    assert!(!draft(&source)
+        .cells
+        .iter()
+        .any(|c| c.layout == 1 && c.kind == Kind::Settings));
+}
+
+#[test]
+fn editor_name_or_action_including_a_scene_blocks_the_batch_only_in_that_layout() {
+    for (label, action) in [
+        (" 编辑轮盘 ", ActionSpec::Notification),
+        ("另一个名称", ActionSpec::EditWheel {}),
+    ] {
+        let mut source = fixture();
+        let other = &mut source.app_overrides[1].slots[4];
+        other.label = label.into();
+        other.action = action;
+        other.scene = Some("work".into());
+        source.validate().unwrap();
+        let mut choice = draft(&source);
+        choice.selected.fill(true);
+        choice.edit_settings = true;
+        assert!(choice.preview().unwrap_err().contains("已有"));
+        assert_eq!(choice.source.wheel, source);
+        let blocked = choice
+            .cells
+            .iter()
+            .position(|c| c.layout == 2 && c.kind == Kind::Settings)
+            .unwrap();
+        choice.selected[blocked] = false;
+        assert!(choice.preview().is_ok());
+        choice.selected[blocked] = true;
+        choice.edit_settings = false;
+        assert!(choice.preview().is_ok());
+    }
 }
 
 #[test]
@@ -158,6 +222,8 @@ fn rejecting_last_ordinary_action_keeps_the_whole_plan_unchanged() {
     plan.selected.fill(true);
     assert!(plan.preview().unwrap_err().contains("普通格"));
     assert_eq!(plan.source.wheel, source);
+    plan.edit_settings = true;
+    assert_eq!(plan.preview().unwrap().app_overrides[3].slots.len(), 1);
 }
 
 impl Workspace {
@@ -234,8 +300,28 @@ impl Workspace {
         assert_eq!(Wheels::load(&path).unwrap(), initial);
         assert!(self.undo_retirement(&undo, cx).is_err());
         assert!(self.home.wheel_undo.is_none());
+        self.open_retirement(picked.clone(), cx);
+        self.set_edit_settings(&picked, true, cx);
+        let Some(Review::Retire(local)) = &self.home.wheel_batch else {
+            panic!("清理核对页丢失")
+        };
+        let local = local.clone();
+        self.set_edit_settings(&picked, false, cx);
+        assert!(self.save_retirement(&picked, cx).is_err());
+        assert!(local.edit_settings);
+        self.eaclip_changing = true;
+        self.save_retirement(&local, cx).unwrap();
+        let saved = Wheels::load(&path).unwrap();
+        assert_eq!(saved.wheels[0], local.preview().unwrap());
+        assert_eq!(saved.wheels[0].slots[2].action, ActionSpec::EditWheel {});
+        let local_undo = self.home.wheel_undo.clone().unwrap();
+        assert_eq!(local_undo.labels().0, "撤销调整 1 格");
+        self.undo_retirement(&local_undo, cx).unwrap();
+        self.eaclip_changing = false;
+        assert_eq!(Wheels::load(&path).unwrap(), initial);
         let mut mixed = self.retirement_choice(&initial.wheels[0]).unwrap();
         mixed.selected.fill(true);
+        mixed.edit_settings = true;
         let first = Rc::new(mixed);
         self.open_retirement(first.clone(), cx);
         self.set_note_target(&first, NoteTarget::Open, cx);
@@ -248,6 +334,10 @@ impl Workspace {
         assert!(self.reviewing_retirement(&current));
         assert_eq!(current.note_target, NoteTarget::Open);
         assert_eq!(current.note_count(), 4);
+        assert_eq!(
+            current.action_label(),
+            "清空 5 格，4 格改用打开收藏，6 格改为编辑轮盘"
+        );
         drop(self.retirement_review(&current, cx));
         self.eaclip_changing = true;
         assert!(self
@@ -262,7 +352,7 @@ impl Workspace {
         assert_eq!(saved.wheels[0].slots[0].label, "打开收藏");
         assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
         let latest = self.home.wheel_undo.clone().unwrap();
-        assert_eq!((latest.notes, latest.count), (4, 15));
+        assert_eq!((latest.replacements, latest.count), (10, 15));
         assert_eq!(latest.labels().0, "撤销调整 15 格");
         assert!(self.undo_retirement(&undo, cx).is_err());
         self.eaclip_changing = true;

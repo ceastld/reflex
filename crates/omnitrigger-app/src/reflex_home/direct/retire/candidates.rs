@@ -31,6 +31,23 @@ fn unique_position(slots: &[WheelSlot], index: usize) -> bool {
     })
 }
 
+pub(super) fn replace_settings(slots: &mut [WheelSlot], index: usize) -> Result<(), String> {
+    if !slots.get(index).is_some_and(|slot| {
+        slot.scene.is_none() && slot.label == "设置菜单" && legacy_id(&slot.action).is_some()
+    }) || !unique_position(slots, index)
+    {
+        return Err("原「设置菜单」格已变化，请返回重新核对。".into());
+    }
+    if slots.iter().any(|slot| {
+        slot.label.trim() == "编辑轮盘" || matches!(slot.action, ActionSpec::EditWheel {})
+    }) {
+        return Err("已有「编辑轮盘」或同名格，请取消该布局的选择。".into());
+    }
+    slots[index].label = "编辑轮盘".into();
+    slots[index].action = ActionSpec::EditWheel {};
+    Ok(())
+}
+
 pub(super) fn scan(wheel: &WheelDefinition) -> Vec<Cell> {
     let mut origins = HashMap::new();
     let mut purposes = HashMap::new();

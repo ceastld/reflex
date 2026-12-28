@@ -363,7 +363,7 @@ pub fn action_kind(action: &ActionSpec) -> ActionKind {
         ActionSpec::Notification => ActionKind::Notification,
         ActionSpec::ShowPanel => ActionKind::Panel,
         ActionSpec::ShowSearch => ActionKind::Search,
-        ActionSpec::ShowWheel(_) => ActionKind::Wheel,
+        ActionSpec::ShowWheel(_) | ActionSpec::EditWheel {} => ActionKind::Wheel,
         ActionSpec::SendShortcut(_) => ActionKind::Shortcut,
         ActionSpec::Window(_) => ActionKind::Window,
         ActionSpec::AdjustSystem(_) => ActionKind::System,

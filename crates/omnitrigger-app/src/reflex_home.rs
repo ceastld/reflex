@@ -100,6 +100,10 @@ fn sample(index: usize) -> Request {
 }
 
 impl Workspace {
+    pub(crate) fn reviewing_home_wheel(&self) -> bool {
+        self.home.wheel_batch.is_some()
+    }
+
     fn home_idle(&self) -> bool {
         self.page == Page::Home
             && !self.recording

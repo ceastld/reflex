@@ -405,6 +405,14 @@ mod tests {
     }
 
     #[test]
+    fn wheel_edit_preset_never_retargets_settings_by_name() {
+        assert_eq!(native_action("编辑轮盘"), Some(ActionSpec::EditWheel {}));
+        for name in ["设置菜单", "打开设置", "Windows 设置", "编辑当前应用"] {
+            assert!(native_action(name).is_none());
+        }
+    }
+
+    #[test]
     fn native_actions_share_preset_and_chrome_aliases_but_exclude_plugins_and_incognito() {
         for (name, preset) in WHEEL_PRESETS {
             assert_eq!(native_action(name), Some(preset_action(&preset)), "{name}");
