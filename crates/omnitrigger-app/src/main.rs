@@ -769,6 +769,7 @@ struct Workspace {
     recording: bool,
     recording_held: Vec<Button>,
     pending: Option<TriggerSpec>,
+    eaclip_alternatives: trigger_inspector::alternatives::Cache,
     edited_spec: Option<TriggerSpec>,
     preset_edit_id: Option<u64>,
     preset_catalog_key: Option<&'static str>,
@@ -1309,6 +1310,7 @@ impl Workspace {
             recording: false,
             recording_held: Vec::new(),
             pending: None,
+            eaclip_alternatives: Default::default(),
             edited_spec: None,
             preset_edit_id: None,
             preset_catalog_key: None,
@@ -4469,6 +4471,7 @@ impl Workspace {
                 self.applied();
                 if let Some(id) = added {
                     self.pending = None;
+                    self.eaclip_alternatives = Default::default();
                     self.selected = Some(id);
                     self.status = "触发器已添加。".into();
                 } else {
@@ -4689,6 +4692,7 @@ impl Workspace {
     }
 
     fn clear_pending(&mut self) {
+        self.eaclip_alternatives = Default::default();
         if let Some(spec) = self.pending.take() {
             if self
                 .scene_edit
@@ -4712,6 +4716,9 @@ impl Workspace {
             return;
         }
         if self.pending.is_some() && self.draft_action == ActionSpec::Plugin(reference.clone()) {
+            if self.conflict.is_some() {
+                self.smooth_scroll.reset("inspector");
+            }
             self.text_history.cancel_send();
             self.page = Page::Triggers;
             cx.notify();
@@ -4724,6 +4731,7 @@ impl Workspace {
         match self.plugins.default_trigger(&reference, id) {
             Ok(spec) => {
                 self.clear_pending();
+                self.smooth_scroll.reset("inspector");
                 self.edited_spec = None;
                 self.load_trigger_fields(&spec, cx);
                 self.conflict = self.triggers.check_candidate(&spec, None).err();
@@ -4761,6 +4769,9 @@ impl Workspace {
                     None
                 };
                 self.conflict = self.check_draft_trigger(&spec, editing).err();
+                if editing.is_none() && self.conflict.is_some() {
+                    self.smooth_scroll.reset("inspector");
+                }
                 self.load_trigger_fields(&spec, cx);
                 if editing.is_some() {
                     self.edited_spec = Some(spec);

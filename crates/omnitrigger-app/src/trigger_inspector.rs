@@ -1,5 +1,7 @@
 //! 触发器详情、录制预览与编辑表单。
 
+pub(super) mod alternatives;
+
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Div, FontWeight, Stateful};
 use omnitrigger_core::{Activation, TriggerSpec};
 
@@ -616,8 +618,13 @@ impl Workspace {
             )
             .child(status)
             .into_any_element(),
-            self.trigger_tools(cx).into_any_element(),
         ];
+        if let (Some(_), Ok(scoped)) = (&conflict, &draft) {
+            if let Some(row) = self.eaclip_alternative_row(scoped, cx) {
+                body.push(row.into_any_element());
+            }
+        }
+        body.push(self.trigger_tools(cx).into_any_element());
         body.extend(self.draft_fields(spec, conflict.is_none(), None, cx));
         let footer = match conflict {
             None => Self::draft_footer()
