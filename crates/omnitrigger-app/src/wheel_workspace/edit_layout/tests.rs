@@ -79,7 +79,7 @@ fn editor_uses_the_original_source_and_rejects_missing_ambiguous_or_stale_ids() 
 }
 
 impl Workspace {
-    /// 隔离 GPUI 窗口仅调用定位部分，不激活窗口、派发动作或保存配置。
+    /// 仅由使用临时配置的隔离 GPUI 窗口调用，不激活窗口或派发动作。
     pub(crate) fn check_edit_layout(&mut self, cx: &mut Context<Self>) {
         let (wheels, scenes) = fixture();
         let mut ids = HashMap::new();
@@ -115,9 +115,32 @@ impl Workspace {
         self.wheels = original;
         self.wheel_scenes = original_scenes;
         self.wheel_runtime_ids = original_ids;
+        self.check_saved_wheel_name(cx);
         if let Some(selected) = selected {
             self.select_wheel(selected, cx);
         }
         self.page = page;
+    }
+
+    fn check_saved_wheel_name(&mut self, cx: &mut Context<Self>) {
+        let path = crate::settings::path();
+        assert!(path.starts_with(std::env::temp_dir()));
+        self.select_wheel(self.wheels.wheels[0].id.clone(), cx);
+        let name = self.wheels.wheels[0].name.clone();
+        self.wheel_name
+            .update(cx, |input, cx| input.set_text("  ", cx));
+        self.save_wheel_name(cx);
+        assert!(self.error.is_some());
+        assert_eq!(self.wheel_name.read(cx).text_ref(), "  ");
+        assert!(self.has_wheel_draft(cx));
+
+        self.wheel_name
+            .update(cx, |input, cx| input.set_text(format!(" {name} "), cx));
+        assert!(self.has_wheel_draft(cx));
+        self.save_wheel_name(cx);
+        assert!(self.error.is_none(), "{:?}", self.error);
+        assert_eq!(self.wheel_name.read(cx).text_ref(), name);
+        assert_eq!(Wheels::load(&path).unwrap(), self.wheels);
+        assert!(!self.has_wheel_draft(cx));
     }
 }

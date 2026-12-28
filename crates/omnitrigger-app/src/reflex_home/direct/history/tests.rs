@@ -94,6 +94,7 @@ impl Workspace {
         self.undo_retirement(&record, cx).unwrap();
         assert_eq!(crate::Wheels::load(&path).unwrap(), before);
         assert_eq!(self.wheels, before);
+        self.check_proposed_routes(cx);
         self.page = previous;
     }
 }

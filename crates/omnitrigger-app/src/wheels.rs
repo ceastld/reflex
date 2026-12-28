@@ -607,7 +607,7 @@ impl Wheels {
         .map_err(|error| format!("编码轮盘配置失败：{error}"))
     }
 
-    fn decode(text: &str) -> Result<Self, String> {
+    pub(crate) fn decode(text: &str) -> Result<Self, String> {
         Self::decode_version(text).map(|(wheels, _)| wheels)
     }
 

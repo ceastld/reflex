@@ -1772,6 +1772,10 @@ impl Workspace {
                 WorkspacePage::Settings => self.open_page(Page::Settings, cx),
                 WorkspacePage::WheelEditor => self.open_page(Page::Wheels, cx),
                 WorkspacePage::BrowserConnector => self.open_page(Page::Extensions, cx),
+                WorkspacePage::Reflex if self.has_wheel_draft(cx) => {
+                    self.status = "已保留当前编辑。完成后打开「我的操作」核对新方案。".into();
+                    cx.notify();
+                }
                 WorkspacePage::Reflex => self.open_page(Page::Home, cx),
                 WorkspacePage::Current => {}
             }

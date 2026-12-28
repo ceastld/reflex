@@ -54,7 +54,7 @@ fn destination(
 }
 
 impl Workspace {
-    pub(super) fn has_wheel_draft(&self, cx: &gpui::App) -> bool {
+    pub(crate) fn has_wheel_draft(&self, cx: &gpui::App) -> bool {
         if self.reviewing_home_wheel()
             || self.home.trial.is_some()
             || self.wheel_replacements.is_some()

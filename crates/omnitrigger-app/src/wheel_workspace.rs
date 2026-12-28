@@ -1628,8 +1628,13 @@ impl Workspace {
             return;
         };
         let mut proposed = self.wheels.clone();
-        proposed.wheels[index].name = self.wheel_name.read(cx).text().trim().into();
-        self.commit_wheels(proposed, cx);
+        let name = self.wheel_name.read(cx).text();
+        proposed.wheels[index].name = name.trim().into();
+        if self.commit_wheels(proposed, cx) && name != self.wheels.wheels[index].name {
+            let saved = self.wheels.wheels[index].name.clone();
+            self.wheel_name
+                .update(cx, |input, cx| input.set_text(saved, cx));
+        }
     }
 
     pub(super) fn set_wheel_accent(&mut self, accent: WheelAccent, cx: &mut Context<Self>) {

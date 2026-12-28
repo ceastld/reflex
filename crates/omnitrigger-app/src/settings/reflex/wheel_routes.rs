@@ -1,0 +1,133 @@
+//! 轮盘直连与触发器方案共用一个待确认文件。命令行只能选已有的候选，不接收动作正文。
+use super::*;
+#[cfg(test)]
+mod tests;
+use crate::{
+    eaclip::Verb,
+    plugins::{PluginActionRef, Plugins},
+    reflex_home::routes,
+    wheels::{WheelDefinition, Wheels},
+};
+
+impl Request {
+    pub(crate) fn has_routes(&self) -> bool {
+        self.changes
+            .iter()
+            .any(|change| change.get("wheel_route").is_some())
+    }
+}
+
+fn source(
+    config: &Path,
+    id: &str,
+) -> Result<(WheelDefinition, TriggerConfiguration, String), String> {
+    let path = config.with_file_name("wheels.json");
+    crate::script_runtime::check_local_path(config)?;
+    crate::script_runtime::check_local_path(&path)?;
+    read_config_pair(config, || {
+        let (data, bindings_hash) = snapshot(config)?;
+        let text = fs::read_to_string(&path).map_err(|e| format!("读取轮盘失败：{e}"))?;
+        let wheel = Wheels::decode(&text)?
+            .wheels
+            .into_iter()
+            .find(|wheel| wheel.id == id)
+            .ok_or("未找到指定轮盘。")?;
+        let base =
+            hash(format!("wheel-routes:{bindings_hash}:{}", hash(text.as_bytes())).as_bytes());
+        Ok((wheel, data.configuration, base))
+    })
+}
+
+pub(crate) fn list(config: &Path, id: &str) -> Result<Value, String> {
+    let (wheel, data, base) = source(config, id)?;
+    let items = routes::list(&wheel, &data.bindings, &data.excluded_applications);
+    Ok(json!({"wheel":wheel.id, "name":wheel.name, "base":base, "items":items}))
+}
+
+pub(super) fn check_eaclip(
+    config: &Path,
+    test_data: bool,
+    request: &Request,
+) -> Result<(), String> {
+    if test_data {
+        return Err("轮盘直连仅可在日常档提交。".into());
+    }
+    crate::script_runtime::check_local_path(&config.with_file_name("plugins.json"))?;
+    let plugins = Plugins::load(config).map_err(|e| e.to_string())?;
+    for (id, verb) in [
+        ("file-menu", Verb::FileMenu),
+        ("clip-toggle", Verb::ClipToggle),
+    ] {
+        if request
+            .changes
+            .iter()
+            .any(|item| item["wheel_route"]["action"] == id)
+        {
+            plugins
+                .eaclip_verb(&PluginActionRef::eaclip(verb), false)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_routes(config: &Path, record: Record) -> Result<Preview, String> {
+    let request = &record.request;
+    let id = request
+        .changes
+        .first()
+        .and_then(|item| item["wheel_route"]["wheel"].as_str())
+        .ok_or("不能混合提交轮盘直连和快捷键。")?;
+    let (wheel, data, base) = source(config, id)?;
+    if request.base.as_ref() != Some(&base) {
+        return Err("轮盘或触发器已变化，请用 wheel-routes 重新获取候选和 base。".into());
+    }
+    let change = routes::plan(
+        &wheel,
+        &data.bindings,
+        &data.excluded_applications,
+        &request.changes,
+    )?;
+    crate::wheel_scenes::check_wheel(&change.after, &data.scenes)?;
+    Ok(Preview {
+        title: request.title.clone(),
+        ids: vec![],
+        next: data.bindings.clone(),
+        before: data.bindings,
+        undo: false,
+        routes: Some(std::rc::Rc::new(change)),
+        record,
+    })
+}
+
+/// 从核对当前草稿到写完轮盘一直持有方案锁。轮盘自身仍执行保存时的并发检查。
+pub(crate) struct ReviewGuard {
+    _lock: fs::File,
+    path: PathBuf,
+}
+
+impl Preview {
+    pub(crate) fn lock_routes(
+        &self,
+        config: &Path,
+        live: &[Binding],
+    ) -> Result<ReviewGuard, String> {
+        self.verify(live)?;
+        let expected = self.routes.as_ref().ok_or(STALE)?;
+        let path = path_for(config, false)?;
+        let lock = lock_config(&path, "定制方案")?;
+        let current = pending(config, false)?.ok_or(STALE)?;
+        if current.record != self.record || current.routes.as_ref() != Some(expected) {
+            return Err(STALE.into());
+        }
+        Ok(ReviewGuard { _lock: lock, path })
+    }
+}
+
+impl ReviewGuard {
+    pub(crate) fn finish(self) -> Option<String> {
+        fs::remove_file(&self.path)
+            .err()
+            .map(|e| format!("轮盘已保存，清理待确认方案失败：{e}"))
+    }
+}

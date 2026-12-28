@@ -3,6 +3,7 @@ use super::*;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read};
+pub(crate) mod wheel_routes;
 
 const MAX_BYTES: u64 = 512 * 1024;
 const STALE: &str = "配置已变化，请刷新后重新生成方案。";
@@ -31,6 +32,7 @@ pub(crate) struct Preview {
     pub next: Vec<Binding>,
     pub ids: Vec<u64>,
     pub undo: bool,
+    pub routes: Option<std::rc::Rc<crate::reflex_home::routes::Change>>,
     record: Record,
     before: Vec<Binding>,
 }
@@ -204,7 +206,6 @@ impl From<RegistrationError> for Rejection {
 }
 
 fn prepare(config: &Path, mut record: Record, undo: bool) -> Result<Preview, Rejection> {
-    let (snapshot, base) = snapshot(config)?;
     let request = &mut record.request;
     let count = request.changes.len() + record.remove.len();
     if !(1..=32).contains(&count) || (!undo && !record.remove.is_empty()) {
@@ -216,6 +217,13 @@ fn prepare(config: &Path, mut record: Record, undo: bool) -> Result<Preview, Rej
     {
         return Err("请填写 1 至 80 字的单行方案名称。".into());
     }
+    if request.has_routes() {
+        if undo || !record.remove.is_empty() {
+            return Err("轮盘直连只能通过轮盘撤销记录恢复。".into());
+        }
+        return wheel_routes::prepare_routes(config, record).map_err(Into::into);
+    }
+    let (snapshot, base) = snapshot(config)?;
     let before = snapshot.configuration.bindings;
     let mut next = before.clone();
     if request.base.as_ref().is_some_and(|v| v != &base) {
@@ -283,6 +291,7 @@ fn prepare(config: &Path, mut record: Record, undo: bool) -> Result<Preview, Rej
         before,
         record,
         undo,
+        routes: None,
     })
 }
 
@@ -298,6 +307,9 @@ fn stage_cli(
     test_data: bool,
 ) -> Result<Preview, Rejection> {
     use crate::action_packages::{self, ClipboardRoute};
+    if request.has_routes() {
+        wheel_routes::check_eaclip(config, test_data, &request)?;
+    }
     // 与 --check-action 使用相同的调用检查，纯内置方案无需打开动作目录。
     let mut service = None;
     stage_checked(config, request, save, |call| {
@@ -328,7 +340,9 @@ pub(crate) fn stage_checked(
     )?;
     // 补入 base 后的方案与原绑定生成的撤销记录各自受限，检查和提交共用预检。
     let data = encode(&preview.record, "待确认方案")?;
-    encode(&preview.inverse(), "撤销记录")?;
+    if preview.routes.is_none() {
+        encode(&preview.inverse(), "撤销记录")?;
+    }
     for &id in &preview.ids {
         if let Some(Binding {
             action: ActionSpec::Invoke(call),
@@ -425,6 +439,9 @@ impl Preview {
 
     // 复用保存锁与原子替换。成功之后的辅助文件清理失败不能伪装为保存失败。
     pub(crate) fn commit(&self, config: &Path, live: &[Binding]) -> Result<Option<String>, String> {
+        if self.routes.is_some() {
+            return Err("轮盘方案不能保存为触发器。".into());
+        }
         self.verify(live)?;
         let draft = path_for(config, false)?;
         let _lock = lock_config(&draft, "定制方案")?;
@@ -475,6 +492,7 @@ pub(crate) fn cli(args: &[String], startup: &crate::profiles::Startup) -> Result
         ["guide"] => {
             Ok(json!({"product":"Reflex","version":env!("CARGO_PKG_VERSION"),"guide":GUIDE}))
         }
+        ["wheel-routes", id] => Ok(wheel_routes::list(&config, id)?),
         ["list"] | ["get", _] => {
             let (snapshot, base) = snapshot(&config)?;
             let bindings = snapshot.configuration.bindings;
@@ -519,19 +537,18 @@ pub(crate) fn cli(args: &[String], startup: &crate::profiles::Startup) -> Result
                     })
                     .is_ok_and(|instance| instance.is_none());
             }
-            let items = preview
-                .ids
-                .iter()
-                .filter_map(|&id| preview.after(id))
-                .map(summary)
-                .collect::<Vec<_>>();
+            let items = if preview.routes.is_some() {
+                preview.record.request.changes
+            } else {
+                preview.ids.iter().filter_map(|&id| preview.after(id)).map(summary).collect()
+            };
             Ok(
                 json!({"status":if save{"pending"}else{"checked"},"title":preview.title,
                 "items":items,"base":preview.record.request.base,"notified":notified}),
             )
         }
         _ => Err(
-            "用法：--reflex guide | list | get <编号> | check <文件或 -> | propose <文件或 ->"
+            "用法：--reflex guide | list | get <编号> | wheel-routes <轮盘标识> | check <文件或 -> | propose <文件或 ->"
                 .into(),
         ),
     }

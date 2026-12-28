@@ -4,6 +4,7 @@ use serde_json::json;
 use settings::reflex::{self, Preview, Request};
 mod author;
 mod direct;
+pub(crate) use direct::routes;
 mod effects;
 mod paste;
 #[cfg(test)]
@@ -151,6 +152,12 @@ impl Workspace {
 
     fn stage_home(&mut self, mut request: Request, cx: &mut Context<Self>) {
         self.home.scroll.set_offset(point(px(0.), px(0.)));
+        if request.has_routes() {
+            self.home.notice =
+                Some("轮盘直连需要从本机读取布局并提交，请用 --reflex wheel-routes 核对。".into());
+            cx.notify();
+            return;
+        }
         if let Some((_, base)) = &self.home.edit {
             request.base = Some(base.clone());
         }
@@ -286,6 +293,9 @@ impl Workspace {
             return Err("试按需要开启日常监听。".into());
         }
         let preview = self.home.draft.as_ref().ok_or("请刷新方案。")?;
+        if preview.routes.is_some() {
+            return Err("轮盘直连不改变快捷键，无需试按。".into());
+        }
         preview.verify(self.triggers.bindings())?;
         let mut targets = HashMap::new();
         let mut bindings = Vec::new();
@@ -337,6 +347,9 @@ impl Workspace {
     fn confirm_home(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         self.finish_trial();
         let preview = self.home.draft.as_ref().ok_or("请重新加载方案。")?;
+        if preview.routes.is_some() {
+            return Err("请在轮盘直连方案中确认。".into());
+        }
         if self.recording || self.home.job.is_some() {
             return Err("请等待当前任务结束。".into());
         }
@@ -384,6 +397,9 @@ impl Workspace {
     }
 
     fn home_review(&self, preview: &Preview, cx: &mut Context<Self>) -> Div {
+        if let Some(change) = &preview.routes {
+            return self.route_review(preview, change, cx);
+        }
         let undo = preview.undo;
         let trial = self.home.trial.is_some();
         let details = self.home.expanded;
