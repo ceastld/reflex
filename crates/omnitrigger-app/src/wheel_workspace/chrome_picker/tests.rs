@@ -3,6 +3,32 @@ use crate::{
     selection_actions::SelectionAction, wheel_workspace::position_slots, wheels::WheelActionRef,
 };
 
+impl Workspace {
+    pub(crate) fn check_chrome_history_picker(
+        &mut self,
+        wheel: &WheelDefinition,
+        cx: &mut Context<Self>,
+    ) {
+        assert!(!self.test_data && !self.browser_connector_ui.installed());
+        let mut picker = Picker::new(wheel, None, CHROME.into(), false);
+        for index in [12, 13] {
+            assert!(self
+                .can_choose_chrome_action(&picker.choices()[index])
+                .is_ok());
+            self.test_data = true;
+            assert!(self
+                .can_choose_chrome_action(&picker.choices()[index])
+                .is_err());
+            self.test_data = false;
+            picker.toggle(index);
+        }
+        let extra = history_additions(wheel);
+        let slots = picker.slots().unwrap();
+        assert_eq!(slots[picker.original().len()..], extra);
+        drop(self.render_chrome_picker(&Rc::new(picker), 340., cx));
+    }
+}
+
 fn existing() -> Wheels {
     let mut wheels = Wheels::default();
     let wheel = &mut wheels.wheels[0];
@@ -24,6 +50,32 @@ fn existing() -> Wheels {
     slots[3].action = chrome_links::BLANK.action();
     wheel.validate().unwrap();
     wheels
+}
+
+#[test]
+fn home_supplement_requires_a_live_chrome_trigger_outside_the_global_exclusions() {
+    use omnitrigger_core::{ExcludedApplications, ProcessScope};
+    let mut bindings = crate::settings::defaults();
+    bindings.truncate(1);
+    bindings[0].enabled = true;
+    bindings[0].action = ActionSpec::ShowWheel(WheelActionRef {
+        wheel_id: "test".into(),
+    });
+    bindings[0].spec.process_scope = ProcessScope::default();
+    let none = ExcludedApplications::default();
+    let blocked = ExcludedApplications::new(vec!["CHROME".into()]).unwrap();
+    assert_eq!(
+        history_trigger(&bindings, &none, "test"),
+        Some(&bindings[0])
+    );
+    assert!(history_trigger(&bindings, &none, "other").is_none());
+    assert!(history_trigger(&bindings, &blocked, "test").is_none());
+    bindings[0].spec.process_scope.allow = vec!["code.exe".into()];
+    assert!(history_trigger(&bindings, &none, "test").is_none());
+    bindings[0].spec.process_scope.allow = vec!["chrome.exe".into()];
+    assert!(history_trigger(&bindings, &none, "test").is_some());
+    bindings[0].enabled = false;
+    assert!(history_trigger(&bindings, &none, "test").is_none());
 }
 
 fn assert_choices(picker: &Picker, slots: &[WheelSlot], indices: &[usize]) {
@@ -53,6 +105,153 @@ fn first_layout_defaults_to_navigation_and_preserves_the_legacy_process_name() {
     assert_eq!(app.process, process);
     assert_choices(&picker, &app.slots, &[0, 1, 3, 7]);
     assert_eq!(proposed, wheels);
+}
+
+#[test]
+fn common_actions_display_after_navigation_and_keep_the_original_picker_indices() {
+    let wheels = Wheels::default();
+    let mut picker = Picker::new(&wheels.wheels[0], None, CHROME.into(), false);
+    let groups = ui::display_groups(picker.choices());
+    let order: Vec<_> = groups
+        .iter()
+        .flat_map(|(start, items)| *start..*start + items.len())
+        .collect();
+    assert_eq!(order, [0, 1, 2, 3, 12, 13, 4, 5, 6, 7, 8, 9, 10, 11]);
+    let (start, common) = groups[1];
+    assert_eq!(common.len(), 2);
+    for (choice, verb) in common.iter().zip([Verb::FileMenu, Verb::ClipToggle]) {
+        assert_eq!(
+            choice.action,
+            ActionSpec::Plugin(PluginActionRef::eaclip(verb))
+        );
+    }
+    assert_choices(&picker, &picker.slots().unwrap(), &[0, 1, 2, 3]);
+    picker.toggle(start);
+    picker.toggle(10);
+    picker.set_page_collection(Verb::CollectPage);
+    picker.set_search_site(SearchSite::GoogleHk);
+    assert_choices(&picker, &picker.slots().unwrap(), &[0, 1, 2, 3, 10, 12]);
+    picker.separate = true;
+    assert_choices(&picker, &picker.slots().unwrap(), &[0, 1, 2, 3]);
+    picker.toggle(start + 1);
+    let (mut proposed, _, _) = picker.proposal(&wheels, &[]).unwrap();
+    let fresh = proposed.wheels.pop().unwrap();
+    assert_choices(&picker, &fresh.app_overrides[0].slots, &[0, 1, 2, 3, 13]);
+    assert_eq!(proposed, wheels);
+    picker.separate = false;
+    assert_eq!(
+        picker.choices()[10].page_collection(),
+        Some(Verb::CollectPage)
+    );
+    assert_choices(&picker, &picker.slots().unwrap(), &[0, 1, 2, 3, 10, 12]);
+}
+
+#[test]
+fn common_actions_leave_same_named_external_slots_and_scene_overrides_in_place() {
+    let mut wheels = existing();
+    let slots = &mut wheels.wheels[0].app_overrides[1].slots;
+    for (slot, name) in slots.iter_mut().zip(["文件菜单", "剪贴板"]) {
+        slot.label = name.into();
+        slot.action = ActionSpec::External(crate::external_action::ExternalAction {
+            provider: "原调用".into(),
+            command: crate::execution::CommandAction {
+                program: r"C:\Synthetic\Legacy.exe".into(),
+                args: vec![name.into()],
+                working_directory: None,
+            },
+            disabled_reason: None,
+        });
+    }
+    // 首页跳过同名旧调用。只有编辑器明确勾选后才可并排添加。
+    assert!(history_additions(&wheels.wheels[0]).is_empty());
+    let mut picker = Picker::new(&wheels.wheels[0], None, CHROME.into(), false);
+    assert_eq!(picker.count(), 0);
+    for index in [12, 13] {
+        assert_eq!(picker.reminder(&picker.choices()[index]), Some("同名"));
+        picker.toggle(index);
+    }
+    let (mut proposed, _, _) = picker.proposal(&wheels, &[]).unwrap();
+    let added = proposed.wheels[0].app_overrides[1]
+        .slots
+        .split_off(picker.original().len());
+    assert_choices(&picker, &added, &[12, 13]);
+    assert_eq!(proposed, wheels);
+
+    let slots = &mut wheels.wheels[0].app_overrides[1].slots;
+    slots[2].action = added[0].action.clone();
+    slots[3].action = added[1].action.clone();
+    let mut picker = Picker::new(&wheels.wheels[0], None, CHROME.into(), false);
+    assert_eq!(picker.reminder(&picker.choices()[12]), Some("已有"));
+    assert_eq!(picker.reminder(&picker.choices()[13]), Some("场景已有"));
+    picker.toggle(12);
+    picker.toggle(13);
+    assert_eq!(picker.count(), 1);
+    let (mut proposed, _, _) = picker.proposal(&wheels, &[]).unwrap();
+    let added = proposed.wheels[0].app_overrides[1]
+        .slots
+        .split_off(picker.original().len());
+    assert_choices(&picker, &added, &[13]);
+    assert_eq!(proposed, wheels);
+}
+
+#[test]
+fn home_skips_renamed_and_scene_actions_and_the_old_history_script() {
+    let mut wheel = existing().wheels.remove(0);
+    let [menu, clip] = catalog::history_choices();
+    let added = history_additions(&wheel);
+    assert_eq!(added.len(), 2);
+    wheel.app_overrides[1].slots[3].action = clip.action;
+    let added = history_additions(&wheel);
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].action, menu.action);
+    wheel.app_overrides[1].slots[0].action = menu.action;
+    assert!(history_additions(&wheel).is_empty());
+
+    wheel.app_overrides[1].slots[3].action = ActionSpec::Invoke(omnitrigger_actions::ActionCall {
+        package_id: "examples.n10-rust".into(),
+        action_id: "toggle".into(),
+        action_version: 1,
+        input: serde_json::json!({"profile":"other"}),
+    });
+    assert!(history_additions(&wheel).is_empty());
+    wheel.app_overrides[1].slots[3].action = ActionSpec::Notification;
+    for label in [" 剪贴板历史 ", "切换剪贴板历史"] {
+        wheel.app_overrides[1].slots[3].label = label.into();
+        assert!(history_additions(&wheel).is_empty());
+    }
+}
+
+#[test]
+fn home_requires_an_explicit_chrome_layout_and_room_for_every_missing_action() {
+    let mut wheel = Wheels::default().wheels.remove(0);
+    wheel.copy_layout_to_application(None, "chrome").unwrap();
+    position_slots(&mut wheel.app_overrides[0].slots);
+    assert!(history_additions(&wheel).is_empty());
+    wheel.copy_layout_to_application(None, CHROME).unwrap();
+    assert!(history_additions(&wheel).is_empty());
+
+    // 三圈各两格，最后一个空位放不下两项。
+    wheel.app_overrides[1].slots = (0u8..5)
+        .map(|i| WheelSlot {
+            position: Some(crate::wheels::WheelPosition {
+                ring: i / 2,
+                sector: i % 2,
+                sectors: 2,
+                half_step: false,
+            }),
+            ..wheel.slots[0].clone()
+        })
+        .collect();
+    wheel.validate().unwrap();
+    assert!(history_additions(&wheel).is_empty());
+    let [menu, clip] = catalog::history_choices();
+    wheel.app_overrides[1].slots[0].action = menu.action;
+    let added = history_additions(&wheel);
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].action, clip.action);
+    wheel.app_overrides[1].slots.extend(added);
+    wheel.validate().unwrap();
+    assert!(history_additions(&wheel).is_empty());
 }
 
 #[test]
@@ -86,7 +285,7 @@ fn search_site_follows_each_target_without_checking_or_repositioning_a_slot() {
     assert_eq!(shown.choices()[4].search_site(), Some(SearchSite::Google));
     let picker = Rc::make_mut(&mut picker);
     assert_eq!(picker.count(), 0);
-    assert_eq!(picker.choices().len(), 12);
+    assert_eq!(picker.choices().len(), 14);
     let choice = &picker.choices()[4];
     assert_eq!(choice.search_site(), Some(SearchSite::GoogleHk));
     assert_eq!((choice.ring, choice.sector), (1, 0));

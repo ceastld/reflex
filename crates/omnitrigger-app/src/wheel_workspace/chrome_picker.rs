@@ -21,6 +21,50 @@ const CHROME: &str = "chrome.exe";
 const SCROLL: &str = "chrome-action-picker";
 const CHANGED: &str = "来源轮盘或编辑范围已变化，请取消后重新挑选。";
 
+/// 首页补位沿用已有的启用组合，另有指针或位置条件时仍由触发器判断。
+pub(crate) fn history_trigger<'a>(
+    bindings: &'a [Binding],
+    excluded: &omnitrigger_core::ExcludedApplications,
+    wheel_id: &str,
+) -> Option<&'a Binding> {
+    let name = omnitrigger_core::canonical_process_name(CHROME)?;
+    if excluded.names().contains(&name) {
+        return None;
+    }
+    super::application_binding(bindings, wheel_id, CHROME).filter(|binding| binding.enabled)
+}
+
+/// 首页只补已有 Chrome 布局中明确缺少的入口。遇到同名、旧调用或场景已有时
+/// 留给轮盘编辑器逐格处理，不在确认替换的同时为它另添一个普通格。
+pub(crate) fn history_additions(wheel: &WheelDefinition) -> Vec<WheelSlot> {
+    let Some(app) = wheel.override_for_process(Some(CHROME)) else {
+        return Vec::new();
+    };
+    let choices = catalog::history_choices();
+    let missing = choices.each_ref().map(|choice| {
+        let clip = choice.action == ActionSpec::Plugin(PluginActionRef::eaclip(Verb::ClipToggle));
+        !app.slots.iter().any(|slot| {
+            let label = slot.label.trim();
+            label == choice.label
+                || (clip && matches!(label, "剪贴板历史" | "切换剪贴板历史"))
+                || (clip
+                    && matches!(&slot.action, ActionSpec::Invoke(call)
+                    if call.package_id == "examples.n10-rust" && call.action_id == "toggle"))
+                || matches!((&slot.action, &choice.action),
+                    (ActionSpec::Plugin(old), ActionSpec::Plugin(new))
+                        if old.plugin_id == new.plugin_id && old.action_id == new.action_id)
+        })
+    });
+    if !missing.contains(&true) {
+        return Vec::new();
+    }
+    match plan::arrange(&app.slots, &choices, &missing) {
+        // 不把原有的均分布局转换成显式方位，首页只允许纯追加。
+        Ok(mut slots) if slots.starts_with(&app.slots) => slots.split_off(app.slots.len()),
+        _ => Vec::new(),
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Picker {
     source: Rc<WheelDefinition>,
@@ -267,8 +311,12 @@ impl Workspace {
     }
 
     fn can_choose_chrome_action(&self, choice: &Choice) -> Result<(), String> {
-        // 网页动作沿用单格编辑的做法，允许先配置后连接。收藏需要先启用 EaClip。
+        // 浏览器动作可先配置后连接。这里的插件操作明确指向日常 EaClip，
+        // 不能把测试档内置的文字历史当成日常剪贴板。
         if matches!(choice.action, ActionSpec::Plugin(_)) {
+            if self.test_data {
+                return Err("测试档不连接日常 EaClip。".into());
+            }
             if let Some(reason) = self.action_unavailable_reason(&choice.action) {
                 return Err(reason);
             }

@@ -38,8 +38,33 @@ impl Choice {
     }
 }
 
+pub(super) fn history_choices() -> [Choice; 2] {
+    [
+        (
+            "文件菜单",
+            Verb::FileMenu,
+            3,
+            "打开日常 EaClip 的文件菜单。在 Chrome 中不附加资源管理器选区。",
+        ),
+        (
+            "剪贴板",
+            Verb::ClipToggle,
+            4,
+            "打开或收起日常 EaClip 的剪贴板历史。",
+        ),
+    ]
+    .map(|(label, verb, sector, hint)| Choice {
+        label,
+        action: ActionSpec::Plugin(PluginActionRef::eaclip(verb)),
+        group: "EaClip 常用",
+        hint,
+        ring: 2,
+        sector,
+    })
+}
+
 pub(super) fn choices() -> Vec<Choice> {
-    let mut choices = Vec::with_capacity(12);
+    let mut choices = Vec::with_capacity(14);
     // 先为整份目录分配固定方位，取消勾选不会使其余动作换位。
     let mut add = |label: &'static str, action, group: &'static str, hint: &'static str| {
         let index = choices.len() as u8;
@@ -104,6 +129,7 @@ pub(super) fn choices() -> Vec<Choice> {
             hint,
         );
     }
+    choices.extend(history_choices());
     choices
 }
 
@@ -120,7 +146,7 @@ mod tests {
         let choices = choices();
         let starter = browser_slots();
         assert_eq!(starter.len(), 4);
-        assert_eq!(choices.len(), 12);
+        assert_eq!(choices.len(), 14);
         for (i, choice) in choices.iter().enumerate() {
             assert!(!choice.hint.is_empty());
             assert!(!choices[..i]
@@ -131,7 +157,7 @@ mod tests {
                 assert_eq!(choice.group, "标签与导航");
                 assert_eq!(choice.label, starter[i].label);
                 assert_eq!(choice.action, starter[i].action);
-            } else {
+            } else if i < 12 {
                 assert_eq!((choice.ring, choice.sector), (1, (i - 4) as u8));
             }
         }
@@ -158,7 +184,7 @@ mod tests {
                 })
             );
         }
-        for (choice, verb) in choices[10..]
+        for (choice, verb) in choices[10..12]
             .iter()
             .zip([Verb::SavePageLink, Verb::CollectSelection])
         {
@@ -168,6 +194,25 @@ mod tests {
                 choice.action,
                 ActionSpec::Plugin(PluginActionRef::eaclip(verb))
             );
+        }
+    }
+
+    #[test]
+    fn history_choices_append_two_distinct_native_eaclip_actions() {
+        let history = history_choices();
+        assert_eq!(&choices()[12..], &history);
+        for (choice, (label, verb, sector)) in history.iter().zip([
+            ("文件菜单", Verb::FileMenu, 3),
+            ("剪贴板", Verb::ClipToggle, 4),
+        ]) {
+            assert_eq!(choice.label, label);
+            assert_eq!(choice.group, "EaClip 常用");
+            assert_eq!((choice.ring, choice.sector), (2, sector));
+            assert_eq!(
+                choice.action,
+                ActionSpec::Plugin(PluginActionRef::eaclip(verb))
+            );
+            assert_eq!(choice.page_collection(), None);
         }
     }
 }

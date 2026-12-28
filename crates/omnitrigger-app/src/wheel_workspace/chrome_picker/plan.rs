@@ -7,7 +7,7 @@ use crate::{
 
 const FULL: &str = "空位不足，请少选几个动作或先腾出位置。";
 
-fn vacancies(slots: &[WheelSlot]) -> Result<Vec<WheelPosition>, String> {
+fn vacancies(slots: &[WheelSlot], inner_sectors: u8) -> Result<Vec<WheelPosition>, String> {
     let mut geometry = [None; 3];
     let mut taken = [[false; 16]; 3];
     for slot in slots {
@@ -28,7 +28,7 @@ fn vacancies(slots: &[WheelSlot]) -> Result<Vec<WheelPosition>, String> {
     }
     let mut free = Vec::new();
     for (ring, shape) in geometry.into_iter().enumerate() {
-        let default = if slots.is_empty() && ring == 0 { 4 } else { 8 };
+        let default = if ring == 0 { inner_sectors } else { 8 };
         let (sectors, half_step) = shape.unwrap_or((default, false));
         for sector in 0..sectors {
             if !taken[ring][usize::from(sector)] {
@@ -45,7 +45,12 @@ fn vacancies(slots: &[WheelSlot]) -> Result<Vec<WheelPosition>, String> {
 }
 
 // 优先同圈，再比较与预设方向的最短夹角。平局时依次向外换圈、顺时针取位。
-fn priority(choice: &Choice, position: WheelPosition) -> (bool, u32, u8, bool) {
+fn priority(choice: &Choice, position: WheelPosition, history_ring: u8) -> (bool, u32, u8, bool) {
+    let ring = if choice.ring == 2 {
+        history_ring
+    } else {
+        choice.ring
+    };
     let n = u32::from(position.sectors);
     let target = u32::from(choice.sector) * if choice.ring == 0 { 2 } else { 1 };
     let actual = u32::from(position.sector) * 8 + u32::from(position.half_step) * 4;
@@ -53,9 +58,9 @@ fn priority(choice: &Choice, position: WheelPosition) -> (bool, u32, u8, bool) {
     // 以八分之一圈为单位，分母至多 16，放大 16² 后取整不会合并两个不同的夹角。
     let distance = clockwise.min(8 * n - clockwise) * 256 / n;
     (
-        position.ring != choice.ring,
+        position.ring != ring,
         distance,
-        (position.ring + 3 - choice.ring) % 3,
+        (position.ring + 3 - ring) % 3,
         clockwise > 4 * n,
     )
 }
@@ -81,7 +86,7 @@ pub(super) fn arrange(
             continue;
         }
         let sectors = if choice.ring == 0 { 4 } else { 8 };
-        if choice.ring > 1 || choice.sector >= sectors {
+        if choice.ring > 2 || choice.sector >= sectors {
             return Err("候选动作的方位无效。".into());
         }
         pending.push((choice, None));
@@ -97,7 +102,24 @@ pub(super) fn arrange(
     }
     let mut slots = existing.to_vec();
     position_slots(&mut slots);
-    let mut free = vacancies(&slots)?;
+    // 常用项沿用八等分的方向。没有中圈时向内收一圈，单独新建时直接使用内圈。
+    let history_ring = if slots.is_empty() && pending.iter().all(|(c, _)| c.ring == 2) {
+        0
+    } else if pending.iter().any(|(c, _)| c.ring == 1)
+        || slots
+            .iter()
+            .any(|slot| slot.position.is_some_and(|p| p.ring > 0))
+    {
+        2
+    } else {
+        1
+    };
+    let inner_sectors = if slots.is_empty() && history_ring != 0 {
+        4
+    } else {
+        8
+    };
+    let mut free = vacancies(&slots, inner_sectors)?;
     // 每次取所有待排动作中最合适的一对，避免先遇到的冲突抢走其他动作的原位。
     for _ in 0..pending.len() {
         let (_, item, seat) = pending
@@ -107,7 +129,7 @@ pub(super) fn arrange(
             .flat_map(|(i, (choice, _))| {
                 free.iter()
                     .enumerate()
-                    .map(move |(j, &p)| (priority(choice, p), i, j))
+                    .map(move |(j, &p)| (priority(choice, p, history_ring), i, j))
             })
             .min()
             .ok_or(FULL)?;
@@ -126,6 +148,7 @@ pub(super) fn arrange(
 
 #[cfg(test)]
 mod tests {
+    use super::super::catalog::{choices, history_choices};
     use super::*;
     use crate::{execution::CommandAction, ActionSpec};
 
@@ -171,6 +194,67 @@ mod tests {
         );
         assert!(arrange(&[], &choices, &[false; 3]).unwrap().is_empty());
         assert!(arrange(&[], &choices, &[true]).is_err());
+    }
+
+    #[test]
+    fn history_uses_the_next_ring_without_moving_navigation_or_page_actions() {
+        let catalog = choices();
+        for (base, ring) in [(0, 0), (4, 1), (12, 2)] {
+            let mut selected = [false; 14];
+            selected[..base].fill(true);
+            let original = arrange(&[], &catalog, &selected).unwrap();
+            selected[12..].fill(true);
+            let result = arrange(&[], &catalog, &selected).unwrap();
+            assert_eq!(&result[..base], original.as_slice());
+            assert_eq!(result[base].position, fixed(ring, 3, 8).position);
+            assert_eq!(result[base + 1].position, fixed(ring, 4, 8).position);
+            assert_eq!(
+                arrange(&original, &history_choices(), &[true; 2]).unwrap(),
+                result
+            );
+        }
+    }
+
+    #[test]
+    fn history_respects_outer_scene_positions_and_renamed_ordinary_duplicates() {
+        let history = history_choices();
+        let mut scene = fixed(2, 3, 8);
+        scene.action = history[0].action.clone();
+        scene.scene = Some("work".into());
+        scene.position.as_mut().unwrap().half_step = true;
+        let existing = [fixed(0, 2, 4), fixed(1, 0, 8), scene];
+        let mut result = arrange(&existing, &history, &[true; 2]).unwrap();
+        assert_eq!(result.len(), 5);
+        assert_eq!(result[..3], existing);
+        for (slot, sector) in result[3..].iter().zip([2, 4]) {
+            assert_eq!(slot.scene, None);
+            assert_eq!(
+                slot.position,
+                Some(WheelPosition {
+                    ring: 2,
+                    sector,
+                    sectors: 8,
+                    half_step: true,
+                })
+            );
+        }
+        result[3].label = "自定名称".into();
+        assert_eq!(arrange(&result, &history, &[true; 2]).unwrap(), result);
+    }
+
+    #[test]
+    fn outer_choices_require_valid_coordinates_and_enough_space_for_both() {
+        for invalid in [choice(3, 0), choice(2, 8)] {
+            assert!(arrange(&[], &[invalid], &[true]).is_err());
+        }
+        let existing: Vec<_> = (0..3)
+            .flat_map(|ring| (0..8).map(move |sector| fixed(ring, sector, 8)))
+            .take(23)
+            .collect();
+        assert_eq!(
+            arrange(&existing, &history_choices(), &[true; 2]).unwrap_err(),
+            FULL
+        );
     }
 
     #[test]

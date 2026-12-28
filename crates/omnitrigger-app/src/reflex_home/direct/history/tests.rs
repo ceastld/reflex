@@ -6,6 +6,149 @@ use crate::{
 };
 use serde_json::json;
 
+fn crowded_layout(old: &ActionSpec) -> WheelDefinition {
+    let mut source = wheel(old);
+    for app in ["one.exe", "two.exe", "three.exe", "four.exe", "Chrome.EXE"] {
+        source.copy_layout_to_application(None, app).unwrap();
+    }
+    let slots = &mut source.app_overrides[4].slots;
+    slots.clear();
+    for (ring, sectors) in [(0, 8), (1, 16), (2, 8)] {
+        for sector in 0..sectors {
+            if matches!((ring, sector), (0, 5) | (1, 11 | 13..=15) | (2, 3)) {
+                continue;
+            }
+            slots.push(WheelSlot {
+                position: Some(WheelPosition {
+                    ring,
+                    sector,
+                    sectors,
+                    half_step: ring == 1,
+                }),
+                ..slot("保留", ActionSpec::Notification)
+            });
+        }
+    }
+    assert_eq!(slots.len(), 26);
+    source.validate().unwrap();
+    source
+}
+
+impl Workspace {
+    /// 仅用于隐藏的 GPUI 测试窗口，验证临时配置写入与重新加载。
+    pub(in crate::reflex_home::direct) fn check_history_additions(
+        &mut self,
+        old: &ActionSpec,
+        cx: &mut Context<Self>,
+    ) {
+        let path = settings::path();
+        let mut before = self.wheels.clone();
+        let source = crowded_layout(old);
+        before.wheels[0] = source.clone();
+        before
+            .save_changes(&path, &self.wheels, &self.wheel_scenes)
+            .unwrap();
+        self.replace_wheels(before.clone(), cx);
+        self.check_chrome_history_picker(&source, cx);
+        let mut choice = self.history_choice(self.remaining_history(&source).unwrap(), None);
+        assert!(choice.chrome_trigger.is_some());
+        assert!(!choice.add_chrome);
+        choice.add_chrome = true;
+        let choice = Rc::new(choice);
+        assert_eq!(choice.counts(), (6, 6));
+        self.home.wheel_batch = Some(Review::History(choice.clone()));
+        drop(self.history_review(&choice, cx));
+        self.eaclip_changing = true;
+        assert!(self.save_direct_wheel(&choice, cx).is_err());
+        self.eaclip_changing = false;
+        assert_eq!(crate::Wheels::load(&path).unwrap(), before);
+        self.save_direct_wheel(&choice, cx).unwrap();
+        assert!(self.save_direct_wheel(&choice, cx).is_err());
+        let saved = crate::Wheels::load(&path).unwrap();
+        let slots = &saved.wheels[0].app_overrides[4].slots;
+        assert_eq!(slots[..26], source.app_overrides[4].slots);
+        assert_eq!(slots[26..], *choice.chrome);
+        assert_eq!(saved, self.wheels);
+        assert_eq!(saved.wheels[0].slots[0].action, plugin(Verb::ClipToggle));
+        assert_eq!(saved.wheels[0].slots[1].action, plugin(Verb::FileMenu));
+        assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
+    }
+}
+
+#[test]
+fn chrome_supplement_and_replacements_share_one_review_without_moving_the_original_slots() {
+    let old = clipboard(json!({}));
+    let source = crowded_layout(&old);
+    let mut choice = Choice::new(Plan::new(&source, &old).unwrap(), None);
+    assert_eq!(choice.chrome.len(), 2);
+    assert_eq!(choice.counts(), (5, 5));
+    assert_eq!(choice.save_label(), "原位替换 10 格");
+    assert_eq!(
+        choice.chrome_preview(),
+        "文件菜单在外圈右下，剪贴板在内圈左下"
+    );
+    let mut replaced = source.clone();
+    choice.apply(&mut replaced, &old).unwrap();
+    assert_eq!(replaced.app_overrides[4], source.app_overrides[4]);
+
+    choice.add_chrome = true;
+    assert_eq!(choice.counts(), (6, 6));
+    assert_eq!(choice.save_label(), "替换 10 格，新增 2 格");
+    let mut combined = source.clone();
+    choice.apply(&mut combined, &old).unwrap();
+    let extra = combined.app_overrides[4].slots.split_off(26);
+    assert_eq!(combined, replaced);
+    assert_eq!(extra.len(), 2);
+    assert_eq!(extra[0].action, plugin(Verb::FileMenu));
+    assert_eq!(extra[1].action, plugin(Verb::ClipToggle));
+    assert!(extra.iter().all(|slot| slot.scene.is_none()));
+    for index in 0..5 {
+        choice.toggle(index);
+    }
+    assert_eq!(choice.counts(), (1, 1));
+    assert_eq!(choice.save_label(), "在 Chrome 新增 2 格");
+    let mut only_chrome = source.clone();
+    choice.apply(&mut only_chrome, &old).unwrap();
+    assert!(chrome_picker::history_additions(&only_chrome).is_empty());
+    assert_eq!(only_chrome.app_overrides[4].slots.split_off(26), extra);
+    assert_eq!(only_chrome, source);
+    choice.add_chrome = false;
+    assert!(choice.apply(&mut only_chrome, &old).is_err());
+    assert_eq!(only_chrome, source);
+}
+
+#[test]
+fn stale_chrome_preview_or_occupied_scene_cannot_partially_apply() {
+    let old = clipboard(json!({}));
+    let source = crowded_layout(&old);
+    let mut choice = Choice::new(Plan::new(&source, &old).unwrap(), Some(19));
+    choice.add_chrome = true;
+    let mut changed = source.clone();
+    changed.app_overrides[4].slots.push(WheelSlot {
+        scene: Some("work".into()),
+        position: choice.chrome[0].position,
+        ..slot("工作", ActionSpec::Notification)
+    });
+    let before = changed.clone();
+    assert!(choice.apply(&mut changed, &old).is_err());
+    assert_eq!(changed, before);
+    let mut refreshed = Choice::new(Plan::new(&changed, &old).unwrap(), Some(19));
+    refreshed.add_chrome = true;
+    refreshed.apply(&mut changed, &old).unwrap();
+    assert_eq!(
+        changed.app_overrides[4].slots[..27],
+        before.app_overrides[4].slots
+    );
+    assert!(changed.app_overrides[4].slots[27..]
+        .iter()
+        .all(|s| s.position != choice.chrome[0].position));
+
+    let mut unchanged = source.clone();
+    Rc::make_mut(&mut choice.chrome)[0].position = None;
+    assert!(choice.apply(&mut unchanged, &old).is_err());
+    assert_eq!(unchanged, source);
+}
+
 #[test]
 fn six_clipboards_and_five_menus_default_to_the_five_paired_layouts() {
     let old = clipboard(json!({"profile":"product"}));

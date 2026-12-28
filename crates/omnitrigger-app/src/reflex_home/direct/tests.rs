@@ -313,6 +313,7 @@ impl Workspace {
         self.home.wheel_batch = Some(Review::History(last.clone()));
         self.save_direct_wheel(&last, cx).unwrap();
         assert!(self.home_wheel_routes(cx).is_none());
+        self.check_history_additions(&old, cx);
         self.check_layout_saves(cx);
         self.check_common_saves(cx);
         assert_eq!(settings::load_from(&path).unwrap(), triggers);

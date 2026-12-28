@@ -57,7 +57,7 @@ fn action_text(action: &ActionSpec) -> String {
 }
 
 /// 格子的大致方向，0 格在正上方顺时针排列；只用于提示，不显示内部编号。
-fn direction_name(sector: u8, (sectors, half_step): (u8, bool)) -> &'static str {
+pub(crate) fn direction_name(sector: u8, (sectors, half_step): (u8, bool)) -> &'static str {
     const NAMES: [&str; 8] = [
         "正上", "右上", "正右", "右下", "正下", "左下", "正左", "左上",
     ];

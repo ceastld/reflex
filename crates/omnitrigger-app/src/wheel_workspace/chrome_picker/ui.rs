@@ -1,4 +1,4 @@
-use super::{chrome_links, Picker, SearchSite, Verb, SCROLL};
+use super::{chrome_links, Choice, Picker, SearchSite, Verb, SCROLL};
 use crate::{
     button, caption, icon, small, theme,
     wheel_workspace::{position_slots, view_geometry},
@@ -6,6 +6,24 @@ use crate::{
 };
 use gpui::{div, prelude::*, px, FontWeight};
 use std::rc::Rc;
+
+const COMMON: &str = "EaClip 常用";
+
+// 只调整显示顺序。勾选、事件和排位仍使用目录中的原始索引。
+pub(super) fn display_groups(choices: &[Choice]) -> Vec<(usize, &[Choice])> {
+    let mut groups = Vec::new();
+    let mut start = 0;
+    for group in choices.chunk_by(|a, b| a.group == b.group) {
+        groups.push((start, group));
+        start += group.len();
+    }
+    groups.sort_by_key(|(_, group)| match group[0].group {
+        "标签与导航" => 0,
+        COMMON => 1,
+        _ => 2,
+    });
+    groups
+}
 
 impl Workspace {
     fn change_chrome_pick(&mut self, shown: &Rc<Picker>, index: usize, cx: &mut Context<Self>) {
@@ -116,25 +134,30 @@ impl Workspace {
 
     fn chrome_picker_choices(&self, picker: &Rc<Picker>, cx: &mut Context<Self>) -> Div {
         let mut list = div().flex().flex_col().gap(px(13.));
-        let choices = picker.choices();
-        let mut start = 0;
-        while start < choices.len() {
-            let group = choices[start].group;
-            let end = start
-                + choices[start..]
-                    .iter()
-                    .take_while(|choice| choice.group == group)
-                    .count();
+        for (start, choices) in display_groups(picker.choices()) {
+            let first = &choices[0];
+            let group = first.group;
+            let setup = if group == COMMON {
+                self.inline_eaclip_setup(cx)
+            } else {
+                None
+            };
+            let mut common_error = None;
             let mut grid = div().grid().grid_cols(2).gap(px(6.));
-            for (offset, choice) in choices[start..end].iter().enumerate() {
+            for (offset, choice) in choices.iter().enumerate() {
                 let index = start + offset;
                 let picked = picker.picks()[index];
                 let present = picker.present(choice);
                 let unavailable = self.can_choose_chrome_action(choice).err();
+                if group == COMMON && setup.is_none() && common_error.is_none() {
+                    common_error = unavailable.clone();
+                }
                 let enabled = !present && (picked || unavailable.is_none());
                 let note = picker.reminder(choice);
                 let hint = if present {
                     "普通格中已有相同动作，不会重复添加。".into()
+                } else if unavailable.is_some() && setup.is_some() {
+                    "请先在下方准备 EaClip，已勾选的动作会保留。".into()
                 } else if let Some(reason) = unavailable {
                     reason
                 } else if matches!(note, Some("同名" | "近似")) {
@@ -199,7 +222,7 @@ impl Workspace {
                 );
             }
             let hint = match group {
-                "选区搜索" if picker.present(&choices[start]) => {
+                "选区搜索" if picker.present(first) => {
                     Some("普通格已有相同搜索动作，切到此站点会取消勾选。")
                 }
                 "选区搜索" => Some("运行时会把选中文字发送到所选站点。"),
@@ -208,11 +231,21 @@ impl Workspace {
                 }
                 "Chrome 连接器" => Some("链接会写入剪贴板。无痕打开会重新加载网址。"),
                 "EaClip" if self.test_data => Some("测试档不连接日常 EaClip。"),
-                "EaClip" if picker.present(&choices[start]) => {
+                "EaClip" if picker.present(first) => {
                     Some("普通格已有此网页收藏动作，切到此类型会取消勾选。")
                 }
-                "EaClip" => Some(choices[start].hint),
+                "EaClip" => Some(first.hint),
                 _ => None,
+            };
+            let help = if group == COMMON {
+                Some(setup.unwrap_or_else(|| {
+                    caption(
+                        common_error
+                            .unwrap_or_else(|| "直接使用日常 EaClip，无需浏览器连接器。".into()),
+                    )
+                }))
+            } else {
+                hint.map(caption)
             };
             list = list.child(
                 div()
@@ -227,15 +260,14 @@ impl Workspace {
                             .child(group),
                     )
                     .child(grid)
-                    .when_some(choices[start].search_site(), |el, site| {
+                    .when_some(first.search_site(), |el, site| {
                         el.child(Self::chrome_search_sites(picker, site, cx))
                     })
-                    .when_some(choices[start].page_collection(), |el, verb| {
+                    .when_some(first.page_collection(), |el, verb| {
                         el.child(Self::chrome_collection_modes(picker, verb, cx))
                     })
-                    .when_some(hint, |el, text| el.child(caption(text).w_full())),
+                    .when_some(help, |el, info| el.child(info.min_w_0().w_full())),
             );
-            start = end;
         }
         list
     }

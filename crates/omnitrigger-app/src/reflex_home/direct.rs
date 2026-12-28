@@ -116,15 +116,20 @@ impl Plan {
         })
     }
 
+    fn verify(&self, wheel: &WheelDefinition, old: &ActionSpec) -> Result<(), String> {
+        if wheel != &self.source || old != &self.original {
+            return Err("原轮盘或剪贴板动作已变化，请重新核对。".into());
+        }
+        Ok(())
+    }
+
     fn apply(
         &self,
         wheel: &mut WheelDefinition,
         old: &ActionSpec,
         selected: impl Fn(&Cell) -> bool,
     ) -> Result<(), String> {
-        if wheel != &self.source || old != &self.original {
-            return Err("原轮盘或剪贴板动作已变化，请重新核对。".into());
-        }
+        self.verify(wheel, old)?;
         let mut chosen = self.cells.iter().filter(|cell| selected(cell)).peekable();
         if chosen.peek().is_none() {
             return Err("请选择要替换的布局。".into());
