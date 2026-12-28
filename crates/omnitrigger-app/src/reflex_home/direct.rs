@@ -10,14 +10,18 @@ mod chrome;
 mod common;
 mod history;
 mod layout;
+mod retire;
+mod running;
 #[cfg(test)]
 mod tests;
+pub(super) use retire::Undo;
 use std::rc::Rc;
 
 pub(super) enum Review {
     Chrome(Rc<chrome::Choice>),
     Common(Rc<common::Batch>),
     History(Rc<history::Choice>),
+    Retire(Rc<retire::Choice>),
 }
 
 #[derive(PartialEq, Eq)]
@@ -210,35 +214,12 @@ impl Workspace {
         if self.filtering_wheel() {
             return Err("请先处理轮盘页尚未保存的筛选。".into());
         }
-        for (wheel, updated) in self.wheels.wheels.iter().zip(&next.wheels) {
-            if wheel == updated {
-                continue;
-            }
-            let layouts = std::iter::once((None, &wheel.slots, &updated.slots)).chain(
-                wheel
-                    .app_overrides
-                    .iter()
-                    .zip(&updated.app_overrides)
-                    .map(|(prev, new)| (Some(prev.process.as_str()), &prev.slots, &new.slots)),
-            );
-            for (app, before, after) in layouts {
-                for (index, (old, new)) in before.iter().zip(after).enumerate() {
-                    if old.action == new.action {
-                        continue;
-                    }
-                    let key = crate::wheel_scenes::WheelSlotKey::new(wheel, app, index);
-                    if self
-                        .wheel_runtime_ids
-                        .get(&key)
-                        .is_some_and(|id| self.action_running(*id))
-                    {
-                        return Err(format!(
-                            "「{}」仍在执行，整组未保存。请稍后重试。",
-                            old.label
-                        ));
-                    }
-                }
-            }
+        if !self.wheel_runtime_ids.is_empty() {
+            running::check(&self.wheels, &next, |key| {
+                self.wheel_runtime_ids
+                    .get(key)
+                    .is_some_and(|id| self.action_running(*id))
+            })?;
         }
         next.save_layout_copy_checked(
             &settings::path(),

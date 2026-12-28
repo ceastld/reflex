@@ -1,0 +1,168 @@
+use super::*;
+use crate::{
+    reflex_home::direct::tests::{menu, slot},
+    settings,
+    wheels::{WheelPosition, WheelSlot, Wheels},
+};
+
+fn fixture() -> WheelDefinition {
+    let mut wheel = Wheels::default().wheels.remove(0);
+    wheel.slots = ["云笔记", "文件菜单", "设置菜单", "网页收藏", "保留"]
+        .iter()
+        .enumerate()
+        .map(|(index, label)| {
+            let mut call = menu();
+            call.command.args[0] = format!(
+                "quicker:runaction:{}",
+                uuid::Uuid::from_u128(index as u128 + 1)
+            );
+            let action = if *label == "保留" {
+                ActionSpec::Notification
+            } else {
+                ActionSpec::External(call)
+            };
+            WheelSlot {
+                position: Some(WheelPosition {
+                    ring: 1,
+                    sector: index as u8,
+                    sectors: 16,
+                    half_step: true,
+                }),
+                ..slot(label, action)
+            }
+        })
+        .collect();
+    for app in ["chrome.exe", "one.exe", "two.exe", "@desktop", "three.exe"] {
+        wheel.copy_layout_to_application(None, app).unwrap();
+    }
+    wheel.app_overrides[0].slots.remove(0);
+    wheel.app_overrides[4].slots.remove(0);
+    wheel.validate().unwrap();
+    wheel
+}
+
+fn draft(source: &WheelDefinition) -> Choice {
+    Choice::new(source, Vec::new(), &ExcludedApplications::default()).unwrap()
+}
+
+#[test]
+fn removing_selected_ordinary_slots_retains_unselected_actions_and_chrome_page_link() {
+    let source = fixture();
+    let mut plan = draft(&source);
+    assert_eq!(plan.count(), 0);
+    assert!(plan.preview().is_err());
+    assert_eq!(plan.cells.len(), 15);
+    for (cell, flag) in plan.cells.iter().zip(&mut plan.selected) {
+        *flag = cell.kind == Kind::Page || (cell.kind == Kind::Settings && cell.layout != 1);
+    }
+    assert_eq!(plan.count(), 10);
+    let mut expected = source.clone();
+    let keep = |s: &WheelSlot| !matches!(s.label.as_str(), "设置菜单" | "网页收藏");
+    expected.slots.retain(keep);
+    for app in &mut expected.app_overrides[1..] {
+        app.slots.retain(keep);
+    }
+    assert_eq!(plan.preview().unwrap(), expected);
+    assert_eq!(plan.source.wheel.slots[0].label, "云笔记");
+    plan.selected.fill(true);
+    let after = plan.preview().unwrap();
+    assert_eq!(after.app_overrides[0].slots[1].label, "网页收藏");
+    assert_eq!(
+        after.slots,
+        [source.slots[1].clone(), source.slots[4].clone()]
+    );
+    assert_eq!(source, plan.source.wheel);
+}
+
+#[test]
+fn rejecting_last_ordinary_action_keeps_the_whole_plan_unchanged() {
+    let mut source = fixture();
+    source.app_overrides[3]
+        .slots
+        .retain(|s| s.label == "设置菜单");
+    let mut plan = draft(&source);
+    plan.selected.fill(true);
+    assert!(plan.preview().unwrap_err().contains("普通格"));
+    assert_eq!(plan.source.wheel, source);
+}
+
+impl Workspace {
+    pub(in crate::reflex_home::direct) fn check_retirement_saves(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        let path = settings::path();
+        let original = std::fs::read(&path).unwrap();
+        let previous_page = self.page;
+        self.page = crate::Page::Home;
+        let mut initial = self.wheels.clone();
+        initial.wheels[0] = fixture();
+        initial
+            .save_changes(&path, &self.wheels, &self.wheel_scenes)
+            .unwrap();
+        self.replace_wheels(initial.clone(), cx);
+        let previous_cell = self.wheel_cell.take();
+        let choice = Rc::new(self.retirement_choice(&initial.wheels[0]).unwrap());
+        self.open_retirement(choice.clone(), cx);
+        assert!(self.save_retirement(&choice, cx).is_err());
+        assert_eq!(choice.count(), 0);
+        drop(self.retirement_review(&choice, cx));
+        let index = choice
+            .cells
+            .iter()
+            .position(|cell| cell.kind == Kind::Settings && cell.layout == 0)
+            .unwrap();
+        self.toggle_retirement(&choice, index, cx);
+        let Some(Review::Retire(picked)) = &self.home.wheel_batch else {
+            panic!("未打开清理核对页")
+        };
+        let picked = picked.clone();
+        assert_eq!(picked.count(), 1);
+        self.toggle_retirement(&choice, index, cx);
+        assert!(self.save_retirement(&choice, cx).is_err());
+        self.close_retirement(&picked, cx);
+        assert!(self.save_retirement(&picked, cx).is_err());
+        assert!(self.home.wheel_undo.is_none());
+        assert_eq!(Wheels::load(&path).unwrap(), initial);
+        self.open_retirement(picked.clone(), cx);
+        let previous_scope = self.wheel_scope.take();
+        let previous_selection = self.wheel_selected.replace(initial.wheels[0].id.clone());
+        self.wheel_cell = Some((1, 2));
+        assert_eq!(self.save_retirement(&picked, cx).unwrap_err(), EDITING);
+        self.wheel_cell = None;
+        self.test_data = true;
+        assert!(self.save_retirement(&picked, cx).is_err());
+        self.test_data = false;
+        self.save_retirement(&picked, cx).unwrap();
+        assert!(self.save_retirement(&picked, cx).is_err());
+        let saved = Wheels::load(&path).unwrap();
+        assert_eq!(saved.wheels[0], picked.preview().unwrap());
+        assert_eq!(saved, self.wheels);
+        let undo = self.home.wheel_undo.clone().unwrap();
+        self.reload_home(cx);
+        assert!(self.undo_retirement_entry(cx).is_some());
+        let mut concurrent = saved.clone();
+        concurrent.wheels[0].slots[1].label = "其他窗口改动".into();
+        concurrent
+            .save_changes(&path, &saved, &self.wheel_scenes)
+            .unwrap();
+        assert!(self.undo_retirement(&undo, cx).is_err());
+        assert_eq!(Wheels::load(&path).unwrap(), concurrent);
+        assert!(self.home.wheel_undo.is_some());
+        saved
+            .save_changes(&path, &concurrent, &self.wheel_scenes)
+            .unwrap();
+        self.wheel_cell = Some((1, 2));
+        assert_eq!(self.undo_retirement(&undo, cx).unwrap_err(), EDITING);
+        self.wheel_cell = None;
+        self.undo_retirement(&undo, cx).unwrap();
+        assert_eq!(Wheels::load(&path).unwrap(), initial);
+        assert!(self.undo_retirement(&undo, cx).is_err());
+        assert!(self.home.wheel_undo.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        self.wheel_selected = previous_selection;
+        self.wheel_scope = previous_scope;
+        self.wheel_cell = previous_cell;
+        self.page = previous_page;
+    }
+}

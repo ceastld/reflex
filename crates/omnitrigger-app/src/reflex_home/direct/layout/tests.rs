@@ -286,7 +286,12 @@ impl Workspace {
         assert_eq!(Wheels::load(&path).unwrap(), expected);
         // 旧调用全部换完后，仍可单独将菜单和剪贴板补到 Chrome 空位。
         let missing = crate::wheel_workspace::chrome_picker::history_additions(&expected.wheels[0]);
-        assert_eq!(self.home_wheel_routes(cx).is_some(), !missing.is_empty());
+        assert_eq!(
+            self.chrome_review_entry(&expected.wheels[0], 0, cx)
+                .is_some(),
+            !missing.is_empty()
+        );
+        assert!(self.retirement_entry(&expected.wheels[0], 1, cx).is_some());
         self.browser_connector_ui.simulate_installed(false);
     }
 }

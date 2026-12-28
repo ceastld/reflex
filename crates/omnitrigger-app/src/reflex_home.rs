@@ -13,6 +13,7 @@ pub(super) struct Home {
     input: Entity<MessageInput>,
     draft: Option<Preview>,
     wheel_batch: Option<direct::Review>,
+    wheel_undo: Option<std::rc::Rc<direct::Undo>>,
     invalid: Option<String>,
     notice: Option<String>,
     has_undo: bool,
@@ -41,6 +42,7 @@ impl Home {
             input,
             draft: None,
             wheel_batch: None,
+            wheel_undo: None,
             invalid: None,
             notice: None,
             has_undo: false,
@@ -815,11 +817,15 @@ impl Workspace {
         if let Some(message) = &self.home.notice {
             body = body.child(detail_line(message.clone(), theme::ACCENT));
         }
+        if self.home_idle() {
+            body = body.children(self.undo_retirement_entry(cx));
+        }
         if let Some(batch) = &self.home.wheel_batch {
             body = body.child(match batch {
                 direct::Review::Chrome(choice) => self.chrome_review(choice, cx),
                 direct::Review::Common(batch) => self.wheel_batch_review(batch, cx),
                 direct::Review::History(choice) => self.history_review(choice, cx),
+                direct::Review::Retire(choice) => self.retirement_review(choice, cx),
             });
         } else if let Some(e) = &self.home.invalid {
             body = body

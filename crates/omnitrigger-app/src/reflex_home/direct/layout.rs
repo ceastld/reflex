@@ -263,6 +263,10 @@ impl Workspace {
                 count += 1;
                 section = section.child(row);
             }
+            if let Some(row) = self.retirement_entry(wheel, count, cx) {
+                count += 1;
+                section = section.child(row);
+            }
         }
         if count == 0 {
             return None;
@@ -283,7 +287,7 @@ impl Workspace {
                 .rounded(px(12.))
                 .bg(theme::rgb(theme::ROW))
                 .child(detail_line(
-                    "原位替换轮盘动作 · 保留位置和呼出组合",
+                    "整理轮盘动作 · 保留方位和呼出组合",
                     theme::TEXT,
                 ))
                 .children(browser)

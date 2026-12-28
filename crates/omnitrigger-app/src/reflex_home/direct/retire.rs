@@ -1,0 +1,256 @@
+//! 只按用户勾选的原始格清空。撤销限当前会话，并且只能还原刚刚核对过的那份轮盘。
+mod candidates;
+#[cfg(test)]
+mod tests;
+mod ui;
+
+use super::{settings::Binding, ActionSpec, Review, WheelDefinition, Workspace};
+use gpui::{point, px, Context};
+use omnitrigger_core::ExcludedApplications;
+use std::rc::Rc;
+
+const CHANGED: &str = "轮盘、呼出组合或黑名单已变化，请返回重新核对。";
+const EDITING: &str = "该布局有正在编辑的格子，请先到「轨道轮盘」完成或取消编辑。";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Settings,
+    Page,
+    Note,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cell {
+    layout: usize,
+    index: usize,
+    kind: Kind,
+}
+
+struct Source {
+    wheel: WheelDefinition,
+    bindings: Vec<Binding>,
+    excluded: ExcludedApplications,
+}
+
+#[derive(Clone)]
+pub(in crate::reflex_home) struct Choice {
+    source: Rc<Source>,
+    cells: Rc<[Cell]>,
+    selected: Vec<bool>,
+}
+
+pub(in crate::reflex_home) struct Undo {
+    source: Rc<Source>,
+    saved: WheelDefinition,
+    count: usize,
+}
+
+impl Choice {
+    fn new(
+        wheel: &WheelDefinition,
+        bindings: Vec<Binding>,
+        excluded: &ExcludedApplications,
+    ) -> Option<Self> {
+        let cells = candidates::scan(wheel);
+        if cells.is_empty() {
+            return None;
+        }
+        Some(Self {
+            source: Rc::new(Source {
+                wheel: wheel.clone(),
+                bindings,
+                excluded: excluded.clone(),
+            }),
+            selected: vec![false; cells.len()],
+            cells: cells.into(),
+        })
+    }
+
+    fn count(&self) -> usize {
+        self.selected.iter().filter(|on| **on).count()
+    }
+
+    fn preview(&self) -> Result<WheelDefinition, String> {
+        if self.count() == 0 {
+            return Err("请选择要清空的格子。".into());
+        }
+        let mut after = self.source.wheel.clone();
+        // 每个布局内从末尾往前移除。保留原始顺序、显式方位、场景和应用覆盖。
+        let mut chosen: Vec<_> = self
+            .cells
+            .iter()
+            .zip(&self.selected)
+            .filter_map(|(cell, on)| on.then_some((cell.layout, cell.index)))
+            .collect();
+        chosen.sort_unstable();
+        for (layout, index) in chosen.into_iter().rev() {
+            let (name, slots) = if layout == 0 {
+                ("通用", &mut after.slots)
+            } else {
+                let app = &mut after.app_overrides[layout - 1];
+                (app.process.as_str(), &mut app.slots)
+            };
+            if slots.iter().filter(|s| s.scene.is_none()).count() < 2 {
+                return Err(format!("「{name}」至少要保留一个普通格，请减少选择。"));
+            }
+            slots.remove(index);
+        }
+        after.validate()?;
+        Ok(after)
+    }
+}
+
+impl Workspace {
+    pub(crate) fn forget_wheel_undo(&mut self) {
+        self.home.wheel_undo = None;
+    }
+
+    fn retirement_bindings(&self, wheel: &WheelDefinition) -> Vec<Binding> {
+        self.triggers.bindings().iter()
+            .filter(|b|matches!(&b.action,ActionSpec::ShowWheel(reference) if reference.wheel_id == wheel.id))
+            .cloned().collect()
+    }
+
+    fn retirement_choice(&self, wheel: &WheelDefinition) -> Option<Choice> {
+        if self.test_data || !self.uses_wheel(wheel) || self.home.draft.is_some() {
+            return None;
+        }
+        Choice::new(
+            wheel,
+            self.retirement_bindings(wheel),
+            self.excluded_applications.saved(),
+        )
+    }
+
+    fn check_retirement(&self, source: &Source, expected: &WheelDefinition) -> Result<(), String> {
+        if self.test_data
+            || self.legacy_close_requested
+            || self.wheels_error.is_some()
+            || self.page != crate::Page::Home
+            || self.home.draft.is_some()
+            || self.home.invalid.is_some()
+            || self.home.edit.is_some()
+            || self.recording
+            || self.home.job.is_some()
+            || self.home.trial.is_some()
+            || !self.wheels.wheels.contains(expected)
+            || self.retirement_bindings(expected) != source.bindings
+            || self.excluded_applications.saved() != &source.excluded
+        {
+            return Err(CHANGED.into());
+        }
+        Ok(())
+    }
+
+    fn check_edited_layout(
+        &self,
+        before: &WheelDefinition,
+        after: &WheelDefinition,
+    ) -> Result<(), String> {
+        if self.wheel_cell.is_some() && self.wheel_selected.as_deref() == Some(&before.id) {
+            let scope = self.wheel_scope_for(before);
+            let changed = match scope.as_ref().and_then(|s| s.process()) {
+                Some(process) => {
+                    before.override_for_process(Some(process))
+                        != after.override_for_process(Some(process))
+                }
+                None => before.slots != after.slots,
+            };
+            if changed {
+                return Err(EDITING.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn open_retirement(&mut self, choice: Rc<Choice>, cx: &mut Context<Self>) {
+        if !self.home_idle() {
+            return;
+        }
+        if let Err(error) = self.check_retirement(&choice.source, &choice.source.wheel) {
+            self.home.notice = Some(error);
+        } else {
+            self.home.wheel_batch = Some(Review::Retire(choice));
+            self.home.notice = None;
+        }
+        self.home.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn reviewing_retirement(&self, choice: &Rc<Choice>) -> bool {
+        matches!(&self.home.wheel_batch,Some(Review::Retire(live)) if Rc::ptr_eq(choice,live))
+    }
+
+    fn toggle_retirement(&mut self, choice: &Rc<Choice>, index: usize, cx: &mut Context<Self>) {
+        if let Some(Review::Retire(live)) = &mut self.home.wheel_batch {
+            if Rc::ptr_eq(live, choice) && index < live.cells.len() {
+                Rc::make_mut(live).selected[index] = !choice.selected[index];
+                self.home.notice = None;
+                cx.notify();
+            }
+        }
+    }
+
+    fn close_retirement(&mut self, choice: &Rc<Choice>, cx: &mut Context<Self>) {
+        if self.reviewing_retirement(choice) {
+            self.home.wheel_batch = None;
+            self.home.scroll.set_offset(point(px(0.), px(0.)));
+            self.home.notice = None;
+            cx.notify();
+        }
+    }
+
+    fn write_retirement(
+        &mut self,
+        before: &WheelDefinition,
+        after: &WheelDefinition,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.check_edited_layout(before, after)?;
+        let mut next = self.wheels.clone();
+        next.wheels
+            .iter_mut()
+            .find(|wheel| **wheel == *before)
+            .ok_or(CHANGED)?
+            .clone_from(after);
+        self.commit_direct_wheels(next, cx)
+    }
+
+    fn save_retirement(
+        &mut self,
+        choice: &Rc<Choice>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !self.reviewing_retirement(choice) {
+            return Err(CHANGED.into());
+        }
+        let source = &choice.source;
+        self.check_retirement(source, &source.wheel)?;
+        let saved = choice.preview()?;
+        self.write_retirement(&source.wheel, &saved, cx)?;
+        self.home.wheel_undo = Some(Rc::new(Undo {
+            source: source.clone(),
+            saved,
+            count: choice.count(),
+        }));
+        self.close_retirement(choice, cx);
+        Ok(())
+    }
+
+    fn undo_retirement(&mut self, record: &Rc<Undo>, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.home_idle()
+            || !self
+                .home
+                .wheel_undo
+                .as_ref()
+                .is_some_and(|live| Rc::ptr_eq(live, record))
+        {
+            return Err(CHANGED.into());
+        }
+        self.check_retirement(&record.source, &record.saved)?;
+        self.write_retirement(&record.saved, &record.source.wheel, cx)?;
+        self.home.wheel_undo = None;
+        Ok(())
+    }
+}

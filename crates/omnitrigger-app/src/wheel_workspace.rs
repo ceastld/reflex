@@ -960,6 +960,9 @@ impl Workspace {
     }
 
     pub(super) fn replace_wheels(&mut self, wheels: Wheels, cx: &mut Context<Self>) {
+        if self.wheels != wheels {
+            self.forget_wheel_undo();
+        }
         self.chrome_picker = None;
         self.wheel_history_change = None;
         self.wheel_reset_pending = None;
