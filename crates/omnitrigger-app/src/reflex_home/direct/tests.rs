@@ -90,7 +90,7 @@ fn replaces_only_the_action_in_each_layout_and_overlapping_scene() {
             };
         }
     }
-    plan.apply(&mut wheel, &old, |_| true).unwrap();
+    plan.apply(&mut wheel, Some(&old), |_| true).unwrap();
     assert_eq!(wheel, expected);
     assert!(Plan::new(&wheel, &old).is_none());
 }
@@ -147,13 +147,13 @@ fn custom_slots_and_other_databases_are_untouched_and_cannot_retarget_a_plan() {
     let mut stale = source.clone();
     stale.slots[7].label = "已修改".into();
     let before = stale.clone();
-    assert!(plan.apply(&mut stale, &old, |_| true).is_err());
+    assert!(plan.apply(&mut stale, Some(&old), |_| true).is_err());
     assert_eq!(stale, before);
     // 另一份输入也命中一格，不能仅凭数量相等改写另一格。
     let mut current = source.clone();
-    assert!(plan.apply(&mut current, &other, |_| true).is_err());
+    assert!(plan.apply(&mut current, Some(&other), |_| true).is_err());
     assert_eq!(current, source);
-    plan.apply(&mut current, &old, |_| true).unwrap();
+    plan.apply(&mut current, Some(&old), |_| true).unwrap();
     source.slots[0].action = plugin(Verb::ClipToggle);
     source.slots[1].action = plugin(Verb::FileMenu);
     assert_eq!(current, source);
@@ -185,7 +185,7 @@ fn unrelated_disabled_or_nonstandard_launchers_never_become_file_menus() {
         let mut expected = source.clone();
         let plan = Plan::new(&source, &old).unwrap();
         assert_eq!((plan.clips, plan.menus), (1, 1));
-        plan.apply(&mut source, &old, |_| true).unwrap();
+        plan.apply(&mut source, Some(&old), |_| true).unwrap();
         expected.slots[0].action = plugin(Verb::ClipToggle);
         expected.slots[1].action = plugin(Verb::FileMenu);
         assert_eq!(source, expected);
@@ -205,7 +205,7 @@ fn different_valid_menu_commands_across_layouts_allow_only_clipboard_conversion(
     let mut expected = source.clone();
     let plan = Plan::new(&source, &old).unwrap();
     assert_eq!((plan.clips, plan.menus), (2, 0));
-    plan.apply(&mut source, &old, |_| true).unwrap();
+    plan.apply(&mut source, Some(&old), |_| true).unwrap();
     expected.slots[0].action = plugin(Verb::ClipToggle);
     expected.app_overrides[0].slots[0].action = plugin(Verb::ClipToggle);
     assert_eq!(source, expected);
@@ -216,6 +216,7 @@ impl Workspace {
     pub(crate) fn check_direct_review(&mut self, cx: &mut Context<Self>) {
         use crate::settings::reflex::{self, Request};
         let path = settings::path();
+        let previous_cell = self.wheel_cell.take();
         let previous = settings::load_trigger_configuration(&path, true).unwrap();
         let mut triggers = previous.bindings.clone();
         let old = clipboard(json!({"dataRoot": r"C:\Synthetic Data"}));
@@ -294,7 +295,8 @@ impl Workspace {
         assert!(self.home_wheel_routes(cx).is_some());
         let mut mixed = source.clone();
         mixed.app_overrides[0].slots[0].action = clipboard(json!({"dataRoot":"other"}));
-        assert!(self.remaining_history(&mixed).is_none());
+        let menus = self.remaining_history(&mixed).unwrap();
+        assert_eq!((menus.clips, menus.menus), (0, 5));
         let remaining = Rc::new(history::Choice::new(
             self.remaining_history(&source).unwrap(),
             None,
@@ -325,11 +327,13 @@ impl Workspace {
         self.home.wheel_batch = Some(Review::History(last.clone()));
         self.save_direct_wheel(&last, cx).unwrap();
         assert!(self.home_wheel_routes(cx).is_none());
+        self.check_independent_routes(&old, cx);
         self.check_history_additions(&old, cx);
         self.check_layout_saves(cx);
         self.check_common_saves(cx);
         self.check_chrome_review_saves(cx);
         self.check_retirement_saves(cx);
+        self.wheel_cell = previous_cell;
         assert_eq!(settings::load_from(&path).unwrap(), triggers);
     }
 }

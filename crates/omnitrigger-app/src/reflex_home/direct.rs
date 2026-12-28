@@ -34,7 +34,7 @@ struct Cell {
 #[derive(PartialEq, Eq)]
 pub(super) struct Plan {
     source: WheelDefinition,
-    original: ActionSpec,
+    original: Option<ActionSpec>,
     cells: Vec<Cell>,
     clips: usize,
     menus: usize,
@@ -70,17 +70,35 @@ fn legacy_id(action: &ActionSpec) -> Option<uuid::Uuid> {
 }
 
 impl Plan {
+    fn product_clip(action: &ActionSpec) -> bool {
+        matches!(action, ActionSpec::Invoke(call)
+            if call.package_id == "examples.n10-rust" && call.action_id == "toggle"
+                && call.action_version == 1 && call.input.is_object()
+                && call.input.get("profile").is_none_or(|p| p == "product"))
+    }
+
+    // 跟随待确认的快捷键时，必须匹配这份旧调用，不能借用其他数据目录的入口。
     fn new(wheel: &WheelDefinition, old: &ActionSpec) -> Option<Self> {
-        let ActionSpec::Invoke(call) = old else {
-            return None;
-        };
-        if call.package_id != "examples.n10-rust"
-            || call.action_id != "toggle"
-            || call.action_version != 1
-            || call.input.get("profile").is_some_and(|p| p != "product")
-        {
+        if !Self::product_clip(old) {
             return None;
         }
+        Self::scan(wheel, Some(old)).filter(|plan| plan.clips > 0)
+    }
+
+    // 日常轮盘可以只剩一种动作。多份剪贴板输入只排除剪贴板，菜单仍单独核对。
+    fn independent(wheel: &WheelDefinition) -> Option<Self> {
+        let mut sources = wheel.slots.iter()
+            .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
+            .filter(|slot| slot.label == "剪贴板" && matches!(&slot.action,
+                ActionSpec::Invoke(call) if call.package_id == "examples.n10-rust" && call.action_id == "toggle"))
+            .map(|slot| &slot.action);
+        let old = sources
+            .next()
+            .filter(|s| Self::product_clip(s) && sources.all(|other| other == *s));
+        Self::scan(wheel, old)
+    }
+
+    fn scan(wheel: &WheelDefinition, old: Option<&ActionSpec>) -> Option<Self> {
         let mut cells = Vec::new();
         let mut menu = None;
         let mut ambiguous = false;
@@ -89,7 +107,7 @@ impl Plan {
             .enumerate()
         {
             for (index, slot) in slots.iter().enumerate() {
-                let verb = if slot.label == "剪贴板" && slot.action == *old {
+                let verb = if slot.label == "剪贴板" && Some(&slot.action) == old {
                     Verb::ClipToggle
                 } else if slot.label == "文件菜单" && legacy_id(&slot.action).is_some() {
                     ambiguous |= menu.is_some_and(|previous| previous != &slot.action);
@@ -113,17 +131,17 @@ impl Plan {
             .iter()
             .filter(|cell| cell.verb == Verb::ClipToggle)
             .count();
-        (clips > 0).then(|| Self {
+        (!cells.is_empty()).then(|| Self {
             source: wheel.clone(),
-            original: old.clone(),
+            original: old.cloned(),
             clips,
             menus: cells.len() - clips,
             cells,
         })
     }
 
-    fn verify(&self, wheel: &WheelDefinition, old: &ActionSpec) -> Result<(), String> {
-        if wheel != &self.source || old != &self.original {
+    fn verify(&self, wheel: &WheelDefinition, old: Option<&ActionSpec>) -> Result<(), String> {
+        if wheel != &self.source || old != self.original.as_ref() {
             return Err("原轮盘或剪贴板动作已变化，请重新核对。".into());
         }
         Ok(())
@@ -132,7 +150,7 @@ impl Plan {
     fn apply(
         &self,
         wheel: &mut WheelDefinition,
-        old: &ActionSpec,
+        old: Option<&ActionSpec>,
         selected: impl Fn(&Cell) -> bool,
     ) -> Result<(), String> {
         self.verify(wheel, old)?;
@@ -170,31 +188,11 @@ impl Workspace {
         Some(&before.action)
     }
 
-    // 先确认快捷键也不丢失轮盘入口。只在日常档已有启用的直连快捷键、
-    // 同轮盘只剩一种旧剪贴板调用时提供。绝不根据同名格子推断要用哪套旧参数。
     fn remaining_history(&self, wheel: &WheelDefinition) -> Option<Plan> {
-        let clip = direct(Verb::ClipToggle);
-        if self.test_data
-            || self.home.draft.is_some()
-            || !self.uses_wheel(wheel)
-            || !self
-                .triggers
-                .bindings()
-                .iter()
-                .any(|b| b.enabled && b.action == clip)
-        {
+        if self.test_data || self.home.draft.is_some() || !self.uses_wheel(wheel) {
             return None;
         }
-        let mut sources = wheel.slots.iter()
-            .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
-            .filter(|slot| slot.label == "剪贴板" && matches!(&slot.action,
-                ActionSpec::Invoke(call) if call.package_id == "examples.n10-rust" && call.action_id == "toggle"))
-            .map(|slot| &slot.action);
-        let source = sources.next()?;
-        if sources.any(|s| s != source) {
-            return None;
-        }
-        Plan::new(wheel, source)
+        Plan::independent(wheel)
     }
 
     fn commit_direct_wheels(

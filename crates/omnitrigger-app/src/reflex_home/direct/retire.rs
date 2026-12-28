@@ -48,6 +48,8 @@ pub(in crate::reflex_home) struct Undo {
     saved: WheelDefinition,
     count: usize,
     notes: usize,
+    // 直连记录中 count 是实际改动总数，含 Chrome 尾部追加的格子。
+    history_added: Option<usize>,
 }
 
 impl Choice {
@@ -293,12 +295,45 @@ impl Workspace {
             saved,
             count: choice.count(),
             notes: choice.note_count(),
+            history_added: None,
         }));
         self.close_retirement(choice, cx);
         Ok(())
     }
 
-    fn undo_retirement(&mut self, record: &Rc<Undo>, cx: &mut Context<Self>) -> Result<(), String> {
+    pub(super) fn commit_history_change(
+        &mut self,
+        before: &WheelDefinition,
+        after: &WheelDefinition,
+        replaced: usize,
+        added: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if before.id != after.id || before == after || (replaced == 0 && added == 0) {
+            return Err(CHANGED.into());
+        }
+        // 快捷键提案可能仍待用户确认。这里只记录当前轮盘及它的呼出条件。
+        let source = Rc::new(Source {
+            wheel: before.clone(),
+            bindings: self.retirement_bindings(before),
+            excluded: self.excluded_applications.saved().clone(),
+        });
+        self.write_retirement(before, after, cx)?;
+        self.home.wheel_undo = Some(Rc::new(Undo {
+            source,
+            saved: after.clone(),
+            count: replaced + added,
+            notes: 0,
+            history_added: Some(added),
+        }));
+        Ok(())
+    }
+
+    pub(super) fn undo_retirement(
+        &mut self,
+        record: &Rc<Undo>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         if !self.home_idle()
             || !self
                 .home

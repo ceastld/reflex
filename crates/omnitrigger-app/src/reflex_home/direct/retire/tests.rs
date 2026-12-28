@@ -46,6 +46,28 @@ fn draft(source: &WheelDefinition) -> Choice {
 }
 
 #[test]
+fn history_undo_distinguishes_restoring_existing_cells_from_removing_chrome_additions() {
+    let wheel = fixture();
+    let mut record = Undo {
+        source: draft(&wheel).source,
+        saved: wheel,
+        count: 2,
+        notes: 0,
+        history_added: Some(0),
+    };
+    assert_eq!(record.labels().0, "撤销直连 2 格");
+    record.history_added = Some(1);
+    assert_eq!(record.labels().0, "撤销直连 1 格及 Chrome 新增 1 格");
+    assert_eq!(
+        record.labels().1,
+        "已恢复 1 格的原动作，移除 Chrome 新增的 1 格。"
+    );
+    record.history_added = Some(2);
+    assert_eq!(record.labels().0, "撤销直连 · Chrome 新增 2 格");
+    assert_eq!(record.labels().1, "已移除 Chrome 新增的 2 格。");
+}
+
+#[test]
 fn removing_selected_ordinary_slots_retains_unselected_actions_and_chrome_page_link() {
     let source = fixture();
     let mut plan = draft(&source);
@@ -191,6 +213,7 @@ impl Workspace {
         assert_eq!(saved.wheels[0], picked.preview().unwrap());
         assert_eq!(saved, self.wheels);
         let undo = self.home.wheel_undo.clone().unwrap();
+        assert_eq!(undo.labels().0, "撤销清空 1 格");
         self.reload_home(cx);
         assert!(self.undo_retirement_entry(cx).is_some());
         let mut concurrent = saved.clone();
@@ -240,6 +263,7 @@ impl Workspace {
         assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
         let latest = self.home.wheel_undo.clone().unwrap();
         assert_eq!((latest.notes, latest.count), (4, 15));
+        assert_eq!(latest.labels().0, "撤销调整 15 格");
         assert!(self.undo_retirement(&undo, cx).is_err());
         self.eaclip_changing = true;
         self.undo_retirement(&latest, cx).unwrap();

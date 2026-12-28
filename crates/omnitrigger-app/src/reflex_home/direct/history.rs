@@ -8,13 +8,39 @@ use crate::{
 use gpui::{point, FontWeight};
 
 #[cfg(test)]
+mod independent_tests;
+mod selection;
+#[cfg(test)]
 mod tests;
 
 #[derive(Clone, Default)]
 struct Row {
     clips: usize,
     menus: usize,
-    selected: bool,
+    with_clip: bool,
+    with_menu: bool,
+}
+
+impl Row {
+    fn paired(&self) -> bool {
+        self.clips > 0 && self.menus > 0
+    }
+
+    fn includes(&self, verb: Verb) -> bool {
+        match verb {
+            Verb::ClipToggle => self.with_clip,
+            Verb::FileMenu => self.with_menu,
+            _ => false,
+        }
+    }
+
+    fn toggle(&mut self, verb: Verb) {
+        match verb {
+            Verb::ClipToggle if self.clips > 0 => self.with_clip = !self.with_clip,
+            Verb::FileMenu if self.menus > 0 => self.with_menu = !self.with_menu,
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -24,7 +50,7 @@ pub(in crate::reflex_home) struct Choice {
     rows: Vec<Row>,
     chrome: Rc<[WheelSlot]>,
     chrome_trigger: Option<Rc<settings::Binding>>,
-    add_chrome: bool,
+    add_chrome: Vec<bool>,
 }
 
 impl Choice {
@@ -40,38 +66,49 @@ impl Choice {
                 row.menus += 1;
             }
         }
-        for row in &mut rows[..layouts] {
-            row.selected = row.clips > 0 && row.menus > 0;
-        }
-        Self {
-            chrome: chrome_picker::history_additions(&plan.source).into(),
+        let chrome = chrome_picker::history_additions(&plan.source);
+        let mut choice = Self {
+            add_chrome: vec![false; chrome.len()],
+            chrome: chrome.into(),
             chrome_trigger: None,
-            add_chrome: false,
             plan: Rc::new(plan),
             pending,
             rows,
-        }
+        };
+        choice.choose_pairs(None);
+        choice
     }
 
-    pub(super) fn toggle(&mut self, index: usize) {
-        if let Some(row) = self.rows.get_mut(index) {
-            row.selected = !row.selected;
+    // 快选重置为成对的普通布局，不隐含勾选单项、场景或 Chrome 新增格。
+    fn choose_pairs(&mut self, only: Option<Verb>) {
+        let layouts = self.rows.len() / 2;
+        for (i, row) in self.rows.iter_mut().enumerate() {
+            let on = i < layouts && row.paired();
+            row.with_clip = on && only != Some(Verb::FileMenu);
+            row.with_menu = on && only != Some(Verb::ClipToggle);
         }
+        self.add_chrome.fill(false);
     }
 
     fn replacements(&self) -> (usize, usize) {
-        self.rows
-            .iter()
-            .filter(|row| row.selected)
-            .fold((0, 0), |(c, m), row| (c + row.clips, m + row.menus))
+        let mut clips = 0;
+        let mut menus = 0;
+        for row in &self.rows {
+            if row.with_clip {
+                clips += row.clips;
+            }
+            if row.with_menu {
+                menus += row.menus;
+            }
+        }
+        (clips, menus)
     }
 
-    fn additions(&self) -> &[WheelSlot] {
-        if self.add_chrome {
-            &self.chrome
-        } else {
-            &[]
-        }
+    fn additions(&self) -> impl Iterator<Item = &WheelSlot> {
+        self.chrome
+            .iter()
+            .zip(&self.add_chrome)
+            .filter_map(|(slot, on)| on.then_some(slot))
     }
 
     pub(super) fn counts(&self) -> (usize, usize) {
@@ -88,7 +125,7 @@ impl Choice {
 
     fn save_label(&self) -> String {
         let (clips, menus) = self.replacements();
-        match (clips + menus, self.additions().len()) {
+        match (clips + menus, self.additions().count()) {
             (n, 0) => format!("原位替换 {n} 格"),
             (0, n) => format!("在 Chrome 新增 {n} 格"),
             (n, m) => format!("替换 {n} 格，新增 {m} 格"),
@@ -108,13 +145,13 @@ impl Choice {
             .join("，")
     }
 
-    fn apply(&self, wheel: &mut WheelDefinition, old: &ActionSpec) -> Result<(), String> {
-        let replace = |cell: &Cell| self.rows[cell.row(self.rows.len() / 2)].selected;
-        if self.additions().is_empty() {
+    fn apply(&self, wheel: &mut WheelDefinition, old: Option<&ActionSpec>) -> Result<(), String> {
+        let replace = |cell: &Cell| self.rows[cell.row(self.rows.len() / 2)].includes(cell.verb);
+        if self.additions().next().is_none() {
             return self.plan.apply(wheel, old, replace);
         }
         self.plan.verify(wheel, old)?;
-        if chrome_picker::history_additions(wheel) != self.additions() {
+        if chrome_picker::history_additions(wheel) != self.chrome.as_ref() {
             return Err("Chrome 布局空位已变化，请重新核对。".into());
         }
         // 先在副本上完成替换和补位，任一检查失败都不交付局部改动。
@@ -127,7 +164,7 @@ impl Choice {
             .iter_mut()
             .find(|app| app.process.eq_ignore_ascii_case("chrome.exe"))
             .ok_or("找不到已有的 Chrome 布局。")?;
-        app.slots.extend_from_slice(self.additions());
+        app.slots.extend(self.additions().cloned());
         next.validate()?;
         *wheel = next;
         Ok(())
@@ -150,13 +187,13 @@ impl Choice {
 
     // 首页只确认能完整列清范围的普通布局。多个同名格、场景或额外补位留在详细核对页。
     fn paired_layouts(&self) -> Option<String> {
-        if self.pending.is_some() || self.add_chrome {
+        if self.pending.is_some() || self.additions().next().is_some() {
             return None;
         }
         let mut names = Vec::new();
         for (index, row) in self.rows.iter().enumerate() {
-            let paired = index < self.rows.len() / 2 && row.menus > 0 && row.clips > 0;
-            if row.selected != paired {
+            let paired = index < self.rows.len() / 2 && row.paired();
+            if row.with_clip != paired || row.with_menu != paired {
                 return None;
             }
             if paired {
@@ -193,14 +230,7 @@ impl Choice {
         } else {
             ""
         };
-        let row = &self.rows[index];
-        let prefix = if row.selected { "✓ " } else { "" };
-        let kinds = match (row.clips, row.menus) {
-            (0, menus) => format!("文件菜单 {menus}"),
-            (clips, 0) => format!("剪贴板 {clips}"),
-            (clips, menus) => format!("文件菜单 {menus} · 剪贴板 {clips}"),
-        };
-        format!("{prefix}{layout}{scene}　{kinds}")
+        format!("{layout}{scene}")
     }
 }
 
@@ -211,8 +241,22 @@ impl Cell {
 }
 
 impl Workspace {
+    fn has_clip_shortcut(&self) -> bool {
+        let clip = direct(Verb::ClipToggle);
+        self.triggers
+            .bindings()
+            .iter()
+            .any(|b| b.enabled && b.action == clip)
+    }
+
     fn history_choice(&self, plan: Plan, pending: Option<u64>) -> Choice {
         let mut choice = Choice::new(plan, pending);
+        if pending.is_none() && !self.has_clip_shortcut() {
+            for row in &mut choice.rows {
+                row.with_clip = false;
+                row.with_menu = false;
+            }
+        }
         if !choice.chrome.is_empty() {
             choice.chrome_trigger = chrome_picker::history_trigger(
                 self.triggers.bindings(),
@@ -327,7 +371,7 @@ impl Workspace {
         if clips + menus == 0 {
             return Err("请至少选择一项改动。".into());
         }
-        if choice.add_chrome {
+        if choice.additions().next().is_some() {
             let live = chrome_picker::history_trigger(
                 self.triggers.bindings(),
                 self.excluded_applications.saved(),
@@ -361,7 +405,7 @@ impl Workspace {
         choice: &Choice,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if !self.home_idle() || choice.paired_layouts().is_none() {
+        if !self.home_idle() || !self.has_clip_shortcut() || choice.paired_layouts().is_none() {
             return Err("请返回「我的操作」核对轮盘布局。".into());
         }
         self.apply_history(choice, cx)
@@ -373,24 +417,26 @@ impl Workspace {
         let old = match (&self.home.draft, choice.pending) {
             (Some(preview), Some(id)) if preview.ids.as_slice() == [id] => {
                 preview.verify(self.triggers.bindings())?;
-                self.original_clip(preview).ok_or(stale)?
+                Some(self.original_clip(preview).ok_or(stale)?)
             }
             (None, None)
                 if self.remaining_history(&plan.source).as_ref() == Some(plan.as_ref()) =>
             {
-                &plan.original
+                plan.original.as_ref()
             }
             _ => return Err(stale.into()),
         };
         self.check_history(choice)?;
-        let mut next = self.wheels.clone();
-        let wheel = next
-            .wheels
-            .iter_mut()
-            .find(|w| w.id == plan.source.id)
-            .ok_or(stale)?;
-        choice.apply(wheel, old)?;
-        self.commit_direct_wheels(next, cx)?;
+        let mut wheel = plan.source.clone();
+        choice.apply(&mut wheel, old)?;
+        let (clips, menus) = choice.replacements();
+        self.commit_history_change(
+            &plan.source,
+            &wheel,
+            clips + menus,
+            choice.additions().count(),
+            cx,
+        )?;
         self.home.wheel_batch = None;
         self.home.scroll.set_offset(point(px(0.), px(0.)));
         Ok(())
@@ -401,74 +447,6 @@ impl Workspace {
         choice: &Rc<Choice>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut layouts = div().flex().flex_wrap().gap(px(8.));
-        for (i, row) in choice.rows.iter().enumerate() {
-            if row.clips + row.menus == 0 {
-                continue;
-            }
-            let draft = choice.clone();
-            let tone = if row.selected {
-                Tone::Secondary
-            } else {
-                Tone::Ghost
-            };
-            layouts = layouts.child(
-                small(button(("history-layout", i), choice.label(i), tone, true)).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(Review::History(current)) = &mut this.home.wheel_batch {
-                            if Rc::ptr_eq(current, &draft) {
-                                Rc::make_mut(current).toggle(i);
-                                this.home.notice = None;
-                                cx.notify();
-                            }
-                        }
-                    }),
-                ),
-            );
-        }
-        let chrome = choice.chrome_trigger.as_ref().map(|binding| {
-            let draft = choice.clone();
-            let mut hint = format!("{}。", choice.chrome_preview());
-            if choice
-                .chrome
-                .iter()
-                .any(|slot| slot.action == direct(Verb::FileMenu))
-            {
-                hint.push_str("在 Chrome 打开普通文件菜单，不附加资源管理器选区。");
-            }
-            if !binding.spec.pointer_scope.is_global() || !binding.spec.conditions.is_empty() {
-                hint.push_str("呼出组合另有触发条件。");
-            }
-            let toggle = theme::switch("history-chrome", choice.add_chrome).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if let Some(Review::History(current)) = &mut this.home.wheel_batch {
-                        if Rc::ptr_eq(current, &draft) {
-                            Rc::make_mut(current).add_chrome = !draft.add_chrome;
-                            this.home.notice = None;
-                            cx.notify();
-                        }
-                    }
-                },
-            ));
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(toggle)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .flex_1()
-                        .gap(px(4.))
-                        .child(format!(
-                            "补到 Chrome 空位 · 新增 {} 格",
-                            choice.chrome.len()
-                        ))
-                        .child(detail_line(hint, theme::TEXT_SOFT)),
-                )
-        });
         let (clips, menus) = choice.counts();
         let problem = self.check_history(choice).err();
         let enabled = problem.is_none()
@@ -500,7 +478,6 @@ impl Workspace {
             },
         ));
         let title = format!("「{}」文件菜单与剪贴板", choice.plan.source.name);
-        let scope = "默认勾选两种动作都有的普通布局。只有一种动作的布局和场景格需要另选。";
         let notice = "改用日常 EaClip，不沿用旧数据目录参数。文件菜单会附带资源管理器或 Windows 原生桌面上的选中路径。";
         div()
             .flex_none()
@@ -511,9 +488,13 @@ impl Workspace {
             .bg(theme::rgb(theme::ROW))
             .rounded(px(12.))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(detail_line(scope, theme::TEXT_SOFT))
-            .child(layouts)
-            .children(chrome)
+            .child(self.history_selection(choice, cx))
+            .when(self.home.wheel_undo.is_some(), |el| {
+                el.child(detail_line(
+                    "保存后，之前的轮盘撤销记录将失效。",
+                    theme::TEXT_SOFT,
+                ))
+            })
             .child(format!("已选文件菜单 {menus} 格、剪贴板 {clips} 格"))
             .child(detail_line(notice, theme::TEXT_SOFT))
             .children(self.inline_eaclip_setup(cx))

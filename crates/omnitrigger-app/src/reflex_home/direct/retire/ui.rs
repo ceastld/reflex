@@ -1,6 +1,6 @@
 use super::{
     super::{detail_line, layout},
-    Cell, Choice, Kind, NoteTarget, WheelDefinition, Workspace,
+    Cell, Choice, Kind, NoteTarget, Undo, WheelDefinition, Workspace,
 };
 use crate::{button, small, theme, wheel_workspace::RING_NAMES, Tone};
 use gpui::{div, prelude::*, px, Context, Div, FontWeight};
@@ -52,6 +52,29 @@ impl Cell {
     }
 }
 
+impl Undo {
+    pub(super) fn labels(&self) -> (String, String) {
+        let count = self.count;
+        let restored = format!("已恢复 {count} 格的原动作和方位。");
+        match self.history_added {
+            None if self.notes == 0 => (format!("撤销清空 {count} 格"), restored),
+            None => (format!("撤销调整 {count} 格"), restored),
+            Some(0) => (format!("撤销直连 {count} 格"), restored),
+            Some(added) if count == added => (
+                format!("撤销直连 · Chrome 新增 {added} 格"),
+                format!("已移除 Chrome 新增的 {added} 格。"),
+            ),
+            Some(added) => {
+                let replaced = count - added;
+                (
+                    format!("撤销直连 {replaced} 格及 Chrome 新增 {added} 格"),
+                    format!("已恢复 {replaced} 格的原动作，移除 Chrome 新增的 {added} 格。"),
+                )
+            }
+        }
+    }
+}
+
 impl Workspace {
     pub(in crate::reflex_home::direct) fn retirement_entry(
         &self,
@@ -91,36 +114,30 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let record = self.home.wheel_undo.as_ref()?.clone();
-        let count = record.count;
-        let info = format!(
-            "「{}」可恢复上次调整的旧入口。再改轮盘或退出程序后失效。",
-            record.saved.name
-        );
-        let restore = small(button(
-            "retire-undo",
-            if record.notes == 0 {
-                format!("撤销清空 {count} 格")
-            } else {
-                format!("撤销调整 {count} 格")
+        let (label, restored) = record.labels();
+        let (id, scope) = if record.history_added.is_some() {
+            ("history-undo", "只撤销本次轮盘直连，不改快捷键。")
+        } else {
+            ("retire-undo", "可恢复上次调整的旧入口。")
+        };
+        let info = format!("「{}」{scope}再改轮盘或退出程序后失效。", record.saved.name);
+        let restore = small(button(id, label, Tone::Secondary, true)).on_click(cx.listener(
+            move |this, _, _, cx| {
+                if !this
+                    .home
+                    .wheel_undo
+                    .as_ref()
+                    .is_some_and(|current| Rc::ptr_eq(current, &record))
+                {
+                    return;
+                }
+                this.home.notice = Some(match this.undo_retirement(&record, cx) {
+                    Ok(()) => restored.clone(),
+                    Err(reason) => reason,
+                });
+                cx.notify();
             },
-            Tone::Secondary,
-            true,
-        ))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if !this
-                .home
-                .wheel_undo
-                .as_ref()
-                .is_some_and(|current| Rc::ptr_eq(current, &record))
-            {
-                return;
-            }
-            this.home.notice = Some(match this.undo_retirement(&record, cx) {
-                Ok(()) => format!("已恢复 {count} 格的原动作和方位。"),
-                Err(reason) => reason,
-            });
-            cx.notify();
-        }));
+        ));
         Some(
             div()
                 .flex()
