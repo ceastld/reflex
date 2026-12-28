@@ -310,7 +310,9 @@ impl CommandExecutor {
                 "EaClip",
                 Box::new(move || {
                     crate::eaclip::invoke(verb, original).map(|()| {
-                        if verb.opens_draft() {
+                        if verb == crate::eaclip::Verb::CollectCopy {
+                            "EaClip 已接收复制请求。请核对草稿或宿主提示，尚未确认保存。"
+                        } else if verb.opens_draft() {
                             "EaClip 已接受草稿请求，请在收藏窗口核对后保存。"
                         } else {
                             "EaClip 已接受窗口命令。"
@@ -812,6 +814,7 @@ mod tests {
             Verb::CollectSelection,
             Verb::CollectPage,
             Verb::SavePageLink,
+            Verb::CollectCopy,
         ] {
             let error = executor.submit_eaclip(42, verb, None).err().unwrap();
             assert!(error.contains("原窗口"));

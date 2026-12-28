@@ -111,6 +111,7 @@ fn isolated_eaclip_search() {
                 ("文件菜单", Verb::FileMenu),
                 ("wjcd", Verb::FileMenu),
                 ("wysc", Verb::SavePageLink),
+                ("fzsc", Verb::CollectCopy),
             ] {
                 search.update(cx, |v, w, cx| v.fill_query(term.to_owned(), w, cx)).unwrap();
                 search.update(cx, |v, _, _| {

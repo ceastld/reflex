@@ -197,7 +197,16 @@ fn browser_hint(code: &str, effect: Option<&str>) -> &'static str {
 }
 
 fn host_hint(verb: Verb, error: &str) -> &'static str {
+    use eaclip::collect_copy;
     match error {
+        collect_copy::UNSAFE => collect_copy::UNSAFE,
+        collect_copy::FOCUS => collect_copy::FOCUS,
+        collect_copy::BUSY => collect_copy::BUSY,
+        collect_copy::HOST_VERSION => collect_copy::HOST_VERSION,
+        collect_copy::EMPTY => collect_copy::EMPTY,
+        eaclip::UNCONFIRMED | eaclip::INCOMPATIBLE if verb == Verb::CollectCopy => {
+            "复制结果未知，请检查剪贴板和 EaClip 提示，未重复提交。"
+        }
         eaclip::UNCONFIRMED => "EaClip 未确认结果，未重复提交。",
         eaclip::ACCESS_DENIED => "请检查 EaClip 的本机访问权限。",
         eaclip::INCOMPATIBLE => "请检查 EaClip 版本是否支持这个动作。",

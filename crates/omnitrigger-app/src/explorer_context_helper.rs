@@ -136,7 +136,7 @@ pub(crate) fn read(
     read_context(target, token, deadline, false)
 }
 
-/// 仅供内置文件菜单读取原桌面选区，不向脚本开放，也不回退到资源管理器。
+/// 供内置文件菜单与复制选区收藏核对原生桌面选区，不向脚本开放，不回退到其他窗口。
 #[cfg(windows)]
 pub(crate) fn read_desktop_file_menu(
     target: &omnitrigger_windows::ScriptTarget,

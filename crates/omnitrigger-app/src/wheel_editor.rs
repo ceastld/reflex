@@ -1667,7 +1667,8 @@ impl Workspace {
                 Verb::SavePageLink => 0,
                 Verb::CollectPage => 1,
                 Verb::CollectSelection => 2,
-                _ => 3,
+                Verb::CollectCopy => 3,
+                _ => 4,
             });
         }
         for (index, verb) in verbs.into_iter().enumerate() {
@@ -1693,9 +1694,9 @@ impl Workspace {
                 el.child(caption("本档仅支持文本历史和历史筛选，不连接日常 EaClip。"))
             })
             .when(ready && !self.test_data, |el| {
-                el.child(caption(
-                    "Chrome 普通网页可存为链接，“网页收藏”则生成文字草稿。书签菜单需扩展的书签权限。",
-                ))
+                let warning = caption("“选中收藏”只读文字。“复制选区收藏”发送 Ctrl+C，会改写剪贴板。");
+                el.child(warning.text_color(rgb(theme::RECORD)))
+                    .child(caption("Chrome 普通网页可存为链接，“网页收藏”则生成文字草稿。书签菜单需扩展的书签权限。"))
             })
     }
 

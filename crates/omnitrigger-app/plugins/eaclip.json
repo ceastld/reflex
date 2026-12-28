@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "hostApiVersion": 1,
   "id": "eaclip",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "name": "EaClip",
-  "description": "在本机使用 EaClip 的剪贴板、搜索、菜单、文字和网页链接收藏。",
+  "description": "在本机使用 EaClip 的剪贴板、搜索、菜单、选区和网页链接收藏。",
   "settings": [],
   "actions": [
     {
@@ -160,6 +160,20 @@
       "runner": { "kind": "eaclip", "verb": "save-page-link" },
       "concurrency": { "group": "link", "maxRunning": 1, "onBusy": "reject" },
       "effects": ["browser_page_read", "favorite_tree_read", "favorite_link_write"]
+    },
+    {
+      "id": "collect-copy",
+      "version": 1,
+      "title": "复制选区收藏",
+      "description": "EaClip 向前台应用发送 Ctrl+C，会改写剪贴板。按应用提供的格式生成收藏草稿，可含文件、图片或富文本。需手动核对保存。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 89 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "collect-copy" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["selection_read", "keyboard_input", "clipboard_write", "favorite_draft"]
     }
   ]
 }

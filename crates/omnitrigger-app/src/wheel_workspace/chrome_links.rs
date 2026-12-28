@@ -14,12 +14,16 @@ pub(crate) const SAVE_LINK_HINT: &str =
     "通过连接器读取 Chrome 普通网页。在 Reflex 核对标题、网址和收藏文件夹，点“保存链接”才写入 EaClip。";
 pub(crate) const PAGE_TEXT_HINT: &str =
     "通过连接器将 Chrome 普通网页标题和网址交给 EaClip，作为文字草稿手动保存。";
+pub(crate) const COLLECT_COPY_HINT: &str =
+    "EaClip 发送 Ctrl+C，会改写剪贴板。按应用提供的格式生成草稿，需在 EaClip 确认保存。终端等应用不可用。";
 
 pub(crate) fn eaclip_hint(verb: Verb) -> Option<&'static str> {
     match verb {
         Verb::Bookmarks => Some(BOOKMARK_HINT),
         Verb::CollectPage => Some(PAGE_TEXT_HINT),
         Verb::SavePageLink => Some(SAVE_LINK_HINT),
+        Verb::CollectSelection => Some("只读取选中的文字，不改写剪贴板。在 EaClip 核对后保存。"),
+        Verb::CollectCopy => Some(COLLECT_COPY_HINT),
         _ => None,
     }
 }
@@ -215,6 +219,7 @@ mod tests {
         }
         for verb in [
             Verb::CollectSelection,
+            Verb::CollectCopy,
             Verb::FileMenu,
             Verb::SearchFavorites,
         ] {

@@ -400,7 +400,6 @@ fn eaclip_summary(verb: Verb) -> &'static str {
         Verb::OpenFavorites => "打开 EaClip 收藏页并聚焦搜索框，可能沿用上次的文件夹",
         Verb::FileMenu => "打开 EaClip 文件菜单，在资源管理器或 Windows 桌面会附带选中路径",
         Verb::Reopen => "按 EaClip 偏好设置中的默认方式重开",
-        Verb::CollectSelection => "将选中文本交给 EaClip，核对后保存",
         _ => chrome_links::eaclip_hint(verb).unwrap_or_else(|| verb.wheel_label()),
     }
 }
@@ -1491,6 +1490,7 @@ mod tests {
             ("书签菜单", Verb::Bookmarks),
             ("重开", Verb::Reopen),
             ("选中收藏", Verb::CollectSelection),
+            ("复制选区收藏", Verb::CollectCopy),
             ("网页收藏", Verb::CollectPage),
             ("收藏网页链接", Verb::SavePageLink),
         ] {

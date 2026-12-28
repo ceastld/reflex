@@ -210,6 +210,10 @@ pub use standard_edit::{
 };
 
 #[cfg(windows)]
+mod copy_focus;
+#[cfg(windows)]
+pub use copy_focus::{CopyFocus, CopyFocusError};
+#[cfg(windows)]
 mod script_target;
 mod shortcut;
 #[cfg(windows)]

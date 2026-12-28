@@ -149,6 +149,7 @@ pub(crate) fn read_text(
 pub(crate) enum FileUse {
     Search,
     FileMenu,
+    CopyDraft,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -169,8 +170,11 @@ fn file_source(
     }
     match (usage, role) {
         (_, WindowRole::Application) => Ok(Some(FileSource::Folder)),
-        (FileUse::FileMenu, WindowRole::Desktop) => Ok(Some(FileSource::Desktop)),
+        (FileUse::FileMenu | FileUse::CopyDraft, WindowRole::Desktop) => {
+            Ok(Some(FileSource::Desktop))
+        }
         (FileUse::FileMenu, WindowRole::Unknown) => Err("无法确认文件菜单的原窗口。"),
+        (FileUse::CopyDraft, WindowRole::Unknown) => Err("无法确认选区所在的原窗口。"),
         _ => Ok(None),
     }
 }
@@ -485,10 +489,10 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_file_menu_reads_native_desktop_and_never_guesses_an_unknown_shell_window() {
+    fn desktop_access_is_limited_to_file_menu_and_explicit_copy_drafts() {
         use omnitrigger_core::WindowRole::{Application, Desktop, Taskbar, Unknown};
-        use FileUse::{FileMenu, Search};
-        for usage in [FileMenu, Search] {
+        use FileUse::{CopyDraft, FileMenu, Search};
+        for usage in [FileMenu, CopyDraft, Search] {
             assert_eq!(
                 file_source(usage, "Explorer.EXE", Application),
                 Ok(Some(FileSource::Folder))
@@ -502,6 +506,11 @@ mod tests {
             Ok(Some(FileSource::Desktop))
         );
         assert!(file_source(FileMenu, "explorer.exe", Unknown).is_err());
+        assert_eq!(
+            file_source(CopyDraft, "explorer.exe", Desktop),
+            Ok(Some(FileSource::Desktop))
+        );
+        assert!(file_source(CopyDraft, "explorer.exe", Unknown).is_err());
         assert_eq!(file_source(Search, "explorer.exe", Desktop), Ok(None));
         assert_eq!(file_source(Search, "explorer.exe", Unknown), Ok(None));
     }

@@ -62,18 +62,36 @@ pub(crate) fn options(params: Value) -> Result<ReadOptions, ActionError> {
     }
     Ok(value)
 }
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Request {
-    v: u8,
     budget_ms: u32,
     target: Value,
-    overflow: Overflow,
-    #[serde(
-        default = "default_max_units",
-        skip_serializing_if = "is_default_max_units"
-    )]
-    max_utf16_units: u32,
+    operation: Operation,
+}
+
+enum Operation {
+    Read(ReadOptions),
+    CopyFocus { require_nonempty_text: bool },
+}
+
+// 内置动作的焦点核对没有任何文本读取选项。两个协议分支不接受混用。
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum WireRequest {
+    Read {
+        v: u8,
+        budget_ms: u32,
+        target: Value,
+        overflow: Overflow,
+        #[serde(default = "default_max_units")]
+        max_utf16_units: u32,
+    },
+    CopyFocus {
+        v: u8,
+        budget_ms: u32,
+        target: Value,
+        verify_copy_focus: bool,
+        require_nonempty_text: bool,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -90,6 +108,11 @@ enum Reply {
         max_utf16_units: u32,
         text: String,
         truncated: bool,
+    },
+    CopyFocus {
+        v: u8,
+        target: Value,
+        require_nonempty_text: bool,
     },
     Error {
         v: u8,
@@ -151,16 +174,7 @@ fn decode_with_limit(
     if !(1..=MAX_SELECTION_UTF16_UNITS as u32).contains(&requested_limit) {
         return Err(fault("invalid_response"));
     }
-    // capture_process_if仅在Job收尾成功后交付Captured；所有失败无部分输出。
-    if captured.code != 0
-        || !captured.stderr.is_empty()
-        || captured.stdout.len() > reply_limit(requested_limit)
-    {
-        return Err(fault("selection_helper_failed"));
-    }
-    let reply: Reply =
-        serde_json::from_str(&captured.stdout).map_err(|_| fault("invalid_response"))?;
-    match reply {
+    match checked_reply(captured, reply_limit(requested_limit))? {
         Reply::Ok {
             v: 2,
             target,
@@ -178,9 +192,64 @@ fn decode_with_limit(
         {
             Ok(json!({"text":text,"truncated":truncated}))
         }
-        Reply::Error { v: 2, code } if read_code(&code) => Err(fault(&code)),
         _ => Err(fault("invalid_response")),
     }
+}
+#[cfg(any(windows, test))]
+fn checked_reply(
+    captured: omnitrigger_windows::ProcessCaptureResult,
+    limit: usize,
+) -> Result<Reply, ActionError> {
+    // capture_process_if仅在Job收尾成功后交付Captured；所有失败无部分输出。
+    if captured.code != 0 || !captured.stderr.is_empty() || captured.stdout.len() > limit {
+        return Err(fault("selection_helper_failed"));
+    }
+    let reply: Reply =
+        serde_json::from_str(&captured.stdout).map_err(|_| fault("invalid_response"))?;
+    match reply {
+        Reply::Error { v: 2, code } if read_code(&code) => Err(fault(&code)),
+        other => Ok(other),
+    }
+}
+#[cfg(any(windows, test))]
+fn decode_copy_focus(
+    captured: omnitrigger_windows::ProcessCaptureResult,
+    expected: &Value,
+    require_nonempty_text: bool,
+) -> Result<(), ActionError> {
+    match checked_reply(captured, 2048)? {
+        Reply::CopyFocus {
+            v: 2,
+            target,
+            require_nonempty_text: checked,
+        } if target == *expected && checked == require_nonempty_text => Ok(()),
+        _ => Err(fault("invalid_response")),
+    }
+}
+
+/// 只核对原窗口中的焦点和可选的非空范围，不读取正文，不向脚本提供此入口。
+#[cfg(windows)]
+pub(crate) fn verify_copy_focus(
+    target: &ScriptTarget,
+    token: &CancellationToken,
+    require_nonempty_text: bool,
+) -> Result<(), ActionError> {
+    let (captured, context, end) = crate::read_once_helper::capture(
+        target,
+        token,
+        None,
+        FLAG,
+        "selection",
+        fault,
+        |target, budget_ms| {
+            json!({
+                "v":2,"budget_ms":budget_ms,"target":target,
+                "verify_copy_focus":true,"require_nonempty_text":require_nonempty_text
+            })
+        },
+    )?;
+    decode_copy_focus(captured, &context, require_nonempty_text)?;
+    crate::read_once_helper::check_live(target, token, end).map_err(fault)
 }
 
 /// 父进程：仅启动自己的同一exe内部入口，复用创建期Job关联/非阻塞采集/有界收尾。
@@ -227,30 +296,58 @@ fn parse(args: &[String]) -> Option<Result<Request, ()>> {
     }) {
         return None;
     }
-    if args.len() != 3 || args[1] != FLAG || args[2].len() > MAX_REQUEST {
+    if args.len() != 3
+        || args[1] != FLAG
+        || args[2].len() > MAX_REQUEST
+        || !args[2].trim_start().starts_with('{')
+    {
         return Some(Err(()));
     }
-    Some(
-        serde_json::from_str::<Request>(&args[2])
-            .map_err(|_| ())
-            .and_then(|request| {
-                if request.v != 2
-                    || !(1..=MAX_MS as u32).contains(&request.budget_ms)
-                    || !(1..=MAX_SELECTION_UTF16_UNITS as u32).contains(&request.max_utf16_units)
-                {
-                    Err(())
-                } else {
-                    Ok(request)
-                }
+    let (budget_ms, target, operation) = match serde_json::from_str::<WireRequest>(&args[2]) {
+        Ok(WireRequest::Read {
+            v: 2,
+            budget_ms,
+            target,
+            overflow,
+            max_utf16_units,
+        }) if (1..=MAX_SELECTION_UTF16_UNITS as u32).contains(&max_utf16_units) => (
+            budget_ms,
+            target,
+            Operation::Read(ReadOptions {
+                overflow,
+                max_utf16_units,
             }),
-    )
+        ),
+        Ok(WireRequest::CopyFocus {
+            v: 2,
+            budget_ms,
+            target,
+            verify_copy_focus: true,
+            require_nonempty_text,
+        }) => (
+            budget_ms,
+            target,
+            Operation::CopyFocus {
+                require_nonempty_text,
+            },
+        ),
+        _ => return Some(Err(())),
+    };
+    if !(1..=MAX_MS as u32).contains(&budget_ms) {
+        return Some(Err(()));
+    }
+    Some(Ok(Request {
+        budget_ms,
+        target,
+        operation,
+    }))
 }
 fn emit(reply: Reply) -> i32 {
     let limit = match &reply {
         Reply::Ok {
             max_utf16_units, ..
         } => reply_limit(*max_utf16_units),
-        Reply::Error { .. } => 2048,
+        Reply::CopyFocus { .. } | Reply::Error { .. } => 2048,
     };
     let Ok(mut bytes) = serde_json::to_vec(&reply) else {
         return 2;
@@ -304,10 +401,25 @@ fn child(request: Request) -> Reply {
     let Ok(target) = ScriptTarget::from_snapshot(snapshot) else {
         return fail("target_changed");
     };
+    let options = match request.operation {
+        Operation::Read(options) => options,
+        Operation::CopyFocus {
+            require_nonempty_text,
+        } => {
+            return match target.verify_copy_focus_if(end, require_nonempty_text) {
+                Ok(()) => Reply::CopyFocus {
+                    v: 2,
+                    target: request.target,
+                    require_nonempty_text,
+                },
+                Err(error) => fail(error.code()),
+            };
+        }
+    };
     let result = target.read_selection_text_with_limit_if(
         end,
-        request.overflow.platform(),
-        request.max_utf16_units as usize,
+        options.overflow.platform(),
+        options.max_utf16_units as usize,
         || {
             if Instant::now() >= end {
                 Err(SelectionReadError::Timeout)
@@ -320,8 +432,8 @@ fn child(request: Request) -> Reply {
         Ok(value) => Reply::Ok {
             v: 2,
             target: request.target,
-            overflow: request.overflow,
-            max_utf16_units: request.max_utf16_units,
+            overflow: options.overflow,
+            max_utf16_units: options.max_utf16_units,
             text: value.text,
             truncated: value.truncated,
         },
@@ -372,6 +484,78 @@ mod selection_helper_protocol_tests {
     }
     fn reply(text: &str, mode: Overflow, truncated: bool) -> Value {
         json!({"status":"ok","v":2,"target":expected(),"overflow":mode,"text":text,"truncated":truncated})
+    }
+    #[test]
+    fn copy_focus_is_private_and_cannot_request_a_text_read() {
+        let mut request =
+            json!({"v":2,"budget_ms":2000,"target":expected(),"verify_copy_focus":true});
+        let parse_request =
+            |v: &Value| parse(&["self.exe".into(), FLAG.into(), v.to_string()]).unwrap();
+        assert!(parse_request(&request).is_err());
+        for required in [false, true] {
+            request["require_nonempty_text"] = json!(required);
+            assert!(matches!(parse_request(&request).unwrap().operation,
+                Operation::CopyFocus { require_nonempty_text } if require_nonempty_text == required));
+        }
+        for option in ["verify_copy_focus", "require_nonempty_text"] {
+            assert!(options(json!({ (option):true })).is_err());
+        }
+        for (key, value) in [
+            ("verify_copy_focus", json!(false)),
+            ("verify_copy_focus", Value::Null),
+            ("require_nonempty_text", Value::Null),
+            ("require_nonempty_text", json!(1)),
+            ("overflow", json!("reject")),
+            ("max_utf16_units", json!(128)),
+            ("budget_ms", json!(0)),
+            ("budget_ms", json!(2001)),
+            ("v", json!(1)),
+        ] {
+            let mut bad = request.clone();
+            bad[key] = value;
+            assert!(parse_request(&bad).is_err());
+        }
+    }
+    #[test]
+    fn focus_reply_requires_clean_exit_exact_target_and_no_content() {
+        let target = expected();
+        let mut ok = json!({"status":"copy_focus","v":2,"target":target});
+        assert!(decode_copy_focus(captured(ok.clone()), &target, false).is_err());
+        for required in [false, true] {
+            ok["require_nonempty_text"] = json!(required);
+            decode_copy_focus(captured(ok.clone()), &target, required).unwrap();
+            assert!(decode_copy_focus(captured(ok.clone()), &target, !required).is_err());
+        }
+        assert!(decode(captured(ok.clone()), &target, Overflow::Reject).is_err());
+        let decode_focus = |data| decode_copy_focus(data, &target, true);
+        for bad in [
+            reply("", Overflow::Reject, false),
+            json!({"status":"copy_focus","v":2,"target":{},"require_nonempty_text":true}),
+            json!({"status":"copy_focus","v":1,"target":target,"require_nonempty_text":true}),
+            json!({"status":"copy_focus","v":2,"target":target,"require_nonempty_text":true,"text":"private"}),
+            json!({"status":"error","v":2,"code":"private"}),
+        ] {
+            let error = decode_focus(captured(bad)).unwrap_err();
+            assert_eq!(error.code, "invalid_response");
+            assert!(!error.message.contains("private"));
+        }
+        for code in [
+            "selection_empty",
+            "selection_multiple",
+            "selection_protected",
+            "target_changed",
+            "selection_changed",
+            "timeout",
+        ] {
+            let error = captured(json!({"status":"error","v":2,"code":code}));
+            assert_eq!(decode_focus(error).unwrap_err().code, code);
+        }
+        let mut failed = captured(ok.clone());
+        failed.code = 2;
+        assert!(decode_focus(failed).is_err());
+        let mut noisy = captured(ok);
+        noisy.stderr = "private".into();
+        assert!(decode_focus(noisy).is_err());
     }
     #[test]
     fn default_reject_explicit_truncate_and_unknown_options_are_strict() {

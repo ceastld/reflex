@@ -33,6 +33,32 @@ fn host(id: u64, invocation_id: u64, outcome: ExecutionOutcome) -> ExecutionEven
 }
 
 #[test]
+fn copy_draft_rejections_keep_only_the_sanitized_reason() {
+    use eaclip::collect_copy::{BUSY, EMPTY, FOCUS, HOST_VERSION, UNSAFE};
+    let mut pending = Pending::default();
+    for (error, hint) in [
+        (BUSY, BUSY),
+        (EMPTY, EMPTY),
+        (FOCUS, FOCUS),
+        (HOST_VERSION, HOST_VERSION),
+        (UNSAFE, UNSAFE),
+        (eaclip::UNCONFIRMED, "复制结果未知"),
+        (eaclip::INCOMPATIBLE, "复制结果未知"),
+        (PRIVATE, "请检查原窗口"),
+    ] {
+        pending.host_accepted(7, 34, Verb::CollectCopy, Wheel);
+        let reply = host(7, 34, HostReply(Err(error.into())));
+        check(
+            pending.host_reply(&reply).unwrap(),
+            Wheel,
+            "复制选区收藏",
+            hint,
+        );
+        assert!(pending.host_reply(&reply).is_none());
+    }
+}
+
+#[test]
 fn same_id_across_executors_and_rejections_keep_the_accepted_sources() {
     let mut pending = Pending::default();
     pending.browser_accepted(7, BrowserCall::new(&CopyUrl, Wheel).unwrap());

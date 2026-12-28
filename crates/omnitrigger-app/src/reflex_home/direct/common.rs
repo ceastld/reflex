@@ -12,16 +12,30 @@ enum Kind {
     Search,
     Links,
     Bookmarks,
+    CollectCopy,
 }
 
 impl Kind {
-    const ALL: [Self; 3] = [Self::Search, Self::Links, Self::Bookmarks];
+    const ALL: [Self; 4] = [
+        Self::Search,
+        Self::Links,
+        Self::Bookmarks,
+        Self::CollectCopy,
+    ];
 
-    fn label(self) -> &'static str {
+    fn source_label(self) -> &'static str {
         match self {
             Self::Search => "搜索选中",
             Self::Links => "打开网页",
             Self::Bookmarks => Verb::Bookmarks.wheel_label(),
+            Self::CollectCopy => "选中收藏",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::CollectCopy => "选中收藏 → 复制选区收藏",
+            _ => self.source_label(),
         }
     }
 
@@ -30,6 +44,7 @@ impl Kind {
             Self::Search => ActionSpec::Selection(site.action()),
             Self::Links => ActionSpec::Selection(SelectionAction::OpenLinks {}),
             Self::Bookmarks => direct(Verb::Bookmarks),
+            Self::CollectCopy => direct(Verb::CollectCopy),
         }
     }
 }
@@ -45,15 +60,15 @@ pub(in crate::reflex_home) struct Batch {
     source: Rc<WheelDefinition>,
     cells: Rc<[Cell]>,
     layouts: Vec<bool>,
-    kinds: [bool; 3],
+    kinds: [bool; Kind::ALL.len()],
     site: SearchSite,
 }
 
 impl Batch {
     fn new(wheel: &WheelDefinition) -> Option<Self> {
         let mut ids = HashMap::new();
-        let mut origins = [None; 3];
-        let mut ambiguous = [false; 3];
+        let mut origins = [None; Kind::ALL.len()];
+        let mut ambiguous = [false; Kind::ALL.len()];
         let mut cells = Vec::new();
         let mut layouts = Vec::new();
         for (layout, (process, slots)) in std::iter::once((None, &wheel.slots))
@@ -72,7 +87,10 @@ impl Batch {
                 if slot.scene.is_some() {
                     continue;
                 }
-                let Some(kind) = Kind::ALL.into_iter().find(|k| slot.label == k.label()) else {
+                let Some(kind) = Kind::ALL
+                    .into_iter()
+                    .find(|k| slot.label == k.source_label())
+                else {
                     continue;
                 };
                 let Some(id) = legacy_id(&slot.action) else {
@@ -102,7 +120,7 @@ impl Batch {
             source: Rc::new(wheel.clone()),
             cells: cells.into(),
             layouts,
-            kinds: [true, true, false],
+            kinds: [true, true, false, false],
             // 仅本次迁移草稿使用，普通新建动作的默认站点不变。
             site: SearchSite::GoogleHk,
         })
@@ -125,8 +143,8 @@ impl Batch {
             .filter(|cell| self.layouts[cell.layout] && self.kinds[cell.kind as usize])
     }
 
-    fn counts(&self) -> [usize; 3] {
-        let mut counts = [0; 3];
+    fn counts(&self) -> [usize; Kind::ALL.len()] {
+        let mut counts = [0; Kind::ALL.len()];
         for cell in self.chosen() {
             counts[cell.kind as usize] += 1;
         }
@@ -135,8 +153,8 @@ impl Batch {
 
     fn check(&self, unavailable: impl Fn(&ActionSpec) -> Option<String>) -> Result<(), String> {
         let counts = self.counts();
-        if counts == [0; 3] {
-            return Err("请至少选择一个有对应动作的布局。".into());
+        if counts == [0; Kind::ALL.len()] {
+            return Err("请选择布局，并开启至少一项该布局中的操作。".into());
         }
         for kind in Kind::ALL {
             if counts[kind as usize] > 0 {

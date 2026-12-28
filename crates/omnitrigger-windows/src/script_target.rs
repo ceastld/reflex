@@ -311,7 +311,124 @@ use crate::selection_text::{
 };
 use crate::{SelectionOverflow, SelectionReadError, SelectionTextSnapshot};
 
+// 嵌入式终端的顶层进程可能是编辑器或浏览器。只看类元数据，绝不读取名称或值。
+fn copy_editor_class(class: &[u16]) -> Result<bool, SelectionReadError> {
+    if class.len() > 1024 || class.contains(&0) {
+        return Err(SelectionReadError::Unavailable);
+    }
+    let class = String::from_utf16(class).map_err(|_| SelectionReadError::Unavailable)?;
+    let class = class.to_ascii_lowercase();
+    if [
+        "xterm",
+        "terminal",
+        "termcontrol",
+        "console",
+        "cascadia_hosting_window_class",
+        "conemu",
+        "mintty",
+        "password",
+    ]
+    .into_iter()
+    .any(|marker| class.contains(marker))
+        || class == "putty"
+    {
+        return Err(SelectionReadError::Protected);
+    }
+    Ok(["edit", "textbox", "textarea", "textinput", "scintilla"]
+        .into_iter()
+        .any(|marker| class.contains(marker)))
+}
+
+// 文档和列表等控件可能只提供默认的非密码状态。编辑或未知控件必须明确给出 false。
+fn requires_password_flag(
+    control: windows::Win32::UI::Accessibility::UIA_CONTROLTYPE_ID,
+    editor: bool,
+) -> bool {
+    use windows::Win32::UI::Accessibility::{
+        UIA_DataGridControlTypeId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
+        UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_ListControlTypeId,
+        UIA_ListItemControlTypeId, UIA_TextControlTypeId, UIA_TreeItemControlTypeId,
+    };
+    editor
+        || ![
+            UIA_DocumentControlTypeId,
+            UIA_ImageControlTypeId,
+            UIA_TextControlTypeId,
+            UIA_HyperlinkControlTypeId,
+            UIA_ListControlTypeId,
+            UIA_ListItemControlTypeId,
+            UIA_DataGridControlTypeId,
+            UIA_DataItemControlTypeId,
+            UIA_TreeItemControlTypeId,
+        ]
+        .contains(&control)
+}
+
+#[derive(Clone, Copy)]
+enum FocusCheck {
+    Copy {
+        require_nonempty_text: bool,
+    },
+    Read {
+        overflow: SelectionOverflow,
+        max_utf16_units: usize,
+        request_units: i32,
+    },
+}
+
+impl FocusCheck {
+    // 唯有明确读取文本的请求可以调用 GetText，复制只比较范围端点。
+    fn read_units(self, has_text: bool) -> Option<i32> {
+        match self {
+            Self::Read { request_units, .. } if has_text => Some(request_units),
+            _ => None,
+        }
+    }
+
+    fn finish(
+        self,
+        has_text: bool,
+        raw: &[u16],
+    ) -> Result<Option<SelectionTextSnapshot>, SelectionReadError> {
+        match self {
+            Self::Copy {
+                require_nonempty_text: true,
+            } if !has_text => Err(SelectionReadError::Empty),
+            Self::Copy { .. } => Ok(None),
+            Self::Read {
+                overflow,
+                max_utf16_units,
+                ..
+            } => selection_text_with_limit(raw, overflow, max_utf16_units).map(Some),
+        }
+    }
+}
+
 impl ScriptTarget {
+    /// 复制前核对焦点。可要求单一非空范围，但不读取正文或剪贴板。
+    pub fn verify_copy_focus_if(
+        &self,
+        deadline: std::time::Instant,
+        require_nonempty_text: bool,
+    ) -> Result<(), SelectionReadError> {
+        let result = self.inspect_focus(
+            deadline,
+            FocusCheck::Copy {
+                require_nonempty_text,
+            },
+            || {
+                if std::time::Instant::now() >= deadline {
+                    return Err(SelectionReadError::Timeout);
+                }
+                Ok(())
+            },
+        )?;
+        match result {
+            None => Ok(()),
+            Some(_) => Err(SelectionReadError::InvalidResponse),
+        }
+    }
+
     /// 只读取原前台目标中当前UIA焦点元素的单一TextPattern选区。
     /// 不做父节点pattern发现、整篇读取、模拟复制、剪贴板访问或焦点设置。
     pub fn read_selection_text_if(
@@ -334,9 +451,27 @@ impl ScriptTarget {
         deadline: std::time::Instant,
         overflow: SelectionOverflow,
         max_utf16_units: usize,
-        mut check: impl FnMut() -> Result<(), SelectionReadError>,
+        check: impl FnMut() -> Result<(), SelectionReadError>,
     ) -> Result<SelectionTextSnapshot, SelectionReadError> {
         let request_units = selection_request_units(max_utf16_units)?;
+        self.inspect_focus(
+            deadline,
+            FocusCheck::Read {
+                overflow,
+                max_utf16_units,
+                request_units,
+            },
+            check,
+        )?
+        .ok_or(SelectionReadError::InvalidResponse)
+    }
+
+    fn inspect_focus(
+        &self,
+        deadline: std::time::Instant,
+        mode: FocusCheck,
+        mut check: impl FnMut() -> Result<(), SelectionReadError>,
+    ) -> Result<Option<SelectionTextSnapshot>, SelectionReadError> {
         use windows::{
             core::Result as WinResult,
             Win32::{
@@ -409,8 +544,16 @@ impl ScriptTarget {
         let walker = provider(&mut guard, || unsafe { automation.RawViewWalker() })?;
         let mut current: IUIAutomationElement = focused.clone();
         let mut owned = false;
+        let mut editor = false;
         // 只走当前焦点到原窗口的祖先链验证归属，不枚举子树或读取节点文本属性。
         for depth in 0..=32 {
+            if matches!(mode, FocusCheck::Copy { .. }) {
+                let class = provider(&mut guard, || unsafe { current.CurrentClassName() })?;
+                editor |= copy_editor_class(&class)?;
+                if provider(&mut guard, || unsafe { current.CurrentIsPassword() })?.as_bool() {
+                    return Err(SelectionReadError::Protected);
+                }
+            }
             if provider(&mut guard, || unsafe {
                 automation.CompareElements(&root, &current)
             })?
@@ -427,7 +570,43 @@ impl ScriptTarget {
         if !owned {
             return Err(SelectionReadError::TargetChanged);
         }
-        if provider(&mut guard, || unsafe { focused.CurrentIsPassword() })?.as_bool() {
+        if let FocusCheck::Copy {
+            require_nonempty_text,
+        } = mode
+        {
+            use windows::Win32::{
+                System::Variant::VT_BOOL, UI::Accessibility::UIA_IsPasswordPropertyId,
+            };
+            let control = provider(&mut guard, || unsafe { focused.CurrentControlType() })?;
+            if requires_password_flag(control, editor) {
+                let password = provider(&mut guard, || unsafe {
+                    focused.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)
+                })?;
+                if password.vt() != VT_BOOL {
+                    return Err(SelectionReadError::Unavailable);
+                }
+                if bool::try_from(&password).map_err(|_| SelectionReadError::Unavailable)? {
+                    return Err(SelectionReadError::Protected);
+                }
+            }
+            let after = provider(&mut guard, || unsafe { automation.GetFocusedElement() })?;
+            let unchanged = provider(&mut guard, || unsafe {
+                automation.CompareElements(&after, &focused)
+            })?
+            .as_bool();
+            if !unchanged
+                || !provider(&mut guard, || unsafe { after.CurrentHasKeyboardFocus() })?.as_bool()
+            {
+                return Err(SelectionReadError::SelectionChanged);
+            }
+            if provider(&mut guard, || unsafe { after.CurrentIsPassword() })?.as_bool() {
+                return Err(SelectionReadError::Protected);
+            }
+            if !require_nonempty_text {
+                guard()?;
+                return Ok(None);
+            }
+        } else if provider(&mut guard, || unsafe { focused.CurrentIsPassword() })?.as_bool() {
             return Err(SelectionReadError::Protected);
         }
         let pattern: IUIAutomationTextPattern = provider(&mut guard, || unsafe {
@@ -440,7 +619,7 @@ impl ScriptTarget {
         }
         let ranges = provider(&mut guard, || unsafe { pattern.GetSelection() })?;
         if !selection_has_range(provider(&mut guard, || unsafe { ranges.Length() })?)? {
-            // 成功确认无选区；再次核验焦点及零范围，再交付空成功值。没有文本读取。
+            // 再次核验焦点及零范围。读取文本时交付空值，编辑器复制时拒绝。
             let after = provider(&mut guard, || unsafe { automation.GetFocusedElement() })?;
             if !provider(&mut guard, || unsafe {
                 automation.CompareElements(&after, &focused)
@@ -454,7 +633,7 @@ impl ScriptTarget {
                 return Err(SelectionReadError::SelectionChanged);
             }
             guard()?;
-            return selection_text_with_limit(&[], overflow, max_utf16_units);
+            return mode.finish(false, &[]);
         }
         let range = provider(&mut guard, || unsafe { ranges.GetElement(0) })?;
         let has_text = selection_range_has_text(provider(&mut guard, || unsafe {
@@ -472,7 +651,7 @@ impl ScriptTarget {
         {
             return Err(SelectionReadError::SelectionChanged);
         }
-        let raw = if has_text {
+        let raw = if let Some(request_units) = mode.read_units(has_text) {
             // 仅非退化范围请求“上限+1”；GetText失败返回错误，绝不转换为空文本。
             let wait = wait_ms()?;
             provider(&mut guard, || unsafe {
@@ -509,9 +688,25 @@ impl ScriptTarget {
                 return Err(SelectionReadError::SelectionChanged);
             }
         }
-        // windows-strings0.4.2 BSTR Deref<Target=[u16]>，长度来自SysStringLen。
-        let result =
-            selection_text_with_limit(raw.as_deref().unwrap_or(&[]), overflow, max_utf16_units)?;
+        if matches!(mode, FocusCheck::Copy { .. }) {
+            // 部分 UIA 提供程序返回可变范围。端点一致后仍需检查范围没有退化。
+            let nonempty = selection_range_has_text(provider(&mut guard, || unsafe {
+                latest.CompareEndpoints(
+                    TextPatternRangeEndpoint_Start,
+                    &latest,
+                    TextPatternRangeEndpoint_End,
+                )
+            })?)?;
+            if nonempty != has_text
+                || !provider(&mut guard, || unsafe { focused.CurrentHasKeyboardFocus() })?.as_bool()
+            {
+                return Err(SelectionReadError::SelectionChanged);
+            }
+            if provider(&mut guard, || unsafe { focused.CurrentIsPassword() })?.as_bool() {
+                return Err(SelectionReadError::Protected);
+            }
+        }
+        let result = mode.finish(has_text, raw.as_deref().unwrap_or(&[]))?;
         guard()?;
         Ok(result)
     }
@@ -526,6 +721,89 @@ mod tests {
             CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
         },
     };
+
+    #[test]
+    fn copy_checks_only_range_presence_even_for_surrogate_pairs() {
+        let check = FocusCheck::Copy {
+            require_nonempty_text: true,
+        };
+        for order in [0, -1, -3] {
+            // UIA 的比较值仅表达先后关系，不需要取得 “a😀” 的 UTF-16 前缀。
+            let has_text = selection_range_has_text(order).unwrap();
+            assert_eq!(check.read_units(has_text), None);
+            assert_eq!(
+                check.finish(has_text, &[]),
+                if has_text {
+                    Ok(None)
+                } else {
+                    Err(SelectionReadError::Empty)
+                }
+            );
+        }
+        assert_eq!(
+            check.finish(selection_has_range(0).unwrap(), &[]),
+            Err(SelectionReadError::Empty)
+        );
+        assert_eq!(selection_has_range(2), Err(SelectionReadError::Multiple));
+        let focus = FocusCheck::Copy {
+            require_nonempty_text: false,
+        };
+        assert_eq!(focus.read_units(true), None);
+        assert_eq!(focus.finish(false, &[]), Ok(None));
+        let read = FocusCheck::Read {
+            overflow: SelectionOverflow::Reject,
+            max_utf16_units: 3,
+            request_units: 4,
+        };
+        assert_eq!(read.read_units(true), Some(4));
+        assert_eq!(read.read_units(false), None);
+        let raw: Vec<_> = "a😀".encode_utf16().collect();
+        assert_eq!(read.finish(true, &raw).unwrap().unwrap().text, "a😀");
+    }
+
+    #[test]
+    fn copy_focus_blocks_terminal_and_password_classes_at_any_depth() {
+        let classify = |class: &str| copy_editor_class(&class.encode_utf16().collect::<Vec<_>>());
+        for class in [
+            "xTerm-helper-textarea",
+            "Microsoft.Terminal.TermControl",
+            "TermControl",
+            "ConsoleWindowClass",
+            "CASCADIA_HOSTING_WINDOW_CLASS",
+            "PuTTY",
+            "PasswordBox",
+        ] {
+            assert_eq!(classify(class), Err(SelectionReadError::Protected));
+        }
+        for class in [&[0u16][..], &[0xd800], &[65; 1025]] {
+            assert_eq!(
+                copy_editor_class(class),
+                Err(SelectionReadError::Unavailable)
+            );
+        }
+        assert_eq!(classify("Chrome_WidgetWin_1"), Ok(false));
+        assert_eq!(classify("InputType"), Ok(false));
+        assert_eq!(classify("RichEditD2DPT"), Ok(true));
+    }
+
+    #[test]
+    fn only_non_edit_documents_and_items_can_use_the_default_password_flag() {
+        use windows::Win32::UI::Accessibility::{
+            UIA_CustomControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+            UIA_ImageControlTypeId, UIA_ListItemControlTypeId,
+        };
+        for control in [
+            UIA_DocumentControlTypeId,
+            UIA_ListItemControlTypeId,
+            UIA_ImageControlTypeId,
+        ] {
+            assert!(!requires_password_flag(control, false));
+            assert!(requires_password_flag(control, true));
+        }
+        for control in [UIA_EditControlTypeId, UIA_CustomControlTypeId] {
+            assert!(requires_password_flag(control, false));
+        }
+    }
 
     #[test]
     fn script_target_reads_hidden_window_and_rejects_stale_identity_without_input() {

@@ -1,4 +1,5 @@
 //! EaClip 只通过宿主的本机接口接收动作。启动宿主和提交动作是两件事。
+pub(crate) mod collect_copy;
 mod link_review;
 mod package;
 pub(crate) mod page_link;
@@ -39,13 +40,14 @@ pub(crate) enum Verb {
     Bookmarks,
     Reopen,
     CollectSelection,
+    CollectCopy,
     CollectPage,
     SavePageLink,
 }
 
 pub(crate) const HISTORY_VERBS: [Verb; 2] = [Verb::ClipToggle, Verb::SearchToggle];
 
-pub(crate) const WHEEL_VERBS: [Verb; 9] = [
+pub(crate) const WHEEL_VERBS: [Verb; 10] = [
     Verb::NewNote,
     Verb::SearchFavorites,
     Verb::OpenFavorites,
@@ -55,6 +57,7 @@ pub(crate) const WHEEL_VERBS: [Verb; 9] = [
     Verb::CollectSelection,
     Verb::CollectPage,
     Verb::SavePageLink,
+    Verb::CollectCopy,
 ];
 
 impl Verb {
@@ -84,6 +87,7 @@ impl Verb {
             Self::Bookmarks => "bookmarks",
             Self::Reopen => "reopen",
             Self::CollectSelection => "collect-selection",
+            Self::CollectCopy => "collect-copy",
             Self::CollectPage => "collect-page",
             Self::SavePageLink => "save-page-link",
         }
@@ -100,6 +104,7 @@ impl Verb {
             Self::Bookmarks => "书签菜单",
             Self::Reopen => "重开",
             Self::CollectSelection => "选中收藏",
+            Self::CollectCopy => "复制选区收藏",
             Self::CollectPage => "网页收藏",
             Self::SavePageLink => "收藏网页链接",
         }
@@ -108,14 +113,18 @@ impl Verb {
     pub(crate) fn opens_draft(self) -> bool {
         matches!(
             self,
-            Self::NewNote | Self::CollectSelection | Self::CollectPage
+            Self::NewNote | Self::CollectSelection | Self::CollectPage | Self::CollectCopy
         )
     }
 
     pub(crate) fn needs_target(self) -> bool {
         matches!(
             self,
-            Self::CollectSelection | Self::CollectPage | Self::FileMenu | Self::SavePageLink
+            Self::CollectSelection
+                | Self::CollectPage
+                | Self::FileMenu
+                | Self::SavePageLink
+                | Self::CollectCopy
         )
     }
 
@@ -139,6 +148,7 @@ impl Verb {
             (Self::FileMenu, None) => "menu file".into(),
             (Self::Bookmarks, None) => "menu bookmarks".into(),
             (Self::Reopen, None) => "menu reopen".into(),
+            (Self::CollectCopy, None) if hwnd != 0 => "collect clip".into(),
             (Self::CollectSelection | Self::CollectPage, Some(text)) if hwnd != 0 => {
                 draft_line(text)?
             }
@@ -338,6 +348,15 @@ impl Host {
     }
 
     fn send(&self, route: &str, body: Value) -> Result<(), String> {
+        self.send_checked(route, body, || Ok(()))
+    }
+
+    fn send_checked(
+        &self,
+        route: &str,
+        body: Value,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         if self.peer.registration.is_some() && route != "host/verb" {
             return Err("不能向 EaClip 开发宿主发送管理命令。".into());
         }
@@ -346,6 +365,7 @@ impl Host {
             omnitrigger_windows::allow_host_foreground(self.peer.pid);
         }
         // 切换命令非幂等。提交后超时、断连或回执不明均不重发。
+        check()?;
         let response = self.client.post(local_url(route)).send_json(body);
         receipt(response)
     }
@@ -463,6 +483,9 @@ fn stop_for_update(dir: &Path) -> Result<bool, String> {
 }
 
 pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
+    if verb == Verb::CollectCopy {
+        return collect_copy::run(target);
+    }
     if verb == Verb::SavePageLink {
         return Err("请先在 Reflex 核对网页链接。".into());
     }
@@ -590,6 +613,7 @@ mod tests {
             (Verb::FileMenu, "menu file"),
             (Verb::Bookmarks, "menu bookmarks"),
             (Verb::Reopen, "menu reopen"),
+            (Verb::CollectCopy, "collect clip"),
         ] {
             let request = verb.request(77, None).unwrap();
             assert_eq!(request["line"], line);

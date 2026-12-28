@@ -1452,6 +1452,7 @@ mod tests {
             (Verb::Bookmarks, "bookmarks", "书签菜单", 66),
             (Verb::Reopen, "reopen", "重开", 82),
             (Verb::CollectSelection, "collect-selection", "选中收藏", 83),
+            (Verb::CollectCopy, "collect-copy", "复制选区收藏", 89),
             (Verb::CollectPage, "collect-page", "网页收藏", 68),
             (Verb::SavePageLink, "save-page-link", "收藏网页链接", 80),
         ] {

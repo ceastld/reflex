@@ -17,7 +17,7 @@ impl Workspace {
         let actions = Kind::ALL
             .into_iter()
             .filter(|kind| batch.cells.iter().any(|c| c.kind == *kind))
-            .map(Kind::label)
+            .map(Kind::source_label)
             .collect::<Vec<_>>()
             .join("、");
         let enabled = self.home.trial.is_none() && !self.recording;
@@ -153,7 +153,13 @@ impl Workspace {
             let action = kind.action(batch.site);
             let hint = match &action {
                 ActionSpec::Selection(s) => s.description(),
+                _ if kind == Kind::CollectCopy => chrome_links::COLLECT_COPY_HINT.to_owned(),
                 _ => format!("EaClip · {}", chrome_links::BOOKMARK_HINT),
+            };
+            let color = if selected && kind == Kind::CollectCopy {
+                theme::RECORD
+            } else {
+                theme::TEXT_SOFT
             };
             let label = if selected {
                 format!("{} · {} 格", kind.label(), counts[index])
@@ -182,7 +188,7 @@ impl Workspace {
                             .flex_col()
                             .gap(px(4.))
                             .child(label)
-                            .child(detail_line(hint, theme::TEXT_SOFT)),
+                            .child(detail_line(hint, color)),
                     ),
             );
             if selected && kind == Kind::Search {
@@ -195,12 +201,14 @@ impl Workspace {
                 ));
             }
         }
-        if counts[Kind::Bookmarks as usize] > 0 {
-            actions = actions
-                .children(self.inline_eaclip_setup(cx))
-                .children(self.inline_browser_setup(cx));
+        let bookmarks = counts[Kind::Bookmarks as usize] > 0;
+        if bookmarks || counts[Kind::CollectCopy as usize] > 0 {
+            actions = actions.children(self.inline_eaclip_setup(cx));
         }
         // 书签连接由 EaClip 自行发现。提供连接器安装入口，保存时沿用插件的可用性判定。
+        if bookmarks {
+            actions = actions.children(self.inline_browser_setup(cx));
+        }
         let problem = batch
             .check(|action| self.action_unavailable_reason(action))
             .err();
@@ -230,7 +238,7 @@ impl Workspace {
         });
         div().flex_none().flex().flex_col().gap(px(14.)).p(px(18.)).bg(theme::rgb(theme::ROW)).rounded(px(12.))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("「{}」选区与书签",batch.source.name)))
-            .child(detail_line("只替换选中布局里的普通格，保留原位置和场景格。选区操作直接读取前台应用，不模拟复制。",theme::TEXT_SOFT))
+            .child(detail_line("只替换所选布局的普通格，保留原位置和场景格。搜索选中和打开网页直接读取选区，不模拟复制。",theme::TEXT_SOFT))
             .child(layout_bar)
             .child(actions)
             .when_some(problem,|el,reason|el.child(detail_line(reason,theme::RECORD)))

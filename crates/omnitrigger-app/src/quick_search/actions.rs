@@ -14,6 +14,7 @@ pub(super) struct EaClipShortcuts {
     clipboard: bool,
     files: bool,
     page_link: bool,
+    copy_draft: bool,
 }
 
 impl EaClipShortcuts {
@@ -23,6 +24,7 @@ impl EaClipShortcuts {
             clipboard: available(Verb::ClipToggle),
             files: available(Verb::FileMenu),
             page_link: available(Verb::SavePageLink),
+            copy_draft: available(Verb::CollectCopy),
         }
     }
 
@@ -38,6 +40,7 @@ impl EaClipShortcuts {
             }
             "文件菜单" | "wjcd" if self.files => Verb::FileMenu,
             "收藏网页链接" | "wysc" if self.page_link => Verb::SavePageLink,
+            "复制选区收藏" | "fzsc" if self.copy_draft => Verb::CollectCopy,
             _ => return None,
         };
         let wanted = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
@@ -116,7 +119,11 @@ impl SearchAction {
 
     pub(super) fn from_plugin(action: &PluginCatalogAction) -> Self {
         let title = &action.title;
-        let provider = &action.plugin_name;
+        let provider = if Verb::from_reference(&action.reference) == Some(Verb::CollectCopy) {
+            "EaClip · Ctrl+C 会改写剪贴板"
+        } else {
+            &action.plugin_name
+        };
         let keywords = format!(
             "{provider} {title} {} {} {}",
             action.reference.plugin_id, action.reference.action_id, action.description
@@ -352,10 +359,18 @@ mod tests {
             ("JtB", Verb::ClipToggle),
             ("WJCD", Verb::FileMenu),
             ("WySc", Verb::SavePageLink),
+            ("FzSc", Verb::CollectCopy),
         ] {
             assert!(matches!(destinations(&index, query).as_slice(),
                 [Destination::RunAction { action, .. }]
                     if action.as_ref() == &ActionSpec::Plugin(PluginActionRef::eaclip(verb))));
+        }
+        for query in ["复制选区收藏", "fzsc"] {
+            let found = destinations(&index, query);
+            assert!(matches!(&found[0],
+                Destination::RunAction { provider, action, .. }
+                    if provider.contains("Ctrl+C 会改写剪贴板")
+                    && action.as_ref() == &ActionSpec::Plugin(PluginActionRef::eaclip(Verb::CollectCopy))));
         }
         for query in [
             "jt",
@@ -365,6 +380,8 @@ mod tests {
             "wysc 1",
             "动作: wysc",
             "网页收藏",
+            "选中收藏",
+            "fzsc 1",
             "剪贴板查看器",
             "剪贴板:",
             "剪贴板：jtb",
@@ -399,7 +416,7 @@ mod tests {
                 destinations(index, "剪贴板")[0],
                 Destination::Page(Page::TextHistory)
             );
-            for query in ["jtb", "wjcd", "wysc"] {
+            for query in ["jtb", "wjcd", "wysc", "fzsc"] {
                 assert!(matches!(index.results(query), Results::ApplicationsLoading));
             }
         }
