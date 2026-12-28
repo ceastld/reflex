@@ -1,4 +1,5 @@
 use super::*;
+use crate::eaclip::Verb;
 use crate::wheels::{WheelActionRef, WheelPosition};
 fn fixture() -> (tempfile::TempDir, PathBuf, Request) {
     let temp = tempfile::tempdir().unwrap();

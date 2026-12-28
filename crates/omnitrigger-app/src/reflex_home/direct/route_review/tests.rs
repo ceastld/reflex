@@ -87,6 +87,75 @@ impl Workspace {
         self.replace_wheels(original, cx);
         self.select_wheel(id, cx);
         self.check_selection_proposal(cx);
+        self.check_chrome_desktop_proposal(cx);
+    }
+
+    fn check_chrome_desktop_proposal(&mut self, cx: &mut Context<Self>) {
+        let path = settings::path();
+        let original = self.wheels.clone();
+        let mut before = original.clone();
+        before.wheels[0] = routes::tests::application_routes();
+        let id = before.wheels[0].id.clone();
+        before
+            .save_changes(&path, &original, &self.wheel_scenes)
+            .unwrap();
+        self.replace_wheels(before.clone(), cx);
+        self.select_wheel(id.clone(), cx);
+        let catalog = reflex::wheel_routes::list(&path, &id).unwrap();
+        let items = catalog["items"].as_array().unwrap();
+        let request = Request {
+            title: "Chrome 网页和桌面重开".into(),
+            base: Some(catalog["base"].as_str().unwrap().into()),
+            changes: items
+                .iter()
+                .filter(|item| {
+                    let route = &item["wheel_route"];
+                    match route["action"].as_str().unwrap() {
+                        "reopen" => route["position"]["ring"] != 2,
+                        "reopen-list" => route["position"]["ring"] == 2,
+                        id => id.starts_with("chrome-"),
+                    }
+                })
+                .cloned()
+                .collect(),
+        };
+        assert_eq!(request.changes.len(), 6);
+        // 仅校验本机注册，既不尝试联网安装，也不读取真实 Chrome 页面。
+        assert!(reflex::stage(&path, request.clone(), true)
+            .unwrap_err()
+            .reason
+            .contains("连接器"));
+        assert!(reflex::pending(&path, false).unwrap().is_none());
+        reflex::stage_checked(&path, request, true, |_| panic!()).unwrap();
+        self.reload_home(cx);
+        let loaded = self.home.draft.as_ref().unwrap();
+        let change = loaded.routes.clone().unwrap();
+        drop(self.home_review(loaded, cx));
+        assert!(self.close_route_review(&change, true, cx).is_err());
+        self.browser_connector_ui.simulate_installed(true);
+        self.eaclip_changing = true;
+        assert!(self.close_route_review(&change, true, cx).is_err());
+        self.eaclip_changing = false;
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+        self.close_route_review(&change, true, cx).unwrap();
+        self.browser_connector_ui.simulate_installed(false);
+        let saved = Wheels::load(&path).unwrap();
+        assert_eq!(saved.wheels[0], change.after);
+        let desktop = &saved.wheels[0]
+            .override_for_process(Some("@desktop"))
+            .unwrap()
+            .slots;
+        assert_eq!(desktop[4].action, direct(Verb::Reopen));
+        assert_eq!(desktop[5].action, direct(Verb::ReopenList));
+        assert_eq!(desktop[5].label, "重开列表");
+        let last = self.home.wheel_undo.clone().unwrap();
+        self.undo_retirement(&last, cx).unwrap();
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+        original
+            .save_changes(&path, &before, &self.wheel_scenes)
+            .unwrap();
+        self.replace_wheels(original, cx);
+        self.select_wheel(id, cx);
     }
 
     fn check_selection_proposal(&mut self, cx: &mut Context<Self>) {

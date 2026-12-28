@@ -315,3 +315,224 @@ fn requires_exact_current_entries_and_an_enabled_trigger() {
     });
     assert!(list(&source, &bindings, &none).is_empty());
 }
+
+const DESKTOP: usize = 2;
+const CHROME: usize = 3;
+
+pub(in crate::reflex_home::direct) fn application_routes() -> WheelDefinition {
+    let mut wheel = Wheels::default().wheels.remove(0);
+    wheel.slots = vec![
+        legacy("空白页", 1),
+        legacy("获取网址", 2),
+        legacy("超链接md", 3),
+        legacy("超链接两行", 4),
+        legacy("重开", 5),
+        legacy("重开", 5),
+        legacy("网页收藏", 6),
+        legacy("设置菜单", 7),
+        legacy("无痕打开", 8),
+        slot("文件菜单", plugin(Verb::FileMenu)),
+        slot("剪贴板", plugin(Verb::ClipToggle)),
+    ];
+    position_slots(&mut wheel.slots);
+    wheel.slots[5].position = Some(WheelPosition {
+        ring: 2,
+        sector: 4,
+        sectors: 8,
+        half_step: true,
+    });
+    for process in [
+        "chrome",
+        "msedge.exe",
+        "@desktop",
+        "Chrome.EXE",
+        "explorer.exe",
+    ] {
+        wheel.copy_layout_to_application(None, process).unwrap();
+    }
+    wheel.validate().unwrap();
+    wheel
+}
+
+#[test]
+fn chrome_and_desktop_change_only_requested_positions_and_reopen_can_finish_later() {
+    use crate::browser_actions::{BrowserAction, BrowserCommand};
+    let source = application_routes();
+    let bindings = trigger(&source);
+    let none = ExcludedApplications::default();
+    let routes = list(&source, &bindings, &none);
+    assert_eq!(routes.len(), 8);
+    let mut expected = source.clone();
+    for (index, (id, command)) in [
+        ("chrome-open-blank", BrowserCommand::OpenBlank),
+        ("chrome-copy-url", BrowserCommand::CopyUrl),
+        ("chrome-copy-markdown", BrowserCommand::CopyMarkdown),
+        ("chrome-copy-title-url", BrowserCommand::CopyTitleUrl),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(routes[index]["wheel_route"]["process"], "Chrome.EXE");
+        assert_eq!(routes[index]["wheel_route"]["action"], id);
+        expected.app_overrides[CHROME].slots[index].action = ActionSpec::Browser(BrowserAction {
+            command,
+            profile: None,
+        });
+    }
+    for route in &routes[4..6] {
+        assert_eq!(route["wheel_route"]["process"], "@desktop");
+        assert_eq!(route["wheel_route"]["action"], "reopen");
+    }
+    expected.app_overrides[DESKTOP].slots[4].action = plugin(Verb::Reopen);
+    let first = plan(&source, &bindings, &none, &routes[..5]).unwrap();
+    assert_eq!(first.after, expected);
+    assert!(first.rows.iter().all(|row| !row.added));
+    assert_eq!(
+        list(&first.after, &bindings, &none),
+        [routes[5].clone(), routes[7].clone()]
+    );
+    assert!(plan(&first.after, &bindings, &none, &routes[4..6]).is_err());
+    expected.app_overrides[DESKTOP].slots[5].action = plugin(Verb::Reopen);
+    let second = plan(&first.after, &bindings, &none, &routes[5..6]).unwrap();
+    assert_eq!(second.after, expected);
+    assert!(list(&expected, &bindings, &none).is_empty());
+}
+
+#[test]
+fn reopen_and_list_can_be_applied_together_or_in_either_order_with_original_review_labels() {
+    let source = application_routes();
+    let bindings = trigger(&source);
+    let desktop = ExcludedApplications::new(vec!["chrome".into()]).unwrap();
+    let routes = list(&source, &bindings, &desktop);
+    assert_eq!(routes.len(), 4);
+    for i in 0..2 {
+        let mut expected = routes[i].clone();
+        expected["wheel_route"]["action"] = json!("reopen-list");
+        assert_eq!(routes[i + 2], expected);
+    }
+    let mut expected = source.clone();
+    let slots = &mut expected.app_overrides[DESKTOP].slots;
+    slots[4].action = plugin(Verb::Reopen);
+    slots[5].action = plugin(Verb::ReopenList);
+    slots[5].label = "重开列表".into();
+    let both = plan(
+        &source,
+        &bindings,
+        &desktop,
+        &[routes[3].clone(), routes[0].clone()],
+    )
+    .unwrap();
+    assert_eq!(both.after, expected);
+    assert_eq!(both.rows[1].label, "重开");
+    assert_eq!(both.rows[1].route, Route::EaClip(Verb::ReopenList));
+    for (first, second) in [(0, 3), (3, 0)] {
+        let change = plan(&source, &bindings, &desktop, &routes[first..=first]).unwrap();
+        let finished = plan(&change.after, &bindings, &desktop, &routes[second..=second]).unwrap();
+        assert_eq!(finished.after, expected);
+    }
+}
+
+#[test]
+fn same_position_alternatives_and_multiple_lists_are_rejected_before_any_change() {
+    let source = application_routes();
+    let bindings = trigger(&source);
+    let none = ExcludedApplications::default();
+    let routes = list(&source, &bindings, &none);
+    for (i, j) in [(4, 6), (7, 5), (6, 7)] {
+        let requested = [routes[0].clone(), routes[i].clone(), routes[j].clone()];
+        assert!(plan(&source, &bindings, &none, &requested).is_err());
+    }
+    for (label, action) in [
+        (" 重开列表 ", ActionSpec::Notification),
+        ("另一个名字", plugin(Verb::ReopenList)),
+    ] {
+        let mut existing = source.clone();
+        let entry = &mut existing.app_overrides[DESKTOP].slots[7];
+        entry.scene = Some("work".into());
+        entry.label = label.into();
+        entry.action = action;
+        assert_eq!(list(&existing, &bindings, &none), routes[..6]);
+        assert!(plan(&existing, &bindings, &none, &routes[7..]).is_err());
+        assert!(plan(&existing, &bindings, &none, &routes[4..6]).is_ok());
+    }
+}
+
+#[test]
+fn application_routes_require_their_own_foreground_trigger_and_respect_exclusions() {
+    let source = application_routes();
+    let mut bindings = trigger(&source);
+    let none = ExcludedApplications::default();
+    let routes = list(&source, &bindings, &none);
+    let exclude = |name: &str| ExcludedApplications::new(vec![name.to_owned()]).unwrap();
+    assert_eq!(list(&source, &bindings, &exclude("CHROME")), routes[4..]);
+    assert_eq!(
+        list(&source, &bindings, &exclude("explorer.exe")),
+        routes[..4]
+    );
+    bindings[0].spec.process_scope.allow = vec!["chrome".into()];
+    assert_eq!(list(&source, &bindings, &none), routes[..4]);
+    assert!(plan(&source, &bindings, &none, &routes[..6]).is_err());
+    bindings[0].spec.process_scope.identity = omnitrigger_core::ProcessIdentity::ShellContext;
+    bindings[0].spec.process_scope.allow = vec!["desktop".into()];
+    assert_eq!(list(&source, &bindings, &none), routes[4..]);
+    bindings[0].spec.process_scope.allow = vec!["taskbar".into()];
+    assert!(list(&source, &bindings, &none).is_empty());
+}
+
+#[test]
+fn same_name_other_commands_shared_ids_and_existing_targets_veto_ambiguous_routes() {
+    let mut source = application_routes();
+    let bindings = trigger(&source);
+    let none = ExcludedApplications::default();
+    let chrome = &mut source.app_overrides[CHROME].slots;
+    // “空白页”的别名与原调用不符，且借用了 Markdown 的编号。
+    chrome[6].label = "about:blank".into();
+    chrome[6].action = chrome[2].action.clone();
+    chrome[7].action = chrome_links::LINKS[0].action();
+    chrome[8].action = chrome[3].action.clone();
+    chrome[8].scene = Some("work".into());
+    let mut ambiguous = source.clone();
+    for other in [
+        ActionSpec::Notification,
+        legacy("重开", 10).action,
+        plugin(Verb::FileMenu),
+    ] {
+        ambiguous.app_overrides[DESKTOP].slots[5].action = other;
+        assert!(list(&ambiguous, &bindings, &none).is_empty());
+    }
+    let desktop = &mut source.app_overrides[DESKTOP].slots;
+    desktop[6].action = desktop[4].action.clone();
+    assert!(list(&source, &bindings, &none).is_empty());
+}
+
+#[test]
+fn scene_coverage_and_implicit_positions_never_become_application_routes() {
+    let mut source = application_routes();
+    let bindings = trigger(&source);
+    let none = ExcludedApplications::default();
+    let routes = list(&source, &bindings, &none);
+    for (layout, index) in [(CHROME, 0), (DESKTOP, 4)] {
+        let slots = &mut source.app_overrides[layout].slots;
+        let mut shadow = slot("场景覆盖", ActionSpec::Notification);
+        shadow.scene = Some("work".into());
+        shadow.position = slots[index].position;
+        slots.push(shadow);
+    }
+    source.app_overrides[CHROME].slots[1].scene = Some("work".into());
+    let kept = [
+        routes[2].clone(),
+        routes[3].clone(),
+        routes[5].clone(),
+        routes[7].clone(),
+    ];
+    assert_eq!(list(&source, &bindings, &none), kept);
+    assert!(plan(&source, &bindings, &none, &routes[..6]).is_err());
+    for app in &mut source.app_overrides {
+        app.slots.truncate(6);
+        for slot in &mut app.slots {
+            slot.position = None;
+            slot.scene = None;
+        }
+    }
+    assert!(list(&source, &bindings, &none).is_empty());
+}

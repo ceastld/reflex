@@ -400,6 +400,7 @@ fn eaclip_summary(verb: Verb) -> &'static str {
         Verb::OpenFavorites => "打开 EaClip 收藏页并聚焦搜索框，可能沿用上次的文件夹",
         Verb::FileMenu => "打开 EaClip 文件菜单，在资源管理器或 Windows 桌面会附带选中路径",
         Verb::Reopen => "按 EaClip 偏好设置中的默认方式重开",
+        Verb::ReopenList => "始终显示 EaClip 的重开列表，手动选择文件夹，不改变重开偏好",
         _ => chrome_links::eaclip_hint(verb).unwrap_or_else(|| verb.wheel_label()),
     }
 }
@@ -1495,6 +1496,7 @@ mod tests {
             ("网页收藏", Verb::CollectPage),
             ("收藏网页链接", Verb::SavePageLink),
             ("收藏选中网址", Verb::SaveSelectedLink),
+            ("重开列表", Verb::ReopenList),
         ] {
             let mut wheels = plugin_wheel(name);
             let original = wheels.clone();

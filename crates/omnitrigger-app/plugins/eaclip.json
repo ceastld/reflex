@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "hostApiVersion": 1,
   "id": "eaclip",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "name": "EaClip",
   "description": "在本机使用 EaClip 的剪贴板、搜索、菜单、选区和网页链接收藏。",
   "settings": [],
@@ -188,6 +188,20 @@
       "runner": { "kind": "eaclip", "verb": "collect-copy" },
       "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
       "effects": ["selection_read", "keyboard_input", "clipboard_write", "favorite_draft"]
+    },
+    {
+      "id": "reopen-list",
+      "version": 1,
+      "title": "重开列表",
+      "description": "始终显示 EaClip 的重开列表，手动选择要打开的文件夹。不会更改重开偏好。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 72 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "reopen-list" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["reopen_folder"]
     }
   ]
 }

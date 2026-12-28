@@ -332,6 +332,11 @@ impl CommandExecutor {
                     crate::eaclip::invoke(verb, original, from_panel_button).map(|()| {
                         if verb == crate::eaclip::Verb::CollectCopy {
                             "EaClip 已接收复制请求。请核对草稿或宿主提示，尚未确认保存。"
+                        } else if matches!(
+                            verb,
+                            crate::eaclip::Verb::Reopen | crate::eaclip::Verb::ReopenList
+                        ) {
+                            "已向 EaClip 提交重开请求。"
                         } else if verb.opens_draft() {
                             "EaClip 已接受草稿请求，请在收藏窗口核对后保存。"
                         } else {

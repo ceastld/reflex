@@ -4,7 +4,11 @@ mod candidates;
 mod tests;
 mod ui;
 
-use super::{direct, legacy_id, settings, ActionSpec, Review, Verb, WheelDefinition, Workspace};
+use super::{
+    direct, legacy_id,
+    routes::{ChromeRoute, Route},
+    settings, ActionSpec, Review, Verb, WheelDefinition, Workspace,
+};
 use crate::{
     selection_actions::SearchSite,
     wheel_workspace::chrome_picker::{history_additions, history_trigger},
@@ -21,6 +25,25 @@ enum Group {
     Search,
     Copy,
     Settings,
+}
+
+/// 沿用 Chrome 页的旧调用和目标去重检查，命令行只接受四种固定的浏览器动作。
+pub(super) fn browser_routes(wheel: &WheelDefinition) -> impl Iterator<Item = (usize, Route)> {
+    candidates::scan(wheel).into_iter().filter_map(|item| {
+        if item.group != Group::Browser {
+            return None;
+        }
+        [
+            ChromeRoute::OpenBlank,
+            ChromeRoute::CopyUrl,
+            ChromeRoute::CopyMarkdown,
+            ChromeRoute::CopyTitleUrl,
+        ]
+        .into_iter()
+        .map(Route::Chrome)
+        .find(|route| route.action() == item.action)
+        .map(|route| (item.index, route))
+    })
 }
 
 #[derive(Clone)]

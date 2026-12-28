@@ -20,6 +20,8 @@ pub(crate) const COLLECT_COPY_HINT: &str =
 pub(crate) fn eaclip_hint(verb: Verb) -> Option<&'static str> {
     match verb {
         Verb::Bookmarks => Some(BOOKMARK_HINT),
+        Verb::Reopen => Some("按 EaClip 偏好处理。点击式轮盘按住左 Ctrl 选中可直接显示重开列表。"),
+        Verb::ReopenList => Some("显示最近关闭的文件夹列表，选择后再打开。"),
         Verb::CollectPage => Some(PAGE_TEXT_HINT),
         Verb::SavePageLink => Some(SAVE_LINK_HINT),
         Verb::SaveSelectedLink => Some("只读原窗口中选中的一个 HTTP(S) 网址，核对后保存为 EaClip 链接。无需浏览器连接器，不复制。"),

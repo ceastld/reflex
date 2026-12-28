@@ -47,11 +47,12 @@ pub(crate) enum Verb {
     CollectPage,
     SavePageLink,
     SaveSelectedLink,
+    ReopenList,
 }
 
 pub(crate) const HISTORY_VERBS: [Verb; 2] = [Verb::ClipToggle, Verb::SearchToggle];
 
-pub(crate) const WHEEL_VERBS: [Verb; 11] = [
+pub(crate) const WHEEL_VERBS: [Verb; 12] = [
     Verb::NewNote,
     Verb::SearchFavorites,
     Verb::OpenFavorites,
@@ -63,6 +64,7 @@ pub(crate) const WHEEL_VERBS: [Verb; 11] = [
     Verb::SavePageLink,
     Verb::CollectCopy,
     Verb::SaveSelectedLink,
+    Verb::ReopenList,
 ];
 
 impl Verb {
@@ -111,6 +113,7 @@ impl Verb {
             Self::CollectPage => "collect-page",
             Self::SavePageLink => "save-page-link",
             Self::SaveSelectedLink => "save-selected-link",
+            Self::ReopenList => "reopen-list",
         }
     }
 
@@ -129,6 +132,7 @@ impl Verb {
             Self::CollectPage => "网页收藏",
             Self::SavePageLink => "收藏网页链接",
             Self::SaveSelectedLink => "收藏选中网址",
+            Self::ReopenList => "重开列表",
         }
     }
 
@@ -175,6 +179,7 @@ impl Verb {
             (Self::FileMenu, None) => "menu file".into(),
             (Self::Bookmarks, None) => "menu bookmarks".into(),
             (Self::Reopen, None) => "menu reopen".into(),
+            (Self::ReopenList, None) => "menu reopen --show true".into(),
             (Self::CollectCopy, None) if hwnd != 0 => "collect clip".into(),
             (Self::CollectSelection | Self::CollectPage, Some(text)) if hwnd != 0 => {
                 draft_line(text)?
@@ -660,6 +665,7 @@ mod tests {
             (Verb::FileMenu, "menu file"),
             (Verb::Bookmarks, "menu bookmarks"),
             (Verb::Reopen, "menu reopen"),
+            (Verb::ReopenList, "menu reopen --show true"),
             (Verb::CollectCopy, "collect clip"),
         ] {
             let request = verb.request(77, None).unwrap();
@@ -781,6 +787,13 @@ mod tests {
             ),
             (Verb::NewNote, "collect text", 200, accepted, true),
             (Verb::SearchFavorites, "search favor", 200, accepted, true),
+            (
+                Verb::ReopenList,
+                "menu reopen --show true",
+                200,
+                accepted,
+                true,
+            ),
             (
                 Verb::OpenFavorites,
                 "favor show --focus-search",

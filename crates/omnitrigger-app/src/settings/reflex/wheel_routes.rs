@@ -3,7 +3,6 @@ use super::*;
 #[cfg(test)]
 mod tests;
 use crate::{
-    eaclip::Verb,
     plugins::{PluginActionRef, Plugins},
     reflex_home::routes,
     wheels::{WheelDefinition, Wheels},
@@ -44,32 +43,38 @@ pub(crate) fn list(config: &Path, id: &str) -> Result<Value, String> {
     Ok(json!({"wheel":wheel.id, "name":wheel.name, "base":base, "items":items}))
 }
 
-pub(super) fn check_eaclip(
+pub(super) fn check_dependencies(
     config: &Path,
     test_data: bool,
-    request: &Request,
+    change: &routes::Change,
 ) -> Result<(), String> {
     if test_data {
         return Err("轮盘直连仅可在日常档提交。".into());
     }
-    // 纯选区操作不依赖任何插件。只有显式列出的 EaClip 项才检查日常宿主。
-    let mut plugins = None;
-    for verb in [Verb::FileMenu, Verb::ClipToggle, Verb::Bookmarks] {
-        if request
-            .changes
-            .iter()
-            .any(|item| item["wheel_route"]["action"] == verb.id())
-        {
-            let current = match &plugins {
-                Some(current) => current,
-                None => {
-                    crate::script_runtime::check_local_path(
-                        &config.with_file_name("plugins.json"),
-                    )?;
-                    plugins.insert(Plugins::load(config).map_err(|e| e.to_string())?)
-                }
-            };
-            current
+    // 只按已验证的候选检查安装状态，不读取网页、剪贴板或浏览器配置内容。
+    if change
+        .rows
+        .iter()
+        .any(|row| matches!(row.route, routes::Route::Chrome(_)))
+    {
+        let status = crate::browser_connector::load(config).map_err(|e| e.to_string())?;
+        if !(status.enabled && status.registered && status.installed) {
+            return Err("请先在扩展页安装浏览器连接器。".into());
+        }
+    }
+    let mut verbs = change
+        .rows
+        .iter()
+        .filter_map(|row| match row.route {
+            routes::Route::EaClip(verb) => Some(verb),
+            _ => None,
+        })
+        .peekable();
+    if verbs.peek().is_some() {
+        crate::script_runtime::check_local_path(&config.with_file_name("plugins.json"))?;
+        let plugins = Plugins::load(config).map_err(|e| e.to_string())?;
+        for verb in verbs {
+            plugins
                 .eaclip_verb(&PluginActionRef::eaclip(verb), false)
                 .map_err(|e| e.to_string())?;
         }

@@ -69,6 +69,16 @@ struct LayoutPlan {
 
 impl LayoutPlan {
     fn new(wheel: &WheelDefinition, target: Target) -> Option<Self> {
+        let (layout, changes) = Self::scan(wheel, target)?;
+        Some(Self {
+            source: wheel.clone(),
+            target,
+            layout,
+            changes,
+        })
+    }
+
+    fn scan(wheel: &WheelDefinition, target: Target) -> Option<(usize, Vec<Replacement>)> {
         let (layout, app) = wheel
             .app_overrides
             .iter()
@@ -108,12 +118,7 @@ impl LayoutPlan {
             })
             .cloned()
             .collect();
-        (!changes.is_empty()).then(|| Self {
-            source: wheel.clone(),
-            target,
-            layout,
-            changes,
-        })
+        (!changes.is_empty()).then_some((layout, changes))
     }
 
     fn len(&self) -> usize {
@@ -154,6 +159,32 @@ impl LayoutPlan {
         }
         Ok(())
     }
+}
+
+pub(super) fn desktop_routes(wheel: &WheelDefinition) -> Vec<(usize, usize, routes::Route)> {
+    let Some((layout, changes)) = LayoutPlan::scan(wheel, Target::Desktop) else {
+        return Vec::new();
+    };
+    let slots = &wheel.app_overrides[layout].slots;
+    // scan 已核实桌面「重开」只有一种完整来源，异名旧格不能共用其编号。
+    if slots.iter().any(|other| {
+        other.label != Verb::Reopen.wheel_label() && legacy_id(&other.action) == Some(changes[0].id)
+    }) {
+        return Vec::new();
+    }
+    let has_list = slots.iter().any(|slot| {
+        slot.label.trim() == Verb::ReopenList.wheel_label()
+            || matches!(&slot.action, ActionSpec::Plugin(reference)
+                if reference.plugin_id == crate::eaclip::ID && reference.action_id == Verb::ReopenList.id())
+    });
+    std::iter::once(Verb::Reopen)
+        .chain((!has_list).then_some(Verb::ReopenList))
+        .flat_map(|verb| {
+            changes
+                .iter()
+                .map(move |change| (layout + 1, change.index, routes::Route::EaClip(verb)))
+        })
+        .collect()
 }
 
 impl Workspace {

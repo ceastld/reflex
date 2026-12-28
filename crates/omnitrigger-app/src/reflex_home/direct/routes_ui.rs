@@ -1,11 +1,57 @@
 //! 轮盘方案只核对改动的格子，不进入快捷键试按流程。
-use super::{routes::Route, *};
+use super::{
+    routes::{ChromeRoute, Route},
+    *,
+};
 use crate::{
     wheel_editor::direction_name,
     wheel_workspace::{chrome_links::BOOKMARK_HINT, RING_NAMES},
 };
 use gpui::FontWeight;
 use std::collections::BTreeMap;
+
+impl routes::Row {
+    fn route_cell(&self) -> Div {
+        let p = self.position;
+        let ring = RING_NAMES[usize::from(p.ring)];
+        let direction = direction_name(p.sector, (p.sectors, p.half_step));
+        let position = format!("{ring}{direction} {}/{}", p.sector + 1, p.sectors);
+        if self.route == Route::EaClip(Verb::ReopenList) {
+            return detail_line(
+                format!("{} → 重开列表 · {position}", self.label),
+                theme::TEXT,
+            )
+            .flex_none()
+            .w(px(198.));
+        }
+        let (kind, color) = if self.added {
+            ("新增", theme::ACCENT)
+        } else {
+            ("替换", theme::TEXT_SOFT)
+        };
+        let name = format!("{kind} {}", self.label);
+        let Route::Chrome(route) = self.route else {
+            return detail_line(format!("{name} · {position}"), color)
+                .flex_none()
+                .w(px(176.));
+        };
+        // 旧格名可能是别名，单列实际动作。四列占用的宽度与其他布局的三列相当。
+        let action = match route {
+            ChromeRoute::OpenBlank => "新建空白标签页",
+            ChromeRoute::CopyUrl => "复制完整网址",
+            ChromeRoute::CopyMarkdown => "复制 Markdown 链接",
+            ChromeRoute::CopyTitleUrl => "分两行复制标题和网址",
+        };
+        div()
+            .flex_none()
+            .w(px(130.))
+            .flex()
+            .flex_col()
+            .child(detail_line(name, color))
+            .child(detail_line(action, theme::TEXT))
+            .child(detail_line(position, theme::TEXT_MUTED))
+    }
+}
 
 impl routes::Change {
     fn layout_rows(&self) -> (usize, Div) {
@@ -18,7 +64,7 @@ impl routes::Change {
         for (index, (process, mut rows)) in layouts.into_iter().enumerate() {
             let name = match process {
                 None => "通用",
-                Some("@desktop") => "桌面",
+                Some(name) if name.eq_ignore_ascii_case("@desktop") => "桌面",
                 Some(name) => name,
             };
             let line = div()
@@ -36,30 +82,26 @@ impl routes::Change {
                         .id(("route-layout", index))
                         .tooltip(theme::text_tooltip(name.to_owned().into())),
                 );
-            let mut cells = div().flex_1().min_w_0().flex().flex_wrap().gap(px(6.));
             rows.sort_by_key(|row| match row.route {
                 Route::SearchPrefix => 0,
                 Route::OpenLinks => 1,
                 Route::EaClip(Verb::Bookmarks) => 2,
                 Route::EaClip(Verb::FileMenu) => 3,
                 Route::EaClip(_) => 4,
+                Route::Chrome(_) => 5,
             });
-            for row in rows {
-                let p = row.position;
-                let ring = RING_NAMES[usize::from(p.ring)];
-                let direction = direction_name(p.sector, (p.sectors, p.half_step));
-                let (kind, color) = if row.added {
-                    ("新增", theme::ACCENT)
-                } else {
-                    ("替换", theme::TEXT_SOFT)
-                };
-                let text = format!(
-                    "{kind} {} · {ring}{direction} {}/{}",
-                    row.label,
-                    p.sector + 1,
-                    p.sectors
-                );
-                cells = cells.child(detail_line(text, color).flex_none().w(px(176.)));
+            let split = rows.partition_point(|row| !matches!(row.route, Route::Chrome(_)));
+            let mut cells = div().flex_1().min_w_0().flex().flex_col().gap(px(6.));
+            for group in [&rows[..split], &rows[split..]] {
+                if !group.is_empty() {
+                    cells = cells.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .children(group.iter().map(|row| row.route_cell())),
+                    );
+                }
             }
             list = list.child(line.child(cells));
         }
@@ -69,16 +111,61 @@ impl routes::Change {
     fn route_details(&self, added: usize) -> (&'static str, Div) {
         let has = |route| self.rows.iter().any(|row| row.route == route);
         let selection = has(Route::SearchPrefix) || has(Route::OpenLinks);
+        let blank = has(Route::Chrome(ChromeRoute::OpenBlank));
+        let copy_page = self.rows.iter().any(|row| {
+            matches!(
+                row.route,
+                Route::Chrome(
+                    ChromeRoute::CopyUrl | ChromeRoute::CopyMarkdown | ChromeRoute::CopyTitleUrl
+                )
+            )
+        });
         let eaclip = self
             .rows
             .iter()
             .any(|row| matches!(row.route, Route::EaClip(_)));
-        let target = match (selection, eaclip) {
+        let target = match (selection || blank || copy_page, eaclip) {
             (true, true) => "Reflex 内置动作和日常 EaClip",
             (true, false) => "Reflex 内置动作",
             _ => "日常 EaClip",
         };
         let mut hints = div().flex().flex_col().gap(px(4.));
+        if blank || copy_page {
+            hints = hints.child(detail_line(
+                "Chrome 专用动作需要浏览器连接器和 Chrome 扩展，请在 Chrome 普通窗口触发。",
+                theme::TEXT_SOFT,
+            ));
+        }
+        if blank {
+            hints = hints.child(detail_line(
+                "新建并切换到空白标签页，保留当前标签页。",
+                theme::TEXT_SOFT,
+            ));
+        }
+        if copy_page {
+            hints = hints.child(detail_line(
+                "复制时请只连接一个 Chrome 配置。复制会覆盖剪贴板，完整网址保留查询参数和页内锚点。",
+                theme::TEXT_SOFT,
+            ));
+        }
+        if has(Route::Chrome(ChromeRoute::CopyMarkdown)) {
+            hints = hints.child(detail_line(
+                "Markdown 链接保留网页标题并转义特殊字符，不沿用旧标题过滤规则。",
+                theme::TEXT_SOFT,
+            ));
+        }
+        if has(Route::EaClip(Verb::Reopen)) {
+            hints = hints.child(detail_line(
+                "桌面「重开」按 EaClip 偏好重开或显示列表。点击式轮盘按住左 Ctrl 选中可显示列表，快拖时不要中途按键。",
+                theme::TEXT_SOFT,
+            ));
+        }
+        if has(Route::EaClip(Verb::ReopenList)) {
+            hints = hints.child(detail_line(
+                "桌面「重开列表」只显示最近关闭的文件夹列表。",
+                theme::TEXT_SOFT,
+            ));
+        }
         if selection {
             hints = hints.child(detail_line(
                 "Reflex 从原窗口读取选区，不模拟复制。",

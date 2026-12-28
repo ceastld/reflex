@@ -1461,6 +1461,7 @@ mod tests {
                 "收藏选中网址",
                 85,
             ),
+            (Verb::ReopenList, "reopen-list", "重开列表", 72),
         ] {
             let mut action = PluginActionRef::eaclip(verb);
             assert_eq!(action.action_id, id);

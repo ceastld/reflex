@@ -9,6 +9,7 @@ mod edit_layout;
 pub(super) mod history;
 pub(super) mod layout_copy;
 mod legacy_feedback;
+pub(crate) mod reopen;
 pub(super) mod replacements;
 
 use crate::{
@@ -22,7 +23,8 @@ use crate::{
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, Workspace,
     WHEEL_SIZE,
 };
-use application::{application_binding, application_scope};
+pub(crate) use application::application_binding;
+use application::application_scope;
 use gpui::{prelude::*, px, size};
 use omnitrigger_core::{DragEvent, DragPhase};
 use raw_window_handle::HasWindowHandle;
@@ -2344,6 +2346,7 @@ impl Workspace {
                     wheel_id,
                     slot,
                     generation,
+                    reopen_list,
                 } => {
                     if generation != self.wheel_generation
                         || self.wheel_active.as_deref() != Some(&wheel_id)
@@ -2353,10 +2356,11 @@ impl Workspace {
                     let target = self.wheel_target;
                     let target_unchanged = target.is_some()
                         && omnitrigger_windows::capture_shortcut_target().ok() == target;
-                    let selected = self
-                        .active_wheel
-                        .as_ref()
-                        .map(|wheel| wheel.selection(slot));
+                    let selected = self.active_wheel.as_ref().map(|wheel| {
+                        wheel.selection(slot).and_then(|(id, name, entry)| {
+                            reopen::clicked(entry, reopen_list).map(|entry| (id, name, entry))
+                        })
+                    });
                     self.hide_wheel(cx);
                     if self.paused || self.recording || !self.ready || !target_unchanged {
                         self.status = "轮盘已取消：前台、监听或录制状态已变化。".into();

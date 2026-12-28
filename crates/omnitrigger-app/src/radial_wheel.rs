@@ -75,6 +75,7 @@ pub enum WheelRequest {
         wheel_id: String,
         slot: usize,
         generation: u64,
+        reopen_list: bool,
     },
     Configure {
         wheel_id: String,
@@ -680,6 +681,10 @@ impl RadialWheel {
                 wheel_id: definition.id.clone(),
                 slot,
                 generation: self.generation,
+                reopen_list: crate::wheel_workspace::reopen::list_requested(
+                    &definition.slots[slot],
+                    omnitrigger_windows::left_control_down,
+                ),
             },
             window,
         );

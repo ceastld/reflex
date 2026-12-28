@@ -307,28 +307,41 @@ fn stage_cli(
     test_data: bool,
 ) -> Result<Preview, Rejection> {
     use crate::action_packages::{self, ClipboardRoute};
-    if request.has_routes() {
-        wheel_routes::check_eaclip(config, test_data, &request)?;
-    }
     // 与 --check-action 使用相同的调用检查，纯内置方案无需打开动作目录。
     let mut service = None;
-    stage_checked(config, request, save, |call| {
-        let service = service.get_or_insert_with(|| action_packages::service(config));
-        action_packages::clipboard_route(test_data, call, service.catalog())
-            .and_then(|route| match route {
-                ClipboardRoute::WorkspaceHistory => Ok(()),
-                ClipboardRoute::Package => service.check_availability(call),
-            })
-            .err()
-            .map(|e| e.to_string())
-    })
+    stage_with_dependencies(
+        config,
+        request,
+        save,
+        |call| {
+            let service = service.get_or_insert_with(|| action_packages::service(config));
+            action_packages::clipboard_route(test_data, call, service.catalog())
+                .and_then(|route| match route {
+                    ClipboardRoute::WorkspaceHistory => Ok(()),
+                    ClipboardRoute::Package => service.check_availability(call),
+                })
+                .err()
+                .map(|e| e.to_string())
+        },
+        |change| wheel_routes::check_dependencies(config, test_data, change),
+    )
 }
 
 pub(crate) fn stage_checked(
     config: &Path,
     request: Request,
     save: bool,
+    unavailable: impl FnMut(&omnitrigger_actions::ActionCall) -> Option<String>,
+) -> Result<Preview, Rejection> {
+    stage_with_dependencies(config, request, save, unavailable, |_| Ok(()))
+}
+
+fn stage_with_dependencies(
+    config: &Path,
+    request: Request,
+    save: bool,
     mut unavailable: impl FnMut(&omnitrigger_actions::ActionCall) -> Option<String>,
+    check_routes: impl FnOnce(&crate::reflex_home::routes::Change) -> Result<(), String>,
 ) -> Result<Preview, Rejection> {
     let preview = prepare(
         config,
@@ -340,7 +353,9 @@ pub(crate) fn stage_checked(
     )?;
     // 补入 base 后的方案与原绑定生成的撤销记录各自受限，检查和提交共用预检。
     let data = encode(&preview.record, "待确认方案")?;
-    if preview.routes.is_none() {
+    if let Some(change) = &preview.routes {
+        check_routes(change)?;
+    } else {
         encode(&preview.inverse(), "撤销记录")?;
     }
     for &id in &preview.ids {

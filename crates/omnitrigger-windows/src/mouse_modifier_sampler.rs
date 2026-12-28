@@ -24,6 +24,13 @@ impl std::fmt::Display for MouseModifierSamplingError {
 }
 impl std::error::Error for MouseModifierSamplingError {}
 
+/// 仅在用户点选轮盘动作时读取左侧 Ctrl 的当前高位。零值不区分未按下和无法查询。
+#[cfg(windows)]
+pub fn left_control_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LCONTROL};
+    (unsafe { GetAsyncKeyState(i32::from(VK_LCONTROL.0)) }) < 0
+}
+
 /// check由外层核验采样资格与取消；返回后再使用同一单调时钟取得事件评估时间。
 /// 注入事件及无效标识在任何侧键读取前拒绝。GetAsyncKeyState的零值不构成来源证明。
 #[cfg(windows)]

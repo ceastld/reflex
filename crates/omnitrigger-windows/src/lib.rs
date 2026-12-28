@@ -98,9 +98,9 @@ pub use clipboard_data::{
 };
 mod mouse_modifier_sampler;
 mod selection_data;
-#[cfg(windows)]
-pub use mouse_modifier_sampler::sample_mouse_modifiers_if;
 pub use mouse_modifier_sampler::MouseModifierSamplingError;
+#[cfg(windows)]
+pub use mouse_modifier_sampler::{left_control_down, sample_mouse_modifiers_if};
 pub use selection_data::{SelectionCopyOptions, SelectionDataError, SelectionDataSnapshot};
 
 #[cfg(windows)]
