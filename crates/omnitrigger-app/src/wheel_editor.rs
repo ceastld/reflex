@@ -2073,12 +2073,10 @@ impl Workspace {
                     _ => None,
                 },
                 |el, action| {
-                    use crate::selection_actions::{SearchSite, SelectionAction};
-                    let SelectionAction::SearchOrOpenFile { .. } = action else {
+                    use crate::selection_actions::SearchSite;
+                    let Some(draft) = action.with_search_url(self.wheel_search_url.read(cx).text())
+                    else {
                         return el.child(caption(action.description()));
-                    };
-                    let draft = SelectionAction::SearchOrOpenFile {
-                        url: self.wheel_search_url.read(cx).text(),
                     };
                     let current = SearchSite::of(&draft);
                     let hint = if &draft == action {

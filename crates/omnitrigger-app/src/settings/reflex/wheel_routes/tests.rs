@@ -54,7 +54,10 @@ fn route_request_cannot_replace_a_binding_or_hide_another_change() {
     assert!(pending(&path, false).unwrap().is_none());
     let change = preview.routes.as_ref().unwrap();
     assert_eq!(change.rows.len(), 1);
-    assert_eq!(change.rows[0].verb, Verb::ClipToggle);
+    assert_eq!(
+        change.rows[0].route,
+        routes::Route::EaClip(Verb::ClipToggle)
+    );
     assert!(change.rows[0].added);
     let mut invalid = request.clone();
     invalid.base = None;

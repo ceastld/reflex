@@ -23,9 +23,9 @@ impl Workspace {
         if !self.wheels.wheels.contains(&change.before) || !self.uses_wheel(&change.before) {
             return Err("当前轮盘或呼出组合已变化，请重新载入。".into());
         }
-        for verb in [Verb::ClipToggle, Verb::FileMenu] {
-            if change.rows.iter().any(|row| row.verb == verb) {
-                self.eaclip_verb(&PluginActionRef::eaclip(verb))?;
+        for row in &change.rows {
+            if let Some(reason) = self.action_unavailable_reason(&row.route.action()) {
+                return Err(format!("「{}」不可用。{reason}", row.label));
             }
         }
         Ok(())
@@ -66,7 +66,7 @@ impl Workspace {
         self.reload_home(cx);
         self.home.notice = Some(warning.unwrap_or_else(|| {
             format!(
-                "「{}」已直连 EaClip，共 {} 格。呼出组合未变。",
+                "「{}」已保存 {} 格直连，呼出组合未变。",
                 change.before.name,
                 change.rows.len()
             )

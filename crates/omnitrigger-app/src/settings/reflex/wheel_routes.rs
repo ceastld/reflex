@@ -52,18 +52,24 @@ pub(super) fn check_eaclip(
     if test_data {
         return Err("轮盘直连仅可在日常档提交。".into());
     }
-    crate::script_runtime::check_local_path(&config.with_file_name("plugins.json"))?;
-    let plugins = Plugins::load(config).map_err(|e| e.to_string())?;
-    for (id, verb) in [
-        ("file-menu", Verb::FileMenu),
-        ("clip-toggle", Verb::ClipToggle),
-    ] {
+    // 纯选区操作不依赖任何插件。只有显式列出的 EaClip 项才检查日常宿主。
+    let mut plugins = None;
+    for verb in [Verb::FileMenu, Verb::ClipToggle, Verb::Bookmarks] {
         if request
             .changes
             .iter()
-            .any(|item| item["wheel_route"]["action"] == id)
+            .any(|item| item["wheel_route"]["action"] == verb.id())
         {
-            plugins
+            let current = match &plugins {
+                Some(current) => current,
+                None => {
+                    crate::script_runtime::check_local_path(
+                        &config.with_file_name("plugins.json"),
+                    )?;
+                    plugins.insert(Plugins::load(config).map_err(|e| e.to_string())?)
+                }
+            };
+            current
                 .eaclip_verb(&PluginActionRef::eaclip(verb), false)
                 .map_err(|e| e.to_string())?;
         }

@@ -1,6 +1,7 @@
 //! 命令行只列出可复核的普通格。提案复用同一份候选，不接收动作参数和任意槽位。
-use super::{direct, settings, ActionSpec, Plan, Verb, WheelDefinition};
+use super::{common::Batch, direct, settings, ActionSpec, Plan, Verb, WheelDefinition};
 use crate::{
+    selection_actions::{SearchSite, SelectionAction},
     wheel_workspace::chrome_picker,
     wheels::{WheelPosition, WheelSlot},
 };
@@ -23,11 +24,38 @@ pub(crate) struct Row {
     pub label: String,
     pub position: WheelPosition,
     pub added: bool,
-    pub verb: Verb,
+    pub route: Route,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Route {
+    EaClip(Verb),
+    SearchPrefix,
+    OpenLinks,
+}
+
+impl Route {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::EaClip(verb) => verb.id(),
+            Self::SearchPrefix => "search-google-hk-128",
+            Self::OpenLinks => "open-links",
+        }
+    }
+
+    pub(crate) fn action(self) -> ActionSpec {
+        match self {
+            Self::EaClip(verb) => direct(verb),
+            Self::SearchPrefix => ActionSpec::Selection(SelectionAction::SearchPrefixOrOpenFile {
+                url: SearchSite::GoogleHk.template().to_owned(),
+            }),
+            Self::OpenLinks => ActionSpec::Selection(SelectionAction::OpenLinks {}),
+        }
+    }
 }
 
 struct Candidate {
-    route: Value,
+    entry: Value,
     row: Row,
     layout: usize,
     index: Option<usize>,
@@ -44,7 +72,7 @@ fn candidates(
     }) {
         return found;
     }
-    let mut offer = |layout: usize, index: Option<usize>, slot: &WheelSlot, verb: Verb| {
+    let mut offer = |layout: usize, index: Option<usize>, slot: &WheelSlot, route: Route| {
         let Some(position) = slot.position else {
             return;
         };
@@ -53,57 +81,60 @@ fn candidates(
             .map(|i| wheel.app_overrides[i].process.clone());
         let added = index.is_none();
         let operation = if added { "add" } else { "replace" };
-        let route = json!({"wheel_route": {
+        let entry = json!({"wheel_route": {
             "wheel": wheel.id, "process": process, "operation": operation,
-            "action": verb.id(), "position": position,
+            "action": route.id(), "position": position,
         }});
         found.push(Candidate {
-            route,
+            entry,
             row: Row {
                 process,
                 label: slot.label.clone(),
                 position,
                 added,
-                verb,
+                route,
             },
             layout,
             index,
         });
     };
-    if let Some(plan) = Plan::independent(wheel) {
-        for cell in plan.cells.iter().filter(|cell| !cell.scene) {
-            let slots = match cell.layout {
-                0 => &wheel.slots,
-                n => {
-                    let app = &wheel.app_overrides[n - 1];
-                    let image = if app.process.eq_ignore_ascii_case("@desktop") {
-                        "explorer.exe"
-                    } else {
-                        &app.process
-                    };
-                    if canonical_process_name(image)
-                        .is_some_and(|name| excluded.names().contains(&name))
-                    {
-                        continue;
-                    }
-                    &app.slots
+    let history = Plan::independent(wheel)
+        .into_iter()
+        .flat_map(|plan| plan.cells)
+        .filter(|cell| !cell.scene)
+        .map(|cell| (cell.layout, cell.index, Route::EaClip(cell.verb)));
+    for (layout, index, route) in history.chain(Batch::route_cells(wheel)) {
+        let slots = match layout {
+            0 => &wheel.slots,
+            n => {
+                let app = &wheel.app_overrides[n - 1];
+                let image = if app.process.eq_ignore_ascii_case("@desktop") {
+                    "explorer.exe"
+                } else {
+                    &app.process
+                };
+                if canonical_process_name(image)
+                    .is_some_and(|name| excluded.names().contains(&name))
+                {
+                    continue;
                 }
-            };
-            let slot = &slots[cell.index];
-            let Some(position) = slot.position else {
-                continue;
-            };
-            if slots.iter().enumerate().any(|(i, other)| {
-                i != cell.index
-                    && (other.label.trim() == slot.label
-                        || other.position.is_some_and(|p| {
-                            p.ring == position.ring && p.sector == position.sector
-                        }))
-            }) {
-                continue;
+                &app.slots
             }
-            offer(cell.layout, Some(cell.index), slot, cell.verb);
+        };
+        let slot = &slots[index];
+        let Some(position) = slot.position else {
+            continue;
+        };
+        if slots.iter().enumerate().any(|(i, other)| {
+            i != index
+                && (other.label.trim() == slot.label
+                    || other
+                        .position
+                        .is_some_and(|p| p.ring == position.ring && p.sector == position.sector))
+        }) {
+            continue;
         }
+        offer(layout, Some(index), slot, route);
     }
     // 轮盘已无旧动作时，仍可在已有 Chrome 布局补缺项。沿用原方位，不另行重排。
     let chrome = chrome_picker::history_trigger(bindings, excluded, &wheel.id).and_then(|_| {
@@ -120,7 +151,7 @@ fn candidates(
             if let Some(verb @ (Verb::FileMenu | Verb::ClipToggle)) =
                 Verb::from_reference(reference)
             {
-                offer(i + 1, None, &slot, verb);
+                offer(i + 1, None, &slot, Route::EaClip(verb));
             }
         }
     }
@@ -134,7 +165,7 @@ pub(crate) fn list(
 ) -> Vec<Value> {
     candidates(wheel, bindings, excluded)
         .into_iter()
-        .map(|c| c.route)
+        .map(|c| c.entry)
         .collect()
 }
 
@@ -152,7 +183,7 @@ pub(crate) fn plan(
     for change in changes {
         let index = candidates
             .iter()
-            .position(|c| &c.route == change)
+            .position(|c| &c.entry == change)
             .ok_or("轮盘入口不在当前候选中，请重新核对。")?;
         if std::mem::replace(&mut selected[index], true) {
             return Err("方案中重复选择了同一个轮盘入口。".into());
@@ -168,7 +199,7 @@ pub(crate) fn plan(
             0 => &mut after.slots,
             n => &mut after.app_overrides[n - 1].slots,
         };
-        let action = direct(candidate.row.verb);
+        let action = candidate.row.route.action();
         match candidate.index {
             Some(index) => slots[index].action = action,
             None => slots.push(WheelSlot {

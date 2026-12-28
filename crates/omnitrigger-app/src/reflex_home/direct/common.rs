@@ -1,5 +1,5 @@
 //! 按同一轮盘的原始布局与槽位编号替换，不展开场景，也不重排格子。
-use super::{direct, legacy_id, ActionSpec, Verb, WheelDefinition};
+use super::{direct, legacy_id, routes::Route, ActionSpec, Verb, WheelDefinition};
 use crate::selection_actions::{SearchSite, SelectionAction};
 use std::{
     collections::{HashMap, HashSet},
@@ -74,6 +74,36 @@ pub(in crate::reflex_home) struct Batch {
 
 impl Batch {
     fn new(wheel: &WheelDefinition) -> Option<Self> {
+        let (cells, layouts) = Self::scan(wheel, false);
+        if cells.is_empty() {
+            return None;
+        }
+        Some(Self {
+            source: Rc::new(wheel.clone()),
+            cells: cells.into(),
+            layouts,
+            kinds: Kind::ALL.map(|kind| matches!(kind, Kind::Search | Kind::Links)),
+            // 仅本次迁移草稿使用，普通新建动作的默认站点不变。
+            site: SearchSite::GoogleHk,
+        })
+    }
+
+    pub(super) fn route_cells(
+        wheel: &WheelDefinition,
+    ) -> impl Iterator<Item = (usize, usize, Route)> {
+        let (cells, _) = Self::scan(wheel, true);
+        cells.into_iter().filter_map(|cell| {
+            let route = match cell.kind {
+                Kind::Search => Route::SearchPrefix,
+                Kind::Links => Route::OpenLinks,
+                Kind::Bookmarks => Route::EaClip(Verb::Bookmarks),
+                Kind::CollectCopy | Kind::SaveSelectedLink => return None,
+            };
+            Some((cell.layout, cell.index, route))
+        })
+    }
+
+    fn scan(wheel: &WheelDefinition, for_routes: bool) -> (Vec<Cell>, Vec<bool>) {
         let mut ids = HashMap::new();
         let mut other_ids = HashSet::new();
         let mut origins = [None; Kind::ALL.len()];
@@ -103,7 +133,7 @@ impl Batch {
                         if Verb::from_wheel_action(reference) == Some(Verb::SaveSelectedLink))
             });
             for (index, slot) in slots.iter().enumerate() {
-                if slot.scene.is_some() {
+                if slot.scene.is_some() && !for_routes {
                     continue;
                 }
                 let Some(id) = legacy_id(&slot.action) else {
@@ -113,20 +143,26 @@ impl Batch {
                     .into_iter()
                     .find(|k| slot.label == k.source_label())
                 else {
-                    if allow_link {
+                    if for_routes || allow_link {
                         other_ids.insert(id);
                     }
                     continue;
                 };
-                if kind == Kind::SaveSelectedLink && !allow_link {
+                if kind == Kind::SaveSelectedLink && !allow_link && !for_routes {
                     continue;
                 }
-                // 不同参数不可合并。同一编号用于不同操作时，相关的种类都退出候选。
-                if let Some(other) = ids.insert(id, kind) {
-                    if other != kind {
+                // 命令行核对的是编号。场景格与其他用途冲突时，不牵连同名但编号不同的普通格。
+                if let Some(other) = ids.insert(id, kind).filter(|&other| other != kind) {
+                    if for_routes {
+                        other_ids.insert(id);
+                    } else {
                         ambiguous[kind as usize] = true;
                         ambiguous[other as usize] = true;
                     }
+                }
+                // 方案需排除其他用途共用的编号，场景格只参与编号核对，不作候选。
+                if slot.scene.is_some() {
+                    continue;
                 }
                 let origin = origins[kind as usize].get_or_insert(&slot.action);
                 ambiguous[kind as usize] |= *origin != &slot.action;
@@ -137,23 +173,17 @@ impl Batch {
                 });
             }
         }
-        // 改用途前再排除同编号的自定义旧格，避免把异名调用推断为收藏网址。
-        let link = Kind::SaveSelectedLink as usize;
-        ambiguous[link] |= origins[link]
-            .and_then(legacy_id)
-            .is_some_and(|id| other_ids.contains(&id));
-        cells.retain(|c| !ambiguous[c.kind as usize]);
-        if cells.is_empty() {
-            return None;
+        // 手动选择布局时仍只对「收藏选中网址」检查自定义旧格。命令行方案对每项检查。
+        for kind in Kind::ALL {
+            if for_routes || kind == Kind::SaveSelectedLink {
+                let i = kind as usize;
+                ambiguous[i] |= origins[i]
+                    .and_then(legacy_id)
+                    .is_some_and(|id| other_ids.contains(&id));
+            }
         }
-        Some(Self {
-            source: Rc::new(wheel.clone()),
-            cells: cells.into(),
-            layouts,
-            kinds: Kind::ALL.map(|kind| matches!(kind, Kind::Search | Kind::Links)),
-            // 仅本次迁移草稿使用，普通新建动作的默认站点不变。
-            site: SearchSite::GoogleHk,
-        })
+        cells.retain(|c| !ambiguous[c.kind as usize]);
+        (cells, layouts)
     }
 
     fn toggle_layout(&mut self, index: usize) {

@@ -100,9 +100,10 @@ impl Workspace {
             ActionSpec::Local(action) => {
                 self.wheel_local_editor.snapshot(cx).as_ref() != Ok(action)
             }
-            ActionSpec::Selection(SelectionAction::SearchOrOpenFile { url }) => {
-                self.wheel_search_url.read(cx).text_ref() != url.as_str()
-            }
+            ActionSpec::Selection(
+                SelectionAction::SearchOrOpenFile { url }
+                | SelectionAction::SearchPrefixOrOpenFile { url },
+            ) => self.wheel_search_url.read(cx).text_ref() != url.as_str(),
             _ => false,
         }
     }

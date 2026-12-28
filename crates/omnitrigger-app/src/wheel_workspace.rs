@@ -1174,7 +1174,8 @@ impl Workspace {
                 self.wheel_local_editor.load(action, cx);
             }
             if let ActionSpec::Selection(
-                crate::selection_actions::SelectionAction::SearchOrOpenFile { url },
+                crate::selection_actions::SelectionAction::SearchOrOpenFile { url }
+                | crate::selection_actions::SelectionAction::SearchPrefixOrOpenFile { url },
             ) = &slot.action
             {
                 self.wheel_search_url
@@ -1443,7 +1444,6 @@ impl Workspace {
     }
 
     pub(super) fn save_wheel_search(&mut self, cx: &mut Context<Self>) {
-        use crate::selection_actions::SelectionAction;
         let Some((ring, sector)) = self.wheel_cell else {
             return;
         };
@@ -1452,13 +1452,12 @@ impl Workspace {
         self.edit_wheel_view("搜索网址已保存。", cx, |view| {
             let index = slot_at(view, ring, sector).ok_or("这个格子是空的。")?;
             let slot = &mut view.slots[index];
-            if !matches!(
-                slot.action,
-                ActionSpec::Selection(SelectionAction::SearchOrOpenFile { .. })
-            ) {
+            let ActionSpec::Selection(original) = &slot.action else {
                 return Err("格子动作已改变，请重新选择。".into());
-            }
-            let action = SelectionAction::SearchOrOpenFile { url };
+            };
+            let action = original
+                .with_search_url(url)
+                .ok_or("格子动作已改变，请重新选择。")?;
             action.validate()?;
             if !label.is_empty() {
                 slot.label = label;

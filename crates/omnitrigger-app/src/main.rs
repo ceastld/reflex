@@ -4299,12 +4299,9 @@ impl Workspace {
 
     fn load_action(&mut self, action: ActionSpec, cx: &mut Context<Self>) {
         if let ActionSpec::Selection(selection) = &action {
-            let url = match selection {
-                selection_actions::SelectionAction::SearchOrOpenFile { url } => url.as_str(),
-                selection_actions::SelectionAction::OpenLinks {} => {
-                    selection_actions::DEFAULT_SEARCH
-                }
-            };
+            let url = selection
+                .search_url()
+                .unwrap_or(selection_actions::DEFAULT_SEARCH);
             self.selection_url
                 .update(cx, |input, cx| input.set_text(url.to_owned(), cx));
         }

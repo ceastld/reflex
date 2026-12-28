@@ -61,9 +61,7 @@ impl SearchSite {
     }
 
     pub(crate) fn of(action: &SelectionAction) -> Option<Self> {
-        let SelectionAction::SearchOrOpenFile { url } = action else {
-            return None;
-        };
+        let url = action.search_url()?;
         Self::ALL.into_iter().find(|site| site.template() == url)
     }
 }
@@ -72,6 +70,7 @@ impl SearchSite {
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SelectionAction {
     SearchOrOpenFile { url: String },
+    SearchPrefixOrOpenFile { url: String },
     OpenLinks {},
 }
 
@@ -80,9 +79,27 @@ impl SelectionAction {
         SearchSite::default().action()
     }
 
+    pub(crate) fn search_url(&self) -> Option<&str> {
+        match self {
+            Self::SearchOrOpenFile { url } | Self::SearchPrefixOrOpenFile { url } => Some(url),
+            Self::OpenLinks {} => None,
+        }
+    }
+
+    /// 只换站点，保留搜索长度限制，不能因改网址而扩大发送范围。
+    pub(crate) fn with_search_url(&self, url: String) -> Option<Self> {
+        match self {
+            Self::SearchOrOpenFile { .. } => Some(Self::SearchOrOpenFile { url }),
+            Self::SearchPrefixOrOpenFile { .. } => Some(Self::SearchPrefixOrOpenFile { url }),
+            Self::OpenLinks {} => None,
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<(), String> {
         match self {
-            Self::SearchOrOpenFile { url } => search::validate_template(url),
+            Self::SearchOrOpenFile { url } | Self::SearchPrefixOrOpenFile { url } => {
+                search::validate_template(url)
+            }
             Self::OpenLinks {} => Ok(()),
         }
     }
@@ -90,6 +107,7 @@ impl SelectionAction {
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::SearchOrOpenFile { .. } => "搜索选中",
+            Self::SearchPrefixOrOpenFile { .. } => "搜索前 128",
             Self::OpenLinks {} => "打开选中网址",
         }
     }
@@ -97,6 +115,9 @@ impl SelectionAction {
     pub(crate) fn keywords(&self) -> &'static str {
         match self {
             Self::SearchOrOpenFile { .. } => "选区 搜索选中 选中文字 文件 搜索或打开 Google",
+            Self::SearchPrefixOrOpenFile { .. } => {
+                "选区 搜索选中 前128 文字 文件 搜索或打开 Google"
+            }
             Self::OpenLinks {} => "选区 打开网页 打开选中网址 链接 网址 多选 URL",
         }
     }
@@ -104,6 +125,7 @@ impl SelectionAction {
     pub(crate) fn detail(&self) -> String {
         match self {
             Self::SearchOrOpenFile { url } => format!("搜索选中 · {}", search_site(url)),
+            Self::SearchPrefixOrOpenFile { url } => format!("搜索前 128 · {}", search_site(url)),
             Self::OpenLinks {} => "打开选中网址 · 多个先勾选".into(),
         }
     }
@@ -112,6 +134,9 @@ impl SelectionAction {
         match self {
             Self::SearchOrOpenFile { url } => format!(
                 "将选中文字发送到 {} 搜索。单个本地文档直接打开，目录、缺失文件或无法识别的路径不搜索。", search_site(url)
+            ),
+            Self::SearchPrefixOrOpenFile { url } => format!(
+                "只将选区开头最多 128 个 UTF-16 单元发送到 {} 搜索。单个本地文档按完整路径打开，疑似路径不搜索。", search_site(url)
             ),
             Self::OpenLinks {} => "单个网址直接打开。多个先勾选，按原文顺序打开，最多 8 个。".into(),
         }
@@ -369,15 +394,21 @@ fn execute(
     token: &CancellationToken,
 ) -> Result<String, String> {
     check_original(&target, token)?;
-    match action {
-        SelectionAction::SearchOrOpenFile { url } => {
+    match &action {
+        SelectionAction::SearchOrOpenFile { url }
+        | SelectionAction::SearchPrefixOrOpenFile { url } => {
+            let resolve_text = if matches!(action, SelectionAction::SearchPrefixOrOpenFile { .. }) {
+                search::resolve_prefix
+            } else {
+                search::resolve
+            };
             let destination = match read_files(&target, token, FileUse::Search)? {
-                None => search::resolve(&read_text(&target, token)?, &url)?,
+                None => resolve_text(&read_text(&target, token)?, url)?,
                 Some(paths) => {
                     let [path] = paths.as_slice() else {
                         return Err("请在资源管理器中只选一个本地文件。".into());
                     };
-                    let result = search::resolve(path, &url)?;
+                    let result = search::resolve(path, url)?;
                     if !matches!(result, Destination::File(_)) {
                         return Err("无法确认文件类型，已取消。".into());
                     }

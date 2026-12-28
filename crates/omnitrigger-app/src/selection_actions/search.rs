@@ -51,6 +51,14 @@ fn document(path: &str) -> bool {
         .is_some_and(|ext| TYPES.iter().any(|kind| ext.eq_ignore_ascii_case(kind)))
 }
 
+fn starts_command(text: &str) -> bool {
+    static COMMAND: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:cmd|powershell|pwsh|wscript|cscript|mshta|rundll32)(?:\.exe)?\s")
+            .unwrap()
+    });
+    COMMAND.is_match(text)
+}
+
 fn looks_local(text: &str) -> bool {
     // 盘符可能紧贴中文。先对整段文字检查，不能因另一处有网址而漏掉路径。
     static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
@@ -60,7 +68,6 @@ fn looks_local(text: &str) -> bool {
             | (?: ^ | [^a-z0-9_] ) (?: [a-z] : (?: \S | $ ) | file: | \$(?:env:|\{|home\b) )
             | %[a-z_][a-z0-9_().-]* \x20 [a-z0-9_().\x20-]*%
             | (?: ^ | [^a-z0-9_] ) (?: \.{1,2}/ | ~/ )
-            | ^ (?:cmd|powershell|pwsh|wscript|cscript|mshta|rundll32) (?:\.exe)? \s
             | \. (?:exe|bat|cmd|ps1|vbs|hta|msi|scr|lnk|url) (?: \s | $ )",
         )
         .unwrap()
@@ -78,6 +85,7 @@ fn looks_local(text: &str) -> bool {
     });
     let candidate = text.trim_matches(['"', '\'', '“', '”', '‘', '’', '\x60']);
     matches!(candidate, "." | ".." | "~" | "/")
+        || starts_command(candidate)
         || LOCAL.is_match(candidate)
         || candidate
             .split(|c: char| c.is_whitespace() || "，。；、：！？（）【】「」《》“”‘’".contains(c))
@@ -96,20 +104,38 @@ fn looks_local(text: &str) -> bool {
 }
 
 pub(super) fn resolve(text: &str, template: &str) -> Result<Destination, String> {
-    resolve_with(text, template, |path| stat_local_path(path, || Ok(())).ok())
+    resolve_with(text, template, false, inspect_local)
+}
+
+pub(super) fn resolve_prefix(text: &str, template: &str) -> Result<Destination, String> {
+    resolve_with(text, template, true, inspect_local)
+}
+
+fn inspect_local(path: &str) -> Option<LocalPathKind> {
+    stat_local_path(path, || Ok(())).ok()
+}
+
+/// 从原文计数，遇到跨越边界的代理对时整个字符留在后半段。
+fn split_prefix(text: &str) -> (&str, &str) {
+    let mut units = 0;
+    for (index, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > 128 {
+            return text.split_at(index);
+        }
+    }
+    (text, "")
 }
 
 fn resolve_with(
     text: &str,
     template: &str,
+    prefix: bool,
     inspect: impl FnOnce(&str) -> Option<LocalPathKind>,
 ) -> Result<Destination, String> {
+    const LOCAL: &str = "选区包含路径或命令，请单独选择一个本地文件的完整路径或只选搜索词。";
     validate_template(template)?;
     validate_text(text)?;
-    let query = text.trim();
-    if query.is_empty() {
-        return Err("请先选中搜索词或一个本地文件的完整路径。".into());
-    }
     let bytes = text.as_bytes();
     if bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
@@ -128,8 +154,33 @@ fn resolve_with(
             _ => Err("无法确认是本地普通文件，未打开或搜索此路径。".into()),
         };
     }
-    if looks_local(query) {
-        return Err("选区包含路径或命令，请单独选择一个本地文件的完整路径或只选搜索词。".into());
+    let full = text.trim();
+    if looks_local(full) {
+        return Err(LOCAL.into());
+    }
+    let query = if prefix {
+        if text
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
+        {
+            return Err("选区包含控制字符，请重新选择搜索词。".into());
+        }
+        let (head, tail) = split_prefix(text);
+        let head = head.trim();
+        // 前缀可能恰好截出可执行扩展名。后半段的句点等标点不单独视作路径。
+        if (!tail.is_empty() && looks_local(head))
+            || tail
+                .split(['\r', '\n'])
+                .any(|line| starts_command(line.trim_start()))
+        {
+            return Err(LOCAL.into());
+        }
+        head
+    } else {
+        full
+    };
+    if query.is_empty() {
+        return Err("请先选中搜索词或一个本地文件的完整路径。".into());
     }
     if query.chars().take(2049).count() > 2048 {
         return Err("搜索词不能超过 2048 个字符，请缩小选区。".into());
@@ -144,6 +195,62 @@ mod tests {
     use super::*;
 
     const TEMPLATE: &str = "https://example.test/search?q=%s";
+
+    #[test]
+    fn prefix_counts_original_utf16_units_before_trimming_and_keeps_pairs_whole() {
+        for (text, expected) in [
+            (format!("  {}尾", "中".repeat(126)), "中".repeat(126)),
+            (format!("{}😀尾", "a".repeat(127)), "a".repeat(127)),
+            (format!("{}尾", "😀".repeat(64)), "😀".repeat(64)),
+            ("字".repeat(4096), "字".repeat(128)),
+            (format!("{}.", "字".repeat(128)), "字".repeat(128)),
+            ("  词\r\n与\t字  ".into(), "词\r\n与\t字".into()),
+        ] {
+            assert_eq!(
+                resolve_prefix(&text, TEMPLATE).unwrap(),
+                resolve(&expected, TEMPLATE).unwrap()
+            );
+        }
+        assert!(resolve_prefix(&format!("{}词", " ".repeat(128)), TEMPLATE).is_err());
+        assert!(resolve_prefix(&format!("{}😀", " ".repeat(127)), TEMPLATE).is_err());
+    }
+
+    #[test]
+    fn prefix_never_masks_an_unsafe_selection_or_creates_a_command() {
+        let head = "a".repeat(128);
+        for tail in [
+            " 参考 D:/Synthetic/private.txt",
+            "\npowershell -File private",
+            "\t../private",
+            "private\0",
+            "private\u{1b}",
+            "private\u{7f}",
+        ] {
+            let error = resolve_prefix(&format!("{head}{tail}"), TEMPLATE).unwrap_err();
+            assert!(!error.contains("private"));
+        }
+        let truncated_exe = format!("{}.exes", "a".repeat(124));
+        assert!(resolve(&truncated_exe, TEMPLATE).is_ok());
+        assert!(resolve_prefix(&truncated_exe, TEMPLATE).is_err());
+        assert!(resolve_prefix(
+            &"a".repeat(crate::local_action::MAX_TEXT_UNITS + 1),
+            TEMPLATE
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn prefix_inspects_only_the_complete_path_and_never_searches_a_rejected_file() {
+        let path = format!("D:/Synthetic/{}.txt", "a".repeat(128));
+        let resolved = resolve_with(&path, TEMPLATE, true, |raw| {
+            assert_eq!(raw, path);
+            Some(LocalPathKind::File)
+        });
+        assert_eq!(resolved.unwrap(), Destination::File(path.clone()));
+        assert!(resolve_with(&path, TEMPLATE, true, |_| Some(LocalPathKind::Missing)).is_err());
+        let executable = format!("{path}.exe");
+        assert!(resolve_with(&executable, TEMPLATE, true, |_| unreachable!()).is_err());
+    }
 
     #[test]
     fn wheel_search_sites_resolve_to_the_displayed_host_and_keep_path_guards() {
@@ -224,7 +331,9 @@ mod tests {
             "https://example.test\\@other.test/%s",
             &format!("https://example.test/{}%s", "a".repeat(2048)),
         ] {
-            assert!(resolve_with("D:/Synthetic/a.txt", invalid, |_| unreachable!()).is_err());
+            assert!(
+                resolve_with("D:/Synthetic/a.txt", invalid, false, |_| unreachable!()).is_err()
+            );
         }
     }
 
@@ -239,7 +348,7 @@ mod tests {
             "D:/Synthetic/README.md",
             "D:/Synthetic/notes.docx",
         ] {
-            let result = resolve_with(path, TEMPLATE, |raw| {
+            let result = resolve_with(path, TEMPLATE, false, |raw| {
                 assert_eq!(raw, path);
                 Some(LocalPathKind::File)
             });
@@ -250,7 +359,7 @@ mod tests {
                 Some(LocalPathKind::Other),
                 None,
             ] {
-                let error = resolve_with(path, TEMPLATE, |_| kind).unwrap_err();
+                let error = resolve_with(path, TEMPLATE, false, |_| kind).unwrap_err();
                 assert!(!error.contains("Synthetic"));
             }
         }
@@ -288,7 +397,7 @@ mod tests {
             "cmd /c echo private",
             "powershell -File private",
         ] {
-            let error = resolve_with(text, TEMPLATE, |_| unreachable!()).unwrap_err();
+            let error = resolve_with(text, TEMPLATE, false, |_| unreachable!()).unwrap_err();
             assert!(!error.contains("private"));
         }
         for ext in [
@@ -296,7 +405,7 @@ mod tests {
             "reg", "hta", "docm", "xlsm", "unknown",
         ] {
             let text = format!("D:/Synthetic/notes.txt.{ext}");
-            assert!(resolve_with(&text, TEMPLATE, |_| unreachable!()).is_err());
+            assert!(resolve_with(&text, TEMPLATE, false, |_| unreachable!()).is_err());
         }
     }
 }

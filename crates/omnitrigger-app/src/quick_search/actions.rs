@@ -93,6 +93,9 @@ impl SearchAction {
         let keywords = action.keywords();
         let provider = match action {
             crate::selection_actions::SelectionAction::OpenLinks {} => "内置选区操作",
+            crate::selection_actions::SelectionAction::SearchPrefixOrOpenFile { .. } => {
+                "内置 · 最多前 128 个 UTF-16 单元"
+            }
             crate::selection_actions::SelectionAction::SearchOrOpenFile { .. } => {
                 "内置 · 本地文档直接打开"
             }

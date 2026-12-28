@@ -13,7 +13,7 @@ Windows 命令行使用 --reflex guide、list、get 数字编号、wheel-routes 
 
 title 是 1 至 80 个字符的单行名称，快捷键方案的 changes 为 1 至 32 个完整的版本 25 绑定。新增项省略 id。修改项用 get 返回的 binding（保留 id），并在顶层加上 get 返回的 base 字符串。混合方案只用同一版本的原文。多个绑定一起校验，无删除指令。trigger_conflict 的 conflict 为两个冲突编号，新增编号只用于标识本次候选项。通过 enabled=false 停用。编号标识当前配置中的绑定，不能跨配置复用。
 
-日常轮盘的文件菜单和剪贴板可单独提交一份直连 EaClip 的方案。在 get 中核对启用的 show_wheel 动作，取 wheel_id 运行 --reflex wheel-routes <轮盘标识>。只将该次返回的 items 中需要的整项原样放进 changes（1 至 32 格），顶层使用该次返回的 base 和自拟的 title。wheel_route 只支持 file-menu、clip-toggle。process 为 null 表示通用布局，@desktop 表示桌面，其他值为应用进程名。replace 替换原格，add 在已有 Chrome 布局补空位。不要改写方位、混入绑定或默认全选。按同一配置运行 check 和 propose，核对 items。待用户在「我的操作」确认后，重新运行 wheel-routes 和 --check-eaclip 检查结果。轮盘撤销只在本次运行期间、下次修改轮盘前有效。
+日常轮盘的直连方案与快捷键方案分别提交。在 get 中核对启用的 show_wheel 动作，取 wheel_id 运行 --reflex wheel-routes <轮盘标识>。只将该次返回的 items 中需要的整项原样放进 changes（1 至 32 格），顶层使用该次返回的 base 和自拟的 title。wheel_route 支持 EaClip 的 file-menu、clip-toggle、bookmarks，以及内置的 search-google-hk-128、open-links。前者搜索时只发送选区开头最多 128 个 UTF-16 单元到 www.google.com.hk，遇到单个受支持的本地文档则按完整路径打开。后者打开选中的网址，多个网址先勾选。两项选区操作不模拟复制。process 为 null 表示通用布局，@desktop 表示桌面，其他值为应用进程名。replace 替换原格，add 在已有 Chrome 布局补空位。不要改写方位、混入绑定或默认全选。按同一配置运行 check 和 propose，核对 items。待用户在「我的操作」确认后，重新运行 wheel-routes 和 --check-eaclip 检查结果。轮盘撤销只在本次运行期间、下次修改轮盘前有效。
 
 - held 是先按住的按钮数组，可为空。按键为 {"kind":"key","value":20}，value 是 Windows VK 十进制数字。CapsLock=20，左 Ctrl=162，左 Shift=160，左 Alt=164，左 Win=91，A 到 Z 为 65 到 90，方向键左上右下为 37 到 40。鼠标为 {"kind":"x1"}，还可用 left、right、middle、x2。
 - activation 可为 {"kind":"press","value":{"kind":"key","value":74}}、{"kind":"wheel_up"}、{"kind":"wheel_down"}、{"kind":"hold","value":{"button":{"kind":"x2"},"duration_ms":350}} 或 {"kind":"gesture","value":{"button":{"kind":"right"},"path":["left"]}}。不要单独占用左右键单击。

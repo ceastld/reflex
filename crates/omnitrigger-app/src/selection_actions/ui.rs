@@ -10,7 +10,7 @@ pub(crate) fn url_input(action: &ActionSpec, cx: &mut Context<Workspace>) -> Ent
         let mut input = MessageInput::new(cx).with_character_limit(8192);
         input.set_placeholder(DEFAULT_SEARCH);
         let url = match action {
-            ActionSpec::Selection(SelectionAction::SearchOrOpenFile { url }) => url.as_str(),
+            ActionSpec::Selection(action) => action.search_url().unwrap_or(DEFAULT_SEARCH),
             _ => DEFAULT_SEARCH,
         };
         input.set_text(url.to_owned(), cx);
@@ -51,12 +51,9 @@ impl Workspace {
         action: &SelectionAction,
         cx: &App,
     ) -> Result<SelectionAction, String> {
-        let draft = match action {
-            SelectionAction::SearchOrOpenFile { .. } => SelectionAction::SearchOrOpenFile {
-                url: self.selection_url.read(cx).text(),
-            },
-            SelectionAction::OpenLinks {} => SelectionAction::OpenLinks {},
-        };
+        let draft = action
+            .with_search_url(self.selection_url.read(cx).text())
+            .unwrap_or_else(|| action.clone());
         draft.validate()?;
         Ok(draft)
     }
@@ -65,6 +62,12 @@ impl Workspace {
         let mut options = theme::segments();
         for (id, candidate) in [
             ("selection-search", SelectionAction::search()),
+            (
+                "selection-prefix",
+                SelectionAction::SearchPrefixOrOpenFile {
+                    url: DEFAULT_SEARCH.into(),
+                },
+            ),
             ("selection-open", SelectionAction::OpenLinks {}),
         ] {
             let current = candidate.label() == action.label();
@@ -90,7 +93,8 @@ impl Workspace {
         }
         let body = div().flex().flex_col().gap(px(8.)).child(options);
         let body = match action {
-            SelectionAction::SearchOrOpenFile { .. } => body.child(Self::input_field(
+            SelectionAction::SearchOrOpenFile { .. }
+            | SelectionAction::SearchPrefixOrOpenFile { .. } => body.child(Self::input_field(
                 "搜索网址",
                 &self.selection_url,
                 Some("在路径或查询中用 %s 表示搜索词。"),

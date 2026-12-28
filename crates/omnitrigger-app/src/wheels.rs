@@ -7,6 +7,7 @@ use std::{
 };
 
 const EDIT_WHEEL_VERSION: u32 = 7;
+const PREFIX_SEARCH_VERSION: u32 = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -581,22 +582,25 @@ impl Wheels {
         crate::settings::atomic_create(&destination, &self.contents(self.write_version())?)
     }
 
-    fn has_edit_wheel(&self) -> bool {
-        self.wheels.iter().any(|wheel| {
-            wheel
-                .slots
-                .iter()
-                .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
-                .any(|slot| matches!(slot.action, ActionSpec::EditWheel {}))
-        })
-    }
-
     fn write_version(&self) -> u32 {
-        if self.has_edit_wheel() {
-            EDIT_WHEEL_VERSION
-        } else {
-            6
-        }
+        use crate::selection_actions::SelectionAction;
+        self.wheels
+            .iter()
+            .flat_map(|wheel| {
+                wheel
+                    .slots
+                    .iter()
+                    .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
+            })
+            .map(|slot| match &slot.action {
+                ActionSpec::Selection(SelectionAction::SearchPrefixOrOpenFile { .. }) => {
+                    PREFIX_SEARCH_VERSION
+                }
+                ActionSpec::EditWheel {} => EDIT_WHEEL_VERSION,
+                _ => 6,
+            })
+            .max()
+            .unwrap_or(6)
     }
 
     fn contents(&self, version: u32) -> Result<Vec<u8>, String> {
@@ -614,7 +618,7 @@ impl Wheels {
     fn decode_version(text: &str) -> Result<(Self, u32), String> {
         let file: WheelsFile = crate::local_files::parse_config_json(text)
             .map_err(|error| format!("轮盘配置格式有误：{error}"))?;
-        if !(1..=EDIT_WHEEL_VERSION).contains(&file.version) {
+        if !(1..=PREFIX_SEARCH_VERSION).contains(&file.version) {
             return Err("轮盘配置版本不受支持，原文件已保留。".into());
         }
         if file.version < 2
@@ -689,8 +693,14 @@ impl Wheels {
         let wheels = Self {
             wheels: file.wheels,
         };
-        if file.version < EDIT_WHEEL_VERSION && wheels.has_edit_wheel() {
-            return Err("编辑当前轮盘需要版本 7 轮盘配置。".into());
+        match wheels.write_version() {
+            PREFIX_SEARCH_VERSION if file.version < PREFIX_SEARCH_VERSION => {
+                return Err("搜索前 128 需要版本 8 轮盘配置。".into())
+            }
+            EDIT_WHEEL_VERSION if file.version < EDIT_WHEEL_VERSION => {
+                return Err("编辑当前轮盘需要版本 7 轮盘配置。".into())
+            }
+            _ => {}
         }
         wheels.validate()?;
         Ok((wheels, file.version))
@@ -1397,6 +1407,49 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn prefix_search_requires_v8_and_preserves_site_when_the_previous_version_is_restored() {
+        use crate::selection_actions::{SearchSite, SelectionAction};
+        let scratch = Scratch::new();
+        for previous in [6, 7] {
+            let mut wheels = Wheels::default();
+            let wheel = &mut wheels.wheels[0];
+            if previous == 7 {
+                wheel.slots[0].action = ActionSpec::EditWheel {};
+            }
+            wheel.copy_layout_to_application(None, "code.exe").unwrap();
+            let original = encode(&wheels);
+            std::fs::write(scratch.wheels(), &original).unwrap();
+            let mut next = wheels.clone();
+            let action = SelectionAction::SearchPrefixOrOpenFile {
+                url: SearchSite::GoogleHk.template().into(),
+            };
+            assert_eq!(SearchSite::of(&action), Some(SearchSite::GoogleHk));
+            let edited = action
+                .with_search_url(SearchSite::Google.template().into())
+                .unwrap();
+            assert_eq!(SearchSite::of(&edited), Some(SearchSite::Google));
+            assert!(matches!(
+                edited,
+                SelectionAction::SearchPrefixOrOpenFile { .. }
+            ));
+            next.wheels[0].app_overrides[0].slots[1].action = ActionSpec::Selection(action);
+            let mut invalid: serde_json::Value = serde_json::from_str(&encode(&next)).unwrap();
+            assert_eq!(invalid["version"], 8);
+            invalid["version"] = previous.into();
+            assert!(Wheels::decode(&invalid.to_string())
+                .unwrap_err()
+                .contains("版本 8"));
+            scratch.save(&next).unwrap();
+            assert_eq!(Wheels::load(&scratch.bindings()).unwrap(), next);
+            scratch.save(&wheels).unwrap();
+            let saved = std::fs::read_to_string(scratch.wheels()).unwrap();
+            assert_eq!(Wheels::decode_version(&saved).unwrap(), (wheels, 8));
+            let backup = scratch.0.join(format!("wheels.json.v{previous}.bak"));
+            assert_eq!(std::fs::read_to_string(backup).unwrap(), original);
+        }
+    }
+
+    #[test]
     fn edit_wheel_upgrades_only_when_used_and_preserves_the_first_v6_backup() {
         let scratch = Scratch::new();
         let backup = scratch.0.join("wheels.json.v6.bak");
@@ -1431,7 +1484,7 @@ pub(super) mod tests {
         let base: serde_json::Value = serde_json::from_str(&encode(&wheels)).unwrap();
         let mut bad_values = vec!["not-json".to_string()];
         let mut future = base.clone();
-        future["version"] = (EDIT_WHEEL_VERSION + 1).into();
+        future["version"] = (PREFIX_SEARCH_VERSION + 1).into();
         bad_values.push(future.to_string());
         let mut mislabeled = base.clone();
         mislabeled["wheels"][0]["slots"][0]["action"] = json!({"kind":"edit_wheel"});

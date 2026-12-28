@@ -86,5 +86,93 @@ impl Workspace {
             .unwrap();
         self.replace_wheels(original, cx);
         self.select_wheel(id, cx);
+        self.check_selection_proposal(cx);
+    }
+
+    fn check_selection_proposal(&mut self, cx: &mut Context<Self>) {
+        use crate::reflex_home::direct::tests::{menu, slot};
+        use routes::Route;
+        let path = settings::path();
+        let original = self.wheels.clone();
+        let mut before = original.clone();
+        let source = &mut before.wheels[0];
+        let id = source.id.clone();
+        let old = |label: &str, sector: u8| {
+            let mut command = menu();
+            command.command.args[0] =
+                command.command.args[0].replace("12345678", &format!("1000000{sector}"));
+            let mut item = slot(label, ActionSpec::External(command));
+            item.position = Some(WheelPosition {
+                ring: 0,
+                sector,
+                sectors: 8,
+                half_step: false,
+            });
+            item
+        };
+        let items = vec![old("搜索选中", 0), old("打开网页", 1), old("书签菜单", 2)];
+        source.slots.clone_from(&items);
+        for app in &mut source.app_overrides {
+            if app.process.eq_ignore_ascii_case("chrome.exe") {
+                app.slots = vec![items[0].clone()];
+            } else {
+                app.slots.clone_from(&items);
+            }
+        }
+        before
+            .save_changes(&path, &original, &self.wheel_scenes)
+            .unwrap();
+        self.replace_wheels(before.clone(), cx);
+        self.select_wheel(id.clone(), cx);
+        let catalog = reflex::wheel_routes::list(&path, &id).unwrap();
+        let request = Request {
+            title: "搜索、网址、书签".into(),
+            base: Some(catalog["base"].as_str().unwrap().into()),
+            changes: catalog["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["wheel_route"]["operation"] == "replace")
+                .cloned()
+                .collect(),
+        };
+        assert_eq!(request.changes.len(), 16);
+        let mut local = request.clone();
+        local
+            .changes
+            .retain(|item| item["wheel_route"]["action"] != "bookmarks");
+        reflex::stage(&path, local, true).unwrap();
+        self.reload_home(cx);
+        self.eaclip_changing = true;
+        let current = self.home.draft.as_ref().unwrap().routes.clone().unwrap();
+        assert_eq!(current.rows.len(), 11);
+        assert!(self.check_route_review(&current).is_ok());
+        self.close_route_review(&current, false, cx).unwrap();
+        reflex::stage_checked(&path, request, true, |_| panic!()).unwrap();
+        self.reload_home(cx);
+        let loaded = self.home.draft.as_ref().unwrap();
+        let change = loaded.routes.clone().unwrap();
+        drop(self.home_review(loaded, cx));
+        assert!(self.close_route_review(&change, true, cx).is_err());
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+        self.eaclip_changing = false;
+        self.close_route_review(&change, true, cx).unwrap();
+        let saved = Wheels::load(&path).unwrap();
+        assert_eq!(
+            saved.wheels[0].slots[0].action,
+            Route::SearchPrefix.action()
+        );
+        assert_eq!(saved.wheels[0].slots[1].action, Route::OpenLinks.action());
+        assert_eq!(saved.wheels[0].slots[2].action, direct(Verb::Bookmarks));
+        assert_eq!(saved.wheels[0].app_overrides[4].slots.len(), 1);
+        assert_eq!(saved.wheels[0], change.after);
+        let last = self.home.wheel_undo.clone().unwrap();
+        self.undo_retirement(&last, cx).unwrap();
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+        original
+            .save_changes(&path, &before, &self.wheel_scenes)
+            .unwrap();
+        self.replace_wheels(original, cx);
+        self.select_wheel(id, cx);
     }
 }
