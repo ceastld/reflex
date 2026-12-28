@@ -14,6 +14,7 @@ pub(super) struct EaClipShortcuts {
     clipboard: bool,
     files: bool,
     page_link: bool,
+    selected_link: bool,
     copy_draft: bool,
     new_note: bool,
     search_favorites: bool,
@@ -27,6 +28,7 @@ impl EaClipShortcuts {
             clipboard: available(Verb::ClipToggle),
             files: available(Verb::FileMenu),
             page_link: available(Verb::SavePageLink),
+            selected_link: available(Verb::SaveSelectedLink),
             copy_draft: available(Verb::CollectCopy),
             new_note: available(Verb::NewNote),
             search_favorites: available(Verb::SearchFavorites),
@@ -46,6 +48,7 @@ impl EaClipShortcuts {
             }
             "文件菜单" | "wjcd" if self.files => Verb::FileMenu,
             "收藏网页链接" | "wysc" if self.page_link => Verb::SavePageLink,
+            "收藏选中网址" | "xzlj" if self.selected_link => Verb::SaveSelectedLink,
             "复制选区收藏" | "fzsc" if self.copy_draft => Verb::CollectCopy,
             "新建笔记" | "xjbj" if self.new_note => Verb::NewNote,
             "搜索收藏" | "sssc" if self.search_favorites => Verb::SearchFavorites,
@@ -128,10 +131,10 @@ impl SearchAction {
 
     pub(super) fn from_plugin(action: &PluginCatalogAction) -> Self {
         let title = &action.title;
-        let provider = if Verb::from_reference(&action.reference) == Some(Verb::CollectCopy) {
-            "EaClip · Ctrl+C 会改写剪贴板"
-        } else {
-            &action.plugin_name
+        let provider = match Verb::from_reference(&action.reference) {
+            Some(Verb::CollectCopy) => "EaClip · Ctrl+C 会改写剪贴板",
+            Some(Verb::SaveSelectedLink) => "EaClip · 只读所选网址，核对后保存",
+            _ => &action.plugin_name,
         };
         let keywords = format!(
             "{provider} {title} {} {} {}",
@@ -380,6 +383,7 @@ mod tests {
             ("JtB", Verb::ClipToggle),
             ("WJCD", Verb::FileMenu),
             ("WySc", Verb::SavePageLink),
+            ("XzLj", Verb::SaveSelectedLink),
             ("FzSc", Verb::CollectCopy),
             ("XjBj", Verb::NewNote),
             ("SSSC", Verb::SearchFavorites),
@@ -402,6 +406,8 @@ mod tests {
             "jtbx",
             "wjcd 1",
             "wysc 1",
+            "xzlj 1",
+            "动作: xzlj",
             "动作: wysc",
             "网页收藏",
             "选中收藏",
@@ -450,7 +456,9 @@ mod tests {
                 destinations(index, "剪贴板")[0],
                 Destination::Page(Page::TextHistory)
             );
-            for query in ["jtb", "wjcd", "wysc", "fzsc", "xjbj", "sssc", "dksc"] {
+            for query in [
+                "jtb", "wjcd", "wysc", "xzlj", "fzsc", "xjbj", "sssc", "dksc",
+            ] {
                 assert!(matches!(index.results(query), Results::ApplicationsLoading));
             }
         }

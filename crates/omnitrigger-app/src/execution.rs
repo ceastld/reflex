@@ -293,9 +293,9 @@ impl CommandExecutor {
             None => omnitrigger_windows::capture_shortcut_target()?,
         };
         let original = omnitrigger_windows::ScriptTarget::capture(target)?;
-        if verb == crate::eaclip::Verb::SavePageLink {
+        if verb.reviews_link() {
             // 核对可能持续数分钟。此时仍允许使用剪贴板，更新和停用则核对插件全部组。
-            let (session, run) = crate::eaclip::page_link::prepare(original);
+            let (session, run) = crate::eaclip::page_link::prepare(original, verb);
             let invocation = self.submit_request_tracked(
                 id,
                 ExecutableAction::Host("EaClip", Box::new(run)),
@@ -833,6 +833,7 @@ mod tests {
             Verb::CollectSelection,
             Verb::CollectPage,
             Verb::SavePageLink,
+            Verb::SaveSelectedLink,
             Verb::CollectCopy,
         ] {
             let error = executor.submit_eaclip(42, verb, None).err().unwrap();

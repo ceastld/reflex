@@ -1,7 +1,10 @@
 //! 按同一轮盘的原始布局与槽位编号替换，不展开场景，也不重排格子。
 use super::{direct, legacy_id, ActionSpec, Verb, WheelDefinition};
 use crate::selection_actions::{SearchSite, SelectionAction};
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 #[cfg(test)]
 mod tests;
@@ -13,14 +16,16 @@ enum Kind {
     Links,
     Bookmarks,
     CollectCopy,
+    SaveSelectedLink,
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Search,
         Self::Links,
         Self::Bookmarks,
         Self::CollectCopy,
+        Self::SaveSelectedLink,
     ];
 
     fn source_label(self) -> &'static str {
@@ -29,12 +34,14 @@ impl Kind {
             Self::Links => "打开网页",
             Self::Bookmarks => Verb::Bookmarks.wheel_label(),
             Self::CollectCopy => "选中收藏",
+            Self::SaveSelectedLink => "网页收藏",
         }
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::CollectCopy => "选中收藏 → 复制选区收藏",
+            Self::SaveSelectedLink => "网页收藏 → 收藏选中网址",
             _ => self.source_label(),
         }
     }
@@ -45,6 +52,7 @@ impl Kind {
             Self::Links => ActionSpec::Selection(SelectionAction::OpenLinks {}),
             Self::Bookmarks => direct(Verb::Bookmarks),
             Self::CollectCopy => direct(Verb::CollectCopy),
+            Self::SaveSelectedLink => direct(Verb::SaveSelectedLink),
         }
     }
 }
@@ -67,6 +75,7 @@ pub(in crate::reflex_home) struct Batch {
 impl Batch {
     fn new(wheel: &WheelDefinition) -> Option<Self> {
         let mut ids = HashMap::new();
+        let mut other_ids = HashSet::new();
         let mut origins = [None; Kind::ALL.len()];
         let mut ambiguous = [false; Kind::ALL.len()];
         let mut cells = Vec::new();
@@ -83,19 +92,35 @@ impl Batch {
             layouts.push(process.is_none_or(|p| {
                 p.eq_ignore_ascii_case("chrome.exe") || p.eq_ignore_ascii_case("@desktop")
             }));
+            // Chrome 的同名旧格由“Chrome 直连”单独核对，不能拿来推断选区用途。
+            let allow_link = process.is_none_or(|p| {
+                !p.starts_with('@')
+                    && !p.eq_ignore_ascii_case("chrome.exe")
+                    && !p.eq_ignore_ascii_case("chrome")
+            }) && !slots.iter().any(|s| {
+                s.label.trim() == Verb::SaveSelectedLink.wheel_label()
+                    || matches!(&s.action, ActionSpec::Plugin(reference)
+                        if Verb::from_wheel_action(reference) == Some(Verb::SaveSelectedLink))
+            });
             for (index, slot) in slots.iter().enumerate() {
                 if slot.scene.is_some() {
                     continue;
                 }
+                let Some(id) = legacy_id(&slot.action) else {
+                    continue;
+                };
                 let Some(kind) = Kind::ALL
                     .into_iter()
                     .find(|k| slot.label == k.source_label())
                 else {
+                    if allow_link {
+                        other_ids.insert(id);
+                    }
                     continue;
                 };
-                let Some(id) = legacy_id(&slot.action) else {
+                if kind == Kind::SaveSelectedLink && !allow_link {
                     continue;
-                };
+                }
                 // 不同参数不可合并。同一编号用于不同操作时，相关的种类都退出候选。
                 if let Some(other) = ids.insert(id, kind) {
                     if other != kind {
@@ -112,6 +137,11 @@ impl Batch {
                 });
             }
         }
+        // 改用途前再排除同编号的自定义旧格，避免把异名调用推断为收藏网址。
+        let link = Kind::SaveSelectedLink as usize;
+        ambiguous[link] |= origins[link]
+            .and_then(legacy_id)
+            .is_some_and(|id| other_ids.contains(&id));
         cells.retain(|c| !ambiguous[c.kind as usize]);
         if cells.is_empty() {
             return None;
@@ -120,7 +150,7 @@ impl Batch {
             source: Rc::new(wheel.clone()),
             cells: cells.into(),
             layouts,
-            kinds: [true, true, false, false],
+            kinds: Kind::ALL.map(|kind| matches!(kind, Kind::Search | Kind::Links)),
             // 仅本次迁移草稿使用，普通新建动作的默认站点不变。
             site: SearchSite::GoogleHk,
         })

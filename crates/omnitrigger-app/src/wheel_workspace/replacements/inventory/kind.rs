@@ -196,7 +196,12 @@ mod tests {
             let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
             assert!(check(action, &[All, EaClip, Connector]).contains(verb.wheel_label()));
         }
-        for verb in [Verb::CollectSelection, Verb::ClipToggle, Verb::SearchToggle] {
+        for verb in [
+            Verb::CollectSelection,
+            Verb::ClipToggle,
+            Verb::SearchToggle,
+            Verb::SaveSelectedLink,
+        ] {
             let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
             assert!(check(action, &[All, EaClip]).contains(verb.wheel_label()));
         }

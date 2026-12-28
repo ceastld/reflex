@@ -1114,7 +1114,7 @@ impl PluginManifest {
                     action.id == verb.id()
                         && action.version == 1
                         && action.concurrency.group
-                            == if *verb == Verb::SavePageLink {
+                            == if verb.reviews_link() {
                                 "link"
                             } else {
                                 "window"
@@ -1455,6 +1455,12 @@ mod tests {
             (Verb::CollectCopy, "collect-copy", "复制选区收藏", 89),
             (Verb::CollectPage, "collect-page", "网页收藏", 68),
             (Verb::SavePageLink, "save-page-link", "收藏网页链接", 80),
+            (
+                Verb::SaveSelectedLink,
+                "save-selected-link",
+                "收藏选中网址",
+                85,
+            ),
         ] {
             let mut action = PluginActionRef::eaclip(verb);
             assert_eq!(action.action_id, id);
@@ -1475,7 +1481,7 @@ mod tests {
             assert!(enabled.resolve(&action).is_err());
             assert_eq!(
                 enabled.concurrency_group(&action).as_deref(),
-                Some(if verb == Verb::SavePageLink {
+                Some(if verb.reviews_link() {
                     eaclip::LINK_GROUP
                 } else {
                     eaclip::GROUP

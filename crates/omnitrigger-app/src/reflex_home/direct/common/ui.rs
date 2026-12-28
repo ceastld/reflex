@@ -1,6 +1,6 @@
 //! 只在确认时修改当前轮盘。未保存的快捷键方案由原流程负责。
 use super::super::Review;
-use super::{ActionSpec, Batch, Kind, Rc, WheelDefinition};
+use super::{ActionSpec, Batch, Kind, Rc, Verb, WheelDefinition};
 use crate::{
     button, reflex_home::detail_line, small, theme, wheel_workspace::chrome_links, Tone, Workspace,
 };
@@ -17,7 +17,7 @@ impl Workspace {
         let actions = Kind::ALL
             .into_iter()
             .filter(|kind| batch.cells.iter().any(|c| c.kind == *kind))
-            .map(Kind::source_label)
+            .map(Kind::label)
             .collect::<Vec<_>>()
             .join("、");
         let enabled = self.home.trial.is_none() && !self.recording;
@@ -123,7 +123,16 @@ impl Workspace {
                 .iter()
                 .filter(|c| c.layout == index && batch.kinds[c.kind as usize])
                 .count();
-            let label = format!("{}{} · {n}", if selected { "✓ " } else { "" }, name);
+            let has_link = batch
+                .cells
+                .iter()
+                .any(|c| c.layout == index && c.kind == Kind::SaveSelectedLink);
+            let link = if has_link { " · 有网页收藏" } else { "" };
+            let label = format!(
+                "{}{}{link} · {n} 格",
+                if selected { "✓ " } else { "" },
+                name
+            );
             let draft = batch.clone();
             let chip = small(button(
                 ("common-layout", index),
@@ -154,9 +163,13 @@ impl Workspace {
             let hint = match &action {
                 ActionSpec::Selection(s) => s.description(),
                 _ if kind == Kind::CollectCopy => chrome_links::COLLECT_COPY_HINT.to_owned(),
+                _ if kind == Kind::SaveSelectedLink => format!(
+                    "保留原格名和方位，跳过 Chrome 专属布局。{}",
+                    chrome_links::eaclip_hint(Verb::SaveSelectedLink).unwrap_or_default()
+                ),
                 _ => format!("EaClip · {}", chrome_links::BOOKMARK_HINT),
             };
-            let color = if selected && kind == Kind::CollectCopy {
+            let color = if selected && matches!(kind, Kind::CollectCopy | Kind::SaveSelectedLink) {
                 theme::RECORD
             } else {
                 theme::TEXT_SOFT
@@ -202,7 +215,10 @@ impl Workspace {
             }
         }
         let bookmarks = counts[Kind::Bookmarks as usize] > 0;
-        if bookmarks || counts[Kind::CollectCopy as usize] > 0 {
+        if bookmarks
+            || counts[Kind::CollectCopy as usize] > 0
+            || counts[Kind::SaveSelectedLink as usize] > 0
+        {
             actions = actions.children(self.inline_eaclip_setup(cx));
         }
         // 书签连接由 EaClip 自行发现。提供连接器安装入口，保存时沿用插件的可用性判定。

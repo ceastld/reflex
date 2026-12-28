@@ -61,6 +61,54 @@ fn save(parent: Option<&str>) -> Decision {
 }
 
 #[test]
+fn selected_address_is_preserved_and_requires_a_separate_save() {
+    let store = Fixture::default();
+    let address = "HTTPS://ExAmPle.Test:443/文章?q=%2f%20#Top";
+    for confirm in [false, true] {
+        let (host, title, url) = selection::capture_with(
+            u32::MAX - 1,
+            "editor.exe",
+            || true,
+            || Ok(address.into()),
+            || Ok((1, &store)),
+        )
+        .unwrap();
+        assert_eq!(title, "example.test");
+        assert_eq!(url, address);
+        assert!(store.writes.borrow().is_empty());
+        let (show, receive) = mpsc::channel::<Prompt>();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let form = receive.recv_timeout(Duration::from_secs(3)).unwrap();
+                assert_eq!(form.url, address);
+                assert_eq!(form.title, "example.test");
+                form.request
+                    .send(if confirm {
+                        save(None)
+                    } else {
+                        Decision::Cancel
+                    })
+                    .unwrap();
+            });
+            review(
+                host,
+                title,
+                url,
+                show,
+                CancellationToken::new(),
+                Instant::now() + Duration::from_secs(3),
+            )
+        });
+        assert_eq!(result.unwrap(), if confirm { SAVED } else { CANCELLED });
+    }
+    assert_eq!(store.loads.get(), 0);
+    assert_eq!(
+        *store.writes.borrow(),
+        vec![("编辑后".to_owned(), address.to_owned(), None)]
+    );
+}
+
+#[test]
 fn root_confirmation_uses_the_captured_url_once_and_does_not_read_favorites() {
     let store = Fixture::default();
     assert_eq!(

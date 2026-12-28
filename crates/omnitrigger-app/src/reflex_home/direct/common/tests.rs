@@ -58,7 +58,7 @@ fn search(slots: &mut [WheelSlot], site: SearchSite) {
 fn defaults_to_shared_chrome_and_desktop_with_hk_search_and_no_bookmarks() {
     let mut wheel = fixture();
     let batch = Batch::new(&wheel).unwrap();
-    assert_eq!(batch.counts(), [6, 3, 0, 0]);
+    assert_eq!(batch.counts(), [6, 3, 0, 0, 0]);
     assert_eq!(batch.site, SearchSite::GoogleHk);
     let mut expected = wheel.clone();
     for slots in std::iter::once(&mut expected.slots).chain(
@@ -80,14 +80,14 @@ fn layout_indices_and_kinds_can_be_selected_independently() {
     for index in [0, 2, 3] {
         batch.toggle_layout(index);
     }
-    assert_eq!(batch.counts(), [0; 4]);
+    assert_eq!(batch.counts(), [0; Kind::ALL.len()]);
     assert!(batch.apply(&mut wheel, |_| None).is_err());
     assert_eq!(wheel, fixture());
     batch.toggle_layout(1);
     batch.toggle_kind(Kind::Links);
     batch.toggle_kind(Kind::Bookmarks);
     batch.site = SearchSite::Google;
-    assert_eq!(batch.counts(), [2, 0, 1, 0]);
+    assert_eq!(batch.counts(), [2, 0, 1, 0, 0]);
     let mut expected = wheel.clone();
     let code = &mut expected.app_overrides[0].slots;
     search(code, SearchSite::Google);
@@ -121,7 +121,7 @@ fn scene_overrides_and_nonstandard_sources_do_not_conflict_or_get_replaced() {
     wheel.validate().unwrap();
     let mut batch = Batch::new(&wheel).unwrap();
     batch.toggle_kind(Kind::Bookmarks);
-    assert_eq!(batch.counts(), [6, 3, 3, 0]);
+    assert_eq!(batch.counts(), [6, 3, 3, 0, 0]);
     batch.toggle_layout(2);
     batch.toggle_layout(3);
     let mut expected = wheel.clone();
@@ -138,7 +138,7 @@ fn ambiguity_is_checked_across_the_whole_wheel_even_in_unselected_layouts() {
     wheel.app_overrides[0].slots[0].action = external(8);
     let mut batch = Batch::new(&wheel).unwrap();
     batch.toggle_kind(Kind::Bookmarks);
-    assert_eq!(batch.counts(), [0, 3, 3, 0]);
+    assert_eq!(batch.counts(), [0, 3, 3, 0, 0]);
     let mut copy = wheel.clone();
     batch.apply(&mut copy, |_| None).unwrap();
     assert_eq!(copy.slots[0], wheel.slots[0]);
@@ -171,7 +171,7 @@ fn one_id_with_different_meanings_in_disjoint_layouts_cannot_be_used_for_either(
     let mut batch = Batch::new(&wheel).unwrap();
     batch.toggle_layout(1);
     batch.toggle_kind(Kind::Bookmarks);
-    assert_eq!(batch.counts(), [8, 0, 0, 0]);
+    assert_eq!(batch.counts(), [8, 0, 0, 0, 0]);
     let mut expected = wheel.clone();
     for slots in std::iter::once(&mut expected.slots).chain(
         expected.app_overrides[..3]
@@ -192,7 +192,7 @@ fn stale_source_empty_kinds_or_one_missing_target_never_partially_apply() {
     let mut batch = Batch::new(&wheel).unwrap();
     batch.toggle_kind(Kind::Search);
     batch.toggle_kind(Kind::Links);
-    assert_eq!(batch.counts(), [0; 4]);
+    assert_eq!(batch.counts(), [0; Kind::ALL.len()]);
     assert!(batch.apply(&mut wheel, |_| None).is_err());
     assert_eq!(wheel, original);
     for kind in [Kind::Search, Kind::Links, Kind::Bookmarks] {
@@ -231,21 +231,21 @@ fn collect_copy_requires_opt_in_and_preserves_text_actions_and_scene_slots() {
     wheel.app_overrides[0].slots.push(slot("选中收藏", 4, 4));
     wheel.validate().unwrap();
     let mut batch = Batch::new(&wheel).unwrap();
-    assert_eq!(batch.counts(), [6, 3, 0, 0]);
+    assert_eq!(batch.counts(), [6, 3, 0, 0, 0]);
     let target = direct(Verb::CollectCopy);
     let blocked = |a: &ActionSpec| (a == &target).then(|| "EaClip 不可用".to_owned());
     let mut defaults = wheel.clone();
     batch.apply(&mut defaults, blocked).unwrap();
     assert_eq!(&defaults.slots[4..], &wheel.slots[4..]);
     batch.toggle_kind(Kind::CollectCopy);
-    assert_eq!(batch.counts(), [6, 3, 0, 1]);
+    assert_eq!(batch.counts(), [6, 3, 0, 1, 0]);
     let mut expected = wheel.clone();
     assert!(batch.apply(&mut wheel, blocked).is_err());
     assert_eq!(wheel, expected);
     batch.toggle_kind(Kind::Search);
     batch.toggle_kind(Kind::Links);
     batch.toggle_layout(1);
-    assert_eq!(batch.counts(), [0, 0, 0, 2]);
+    assert_eq!(batch.counts(), [0, 0, 0, 2, 0]);
     batch
         .apply(&mut wheel, |action| {
             assert_eq!(action, &target);
@@ -265,7 +265,7 @@ fn collect_copy_alone_starts_off_and_can_be_deselected() {
     let mut batch = Batch::new(&wheel).unwrap();
     assert!(batch.apply(&mut wheel, |_| None).is_err());
     batch.toggle_kind(Kind::CollectCopy);
-    assert_eq!(batch.counts(), [0, 0, 0, 1]);
+    assert_eq!(batch.counts(), [0, 0, 0, 1, 0]);
     batch.toggle_kind(Kind::CollectCopy);
     assert!(batch.apply(&mut wheel, |_| None).is_err());
     assert_eq!(wheel, original);
@@ -278,13 +278,80 @@ fn collect_copy_rejects_ambiguous_sources_even_outside_selected_layouts() {
     wheel.app_overrides[0].slots.push(slot("选中收藏", 5, 4));
     let mut batch = Batch::new(&wheel).unwrap();
     batch.toggle_kind(Kind::CollectCopy);
-    assert_eq!(batch.counts(), [6, 3, 0, 0]);
+    assert_eq!(batch.counts(), [6, 3, 0, 0, 0]);
     // 未选布局的旧收藏与“打开网页”共用编号时，两种候选都须退出。
     wheel.app_overrides[0].slots[4].action = external(2);
     let mut batch = Batch::new(&wheel).unwrap();
     batch.toggle_kind(Kind::CollectCopy);
-    assert_eq!(batch.counts(), [6, 0, 0, 0]);
+    assert_eq!(batch.counts(), [6, 0, 0, 0, 0]);
     assert!(batch.cells.iter().all(|c| c.kind != Kind::CollectCopy));
+}
+
+#[test]
+fn selected_link_is_opt_in_and_keeps_chrome_shell_scene_and_unselected_slots() {
+    let mut wheel = Wheels::default().wheels.remove(0);
+    let mut scene = slot("网页收藏", 7, 5);
+    scene.scene = Some("work".into());
+    wheel.slots = vec![slot("网页收藏", 5, 5), scene];
+    for process in [
+        "Chrome.EXE",
+        "chrome",
+        "@desktop",
+        "@taskbar",
+        "Code.exe",
+        "WINWORD.EXE",
+        "excel.exe",
+    ] {
+        wheel.copy_layout_to_application(None, process).unwrap();
+    }
+    wheel.validate().unwrap();
+    let mut batch = Batch::new(&wheel).unwrap();
+    let mut expected = wheel.clone();
+    assert!(batch.apply(&mut wheel, |_| None).is_err());
+    batch.toggle_kind(Kind::SaveSelectedLink);
+    assert_eq!(batch.counts(), [0, 0, 0, 0, 1]);
+    for layout in [1, 4, 5, 6] {
+        batch.toggle_layout(layout);
+    }
+    assert_eq!(batch.counts(), [0, 0, 0, 0, 3]);
+    assert!(batch
+        .apply(&mut wheel, |_| Some("EaClip 不可用".into()))
+        .is_err());
+    assert_eq!(wheel, expected);
+    batch.apply(&mut wheel, |_| None).unwrap();
+    expected.slots[0].action = direct(Verb::SaveSelectedLink);
+    for index in [4, 5] {
+        expected.app_overrides[index].slots[0].action = direct(Verb::SaveSelectedLink);
+    }
+    assert_eq!(wheel, expected);
+    assert!(batch.apply(&mut wheel, |_| None).is_err());
+}
+
+#[test]
+fn selected_link_rejects_ambiguous_sources_and_existing_targets() {
+    let mut wheel = Wheels::default().wheels.remove(0);
+    wheel.slots = vec![slot("网页收藏", 5, 5)];
+    wheel
+        .copy_layout_to_application(None, "editor.exe")
+        .unwrap();
+    wheel.app_overrides[0].slots[0].action = external(6);
+    assert!(Batch::new(&wheel).is_none());
+    wheel.app_overrides[0].slots[0] = slot("自定义收藏", 5, 5);
+    assert!(Batch::new(&wheel).is_none());
+    wheel.app_overrides[0].slots[0] = slot("打开网页", 5, 5);
+    assert!(Batch::new(&wheel).is_none());
+    wheel.app_overrides.clear();
+    let mut saved = slot("改名后的入口", 9, 1);
+    saved.action = direct(Verb::SaveSelectedLink);
+    saved.scene = Some("work".into());
+    wheel.slots.push(saved);
+    assert!(Batch::new(&wheel).is_none());
+    wheel.slots.truncate(1);
+    let ActionSpec::External(entry) = &mut wheel.slots[0].action else {
+        panic!()
+    };
+    entry.command.args.push("extra".into());
+    assert!(Batch::new(&wheel).is_none());
 }
 
 impl crate::Workspace {
@@ -302,6 +369,7 @@ impl crate::Workspace {
             slot("打开网页", 2, 4),
             slot("书签菜单", 3, 7),
             slot("选中收藏", 4, 3),
+            slot("网页收藏", 5, 8),
         ];
         wheel.app_overrides.clear();
         for app in [
@@ -315,14 +383,15 @@ impl crate::Workspace {
             wheel.copy_layout_to_application(None, app).unwrap();
         }
         wheel.app_overrides[0].slots.truncate(1);
+        wheel.app_overrides[2].slots.truncate(4);
         let mut batch = Batch::new(wheel).unwrap();
-        assert_eq!(batch.counts(), [3, 2, 0, 0]);
+        assert_eq!(batch.counts(), [3, 2, 0, 0, 0]);
         for index in [2, 4, 6] {
             batch.toggle_layout(index);
         }
-        assert_eq!(batch.counts(), [6, 5, 0, 0]);
+        assert_eq!(batch.counts(), [6, 5, 0, 0, 0]);
         batch.toggle_kind(Kind::Bookmarks);
-        assert_eq!(batch.counts(), [6, 5, 5, 0]);
+        assert_eq!(batch.counts(), [6, 5, 5, 0, 0]);
         let initial = Rc::new(batch);
         copy.save_changes(&path, &self.wheels, &self.wheel_scenes)
             .unwrap();
@@ -343,6 +412,7 @@ impl crate::Workspace {
             |b| {
                 b.site = SearchSite::GoogleHk;
                 b.toggle_kind(Kind::CollectCopy);
+                b.toggle_kind(Kind::SaveSelectedLink);
             },
             cx,
         );
@@ -350,7 +420,7 @@ impl crate::Workspace {
             panic!("切换站点后应保留草稿");
         };
         let batch = batch.clone();
-        assert_eq!(batch.counts(), [6, 5, 5, 5]);
+        assert_eq!(batch.counts(), [6, 5, 5, 5, 4]);
         // 旧按钮即使引用同一份来源轮盘，也不能重开、编辑或关闭当前草稿。
         self.home.notice = Some("仍在核对".into());
         self.open_common_batch(&initial, cx);
@@ -386,6 +456,7 @@ impl crate::Workspace {
         );
         assert_eq!(after.slots[2].action, direct(Verb::Bookmarks));
         assert_eq!(after.slots[3].action, direct(Verb::CollectCopy));
+        assert_eq!(after.slots[4].action, direct(Verb::SaveSelectedLink));
         for (i, app) in after.app_overrides.iter().enumerate() {
             if i != 4 {
                 assert_eq!(&app.slots[..], &after.slots[..app.slots.len()]);

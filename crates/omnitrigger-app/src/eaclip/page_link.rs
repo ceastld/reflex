@@ -1,4 +1,4 @@
-//! 在本地核对一次 Chrome 快照。只有明确保存时才向固定的 EaClip 链接接口发送网页。
+//! 在本地核对当前网页或选中的网址。只有明确保存时才向 EaClip 发送链接。
 use super::{connect, link_review, root, Host};
 use crate::{
     execution::{ExecutionEvent, ExecutionOutcome},
@@ -15,6 +15,7 @@ use std::{
 
 mod folders;
 mod rpc;
+mod selection;
 #[cfg(test)]
 mod tests;
 
@@ -179,6 +180,7 @@ impl Session {
 
 pub(crate) fn prepare(
     target: ScriptTarget,
+    verb: super::Verb,
 ) -> (
     Session,
     impl FnOnce() -> Result<&'static str, String> + Send,
@@ -187,12 +189,19 @@ pub(crate) fn prepare(
     let cancel = CancellationToken::new();
     let token = cancel.clone();
     let run = move || {
-        target.ensure_foreground().map_err(|_| BAD_PAGE)?;
-        let host = connect(&root()?)?;
-        target.ensure_foreground().map_err(|_| BAD_PAGE)?;
-        let (title, url) =
-            script_browser::foreground_page(&target, PageUse::Collection).map_err(|_| BAD_PAGE)?;
-        target.ensure_foreground().map_err(|_| BAD_PAGE)?;
+        let (host, title, url) = match verb {
+            super::Verb::SaveSelectedLink => selection::capture(&target, &token)?,
+            super::Verb::SavePageLink => {
+                target.ensure_foreground().map_err(|_| BAD_PAGE)?;
+                let host = connect(&root()?)?;
+                target.ensure_foreground().map_err(|_| BAD_PAGE)?;
+                let (title, url) = script_browser::foreground_page(&target, PageUse::Collection)
+                    .map_err(|_| BAD_PAGE)?;
+                target.ensure_foreground().map_err(|_| BAD_PAGE)?;
+                (host, title, url)
+            }
+            _ => return Err("此动作不支持收藏链接。".into()),
+        };
         review(&host, title, url, show, token, Instant::now() + REVIEW_TIME)
     };
     (

@@ -591,6 +591,11 @@ fn isolated_extension_ui() {
                     assert!(v.eaclip_verb(&page).unwrap_err().contains("连接器"));
                     let link = PluginActionRef::eaclip(Verb::SavePageLink);
                     assert!(v.eaclip_verb(&link).unwrap_err().contains("连接器"));
+                    let selected = PluginActionRef::eaclip(Verb::SaveSelectedLink);
+                    assert_eq!(v.eaclip_verb(&selected), Ok(Verb::SaveSelectedLink));
+                    assert!(v
+                        .wheel_editor_unavailable(&ActionSpec::Plugin(selected))
+                        .is_none());
                     v.choose_wheel_application("code.exe", cx);
                     v.copy_wheel_layout(false, cx);
                     v.select_wheel_cell((1, 3), cx);

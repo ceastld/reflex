@@ -94,7 +94,7 @@ fn isolated_eaclip_search() {
                 let original_plugins = v.plugins.clone();
                 v.test_data = false;
                   v.plugins.simulate_eaclip_install(Err(r"D:\private\example.exe".into()));
-                    for verb in [Verb::FileMenu, Verb::ClipToggle, Verb::NewNote, Verb::OpenFavorites, Verb::SearchFavorites] {
+                    for verb in [Verb::FileMenu, Verb::ClipToggle, Verb::NewNote, Verb::OpenFavorites, Verb::SearchFavorites, Verb::SaveSelectedLink] {
                       let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
                       let error = v.run_search_action(action, None, cx).unwrap_err();
                       assert_eq!(error, "请在扩展页检查 EaClip。");
@@ -117,6 +117,8 @@ fn isolated_eaclip_search() {
                 ("文件菜单", Verb::FileMenu),
                 ("wjcd", Verb::FileMenu),
                 ("wysc", Verb::SavePageLink),
+                ("xzlj", Verb::SaveSelectedLink),
+                ("收藏选中网址", Verb::SaveSelectedLink),
                 ("fzsc", Verb::CollectCopy),
                 ("新建笔记", Verb::NewNote),
                 ("XjBj", Verb::NewNote),

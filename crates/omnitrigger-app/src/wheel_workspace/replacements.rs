@@ -1493,6 +1493,7 @@ mod tests {
             ("复制选区收藏", Verb::CollectCopy),
             ("网页收藏", Verb::CollectPage),
             ("收藏网页链接", Verb::SavePageLink),
+            ("收藏选中网址", Verb::SaveSelectedLink),
         ] {
             let mut wheels = plugin_wheel(name);
             let original = wheels.clone();

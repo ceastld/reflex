@@ -149,7 +149,7 @@ impl Pending {
         source: HitSource,
     ) {
         // 网页链接有独立并发组和核对流程，不可覆盖普通窗口命令。
-        if verb == Verb::SavePageLink {
+        if verb.reviews_link() {
             return;
         }
         let route = if host_notice(verb, source) {

@@ -46,11 +46,12 @@ pub(crate) enum Verb {
     CollectCopy,
     CollectPage,
     SavePageLink,
+    SaveSelectedLink,
 }
 
 pub(crate) const HISTORY_VERBS: [Verb; 2] = [Verb::ClipToggle, Verb::SearchToggle];
 
-pub(crate) const WHEEL_VERBS: [Verb; 10] = [
+pub(crate) const WHEEL_VERBS: [Verb; 11] = [
     Verb::NewNote,
     Verb::SearchFavorites,
     Verb::OpenFavorites,
@@ -61,6 +62,7 @@ pub(crate) const WHEEL_VERBS: [Verb; 10] = [
     Verb::CollectPage,
     Verb::SavePageLink,
     Verb::CollectCopy,
+    Verb::SaveSelectedLink,
 ];
 
 impl Verb {
@@ -74,6 +76,7 @@ impl Verb {
                     | Self::NewNote
                     | Self::SearchFavorites
                     | Self::OpenFavorites
+                    | Self::SaveSelectedLink
             )
         )
     }
@@ -107,6 +110,7 @@ impl Verb {
             Self::CollectCopy => "collect-copy",
             Self::CollectPage => "collect-page",
             Self::SavePageLink => "save-page-link",
+            Self::SaveSelectedLink => "save-selected-link",
         }
     }
 
@@ -124,6 +128,7 @@ impl Verb {
             Self::CollectCopy => "复制选区收藏",
             Self::CollectPage => "网页收藏",
             Self::SavePageLink => "收藏网页链接",
+            Self::SaveSelectedLink => "收藏选中网址",
         }
     }
 
@@ -134,6 +139,10 @@ impl Verb {
         )
     }
 
+    pub(crate) fn reviews_link(self) -> bool {
+        matches!(self, Self::SavePageLink | Self::SaveSelectedLink)
+    }
+
     pub(crate) fn needs_target(self) -> bool {
         matches!(
             self,
@@ -141,6 +150,7 @@ impl Verb {
                 | Self::CollectPage
                 | Self::FileMenu
                 | Self::SavePageLink
+                | Self::SaveSelectedLink
                 | Self::CollectCopy
         )
     }
@@ -520,8 +530,8 @@ pub(crate) fn invoke(
     if verb == Verb::FileMenu {
         return file_menu::run(target, from_panel_button);
     }
-    if verb == Verb::SavePageLink {
-        return Err("请先在 Reflex 核对网页链接。".into());
+    if verb.reviews_link() {
+        return Err("请先在 Reflex 核对链接。".into());
     }
     let capture = verb.needs_target();
     if capture || from_panel_button {
@@ -597,6 +607,16 @@ mod tests {
             let mut other = reference;
             other.plugin_id = "other".into();
             assert_eq!(Verb::from_reference(&other), None);
+        }
+    }
+
+    #[test]
+    fn link_reviews_do_not_send_window_commands_or_create_text_drafts() {
+        for verb in [Verb::SaveSelectedLink, Verb::SavePageLink] {
+            assert!(verb.reviews_link() && verb.needs_target());
+            assert!(!verb.opens_draft());
+            assert!(verb.request(9, None).is_err());
+            assert!(verb.request(9, Some("https://example.org")).is_err());
         }
     }
 

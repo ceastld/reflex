@@ -98,7 +98,9 @@ fn search_takes_only_its_exact_terminal_receipt_without_a_second_notice() {
         pending.host_accepted(7, 33, Verb::FileMenu, HitSource::Search);
         // 独立的网页核对不覆盖或消费普通窗口命令。
         pending.host_accepted(8, 34, Verb::SavePageLink, HitSource::Search);
+        pending.host_accepted(9, 35, Verb::SaveSelectedLink, HitSource::Search);
         for other in [
+            host(9, 35, HostReply(Ok(PRIVATE))),
             host(8, 34, HostReply(Ok(PRIVATE))),
             host(7, 34, HostReply(Ok(PRIVATE))),
             host(8, 33, HostReply(Ok(PRIVATE))),

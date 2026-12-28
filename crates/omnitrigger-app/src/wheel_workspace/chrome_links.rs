@@ -22,6 +22,7 @@ pub(crate) fn eaclip_hint(verb: Verb) -> Option<&'static str> {
         Verb::Bookmarks => Some(BOOKMARK_HINT),
         Verb::CollectPage => Some(PAGE_TEXT_HINT),
         Verb::SavePageLink => Some(SAVE_LINK_HINT),
+        Verb::SaveSelectedLink => Some("只读原窗口中选中的一个 HTTP(S) 网址，核对后保存为 EaClip 链接。无需浏览器连接器，不复制。"),
         Verb::CollectSelection => Some("只读取选中的文字，不改写剪贴板。在 EaClip 核对后保存。"),
         Verb::CollectCopy => Some(COLLECT_COPY_HINT),
         _ => None,
