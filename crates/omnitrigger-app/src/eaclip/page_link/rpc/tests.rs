@@ -96,6 +96,11 @@ fn one_success_requires_a_matching_typed_receipt_and_does_not_echo_errors() {
     };
     let request = sample(Some(&chosen));
     assert!(request.decode("req", reply()).is_ok());
+    for invalid in [json!(""), json!("  "), json!(17)] {
+        let mut bad = reply();
+        bad["result"]["id"] = invalid;
+        assert_eq!(request.decode("req", bad).unwrap_err(), UNKNOWN);
+    }
     for key in ["id", "ok", "result"] {
         let mut bad = reply();
         bad[key] = Value::Null;

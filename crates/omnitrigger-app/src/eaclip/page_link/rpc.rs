@@ -61,7 +61,7 @@ impl Request<'_> {
         let result = data["result"].take();
         if let Self::Save(link) = self {
             let parent = link.folder.map_or("", |folder| folder.id.as_str());
-            if !result["id"].as_str().is_some_and(|s| !s.trim().is_empty())
+            if result["id"].as_str().is_none_or(|s| s.trim().is_empty())
                 || result["kind"] != "LinkClipItem"
                 || result["isFolder"] != false
                 || result["parentId"] != parent
