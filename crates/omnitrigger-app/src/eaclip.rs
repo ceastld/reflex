@@ -63,6 +63,20 @@ pub(crate) const WHEEL_VERBS: [Verb; 10] = [
 ];
 
 impl Verb {
+    /// 这些日常快搜入口只需本机宿主。安装路径等诊断信息只在扩展页显示。
+    pub(crate) fn is_local_shortcut(reference: &crate::plugins::PluginActionRef) -> bool {
+        matches!(
+            Self::from_reference(reference),
+            Some(
+                Self::FileMenu
+                    | Self::ClipToggle
+                    | Self::NewNote
+                    | Self::SearchFavorites
+                    | Self::OpenFavorites
+            )
+        )
+    }
+
     /// 已保存动作只在引用与内置清单完全一致时显示短名。历史动作不参与轮盘同名预选。
     pub(crate) fn from_reference(reference: &crate::plugins::PluginActionRef) -> Option<Self> {
         HISTORY_VERBS

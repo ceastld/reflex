@@ -90,12 +90,7 @@ impl Workspace {
                 if let Some(notice) = crate::direct_feedback::host_rejection(reference, source) {
                     error = notice.hint.into();
                     self.direct_notice(notice, cx);
-                } else if source == crate::HitSource::Search
-                    && matches!(
-                        Verb::from_reference(reference),
-                        Some(Verb::FileMenu | Verb::ClipToggle)
-                    )
-                {
+                } else if source == crate::HitSource::Search && Verb::is_local_shortcut(reference) {
                     error = "未提交，请检查原窗口和 EaClip 状态。".into();
                 }
             }

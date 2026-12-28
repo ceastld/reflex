@@ -1,6 +1,6 @@
 use super::{
     super::{detail_line, layout},
-    Cell, Choice, Kind, WheelDefinition, Workspace,
+    Cell, Choice, Kind, NoteTarget, WheelDefinition, Workspace,
 };
 use crate::{button, small, theme, wheel_workspace::RING_NAMES, Tone};
 use gpui::{div, prelude::*, px, Context, Div, FontWeight};
@@ -22,7 +22,7 @@ impl Kind {
         match self {
             Self::Settings => "如果还想把 Chrome 的设置格换成文件菜单，请先用「Chrome 直连」。",
             Self::Page => "不清空 Chrome 使用的网页收藏。其他应用仍需要此入口时请保留。",
-            Self::Note => "只移除启动入口，不会迁移或删除笔记。仍在使用旧库或同步时请保留。",
+            Self::Note => "只改选中的入口。旧笔记和同步设置不会迁移，仍需原服务时请保留。",
             Self::Hidden => "仅列出原来已经停用的格子。",
         }
     }
@@ -66,7 +66,11 @@ impl Workspace {
             .map(Kind::name)
             .collect::<Vec<_>>()
             .join("、");
-        let summary = format!("{names}。按布局选格，默认全部保留。");
+        let summary = if choice.cells.iter().any(|c| c.kind == Kind::Note) {
+            format!("{names}。云笔记可改用 EaClip，默认全部保留。")
+        } else {
+            format!("{names}。按布局选格，默认全部保留。")
+        };
         let enabled = self.home_idle();
         let open = small(button(
             ("retire-entry", index),
@@ -89,12 +93,16 @@ impl Workspace {
         let record = self.home.wheel_undo.as_ref()?.clone();
         let count = record.count;
         let info = format!(
-            "「{}」可恢复上次清空的旧入口。再改轮盘或退出程序后失效。",
+            "「{}」可恢复上次调整的旧入口。再改轮盘或退出程序后失效。",
             record.saved.name
         );
         let restore = small(button(
             "retire-undo",
-            format!("撤销清空 {count} 格"),
+            if record.notes == 0 {
+                format!("撤销清空 {count} 格")
+            } else {
+                format!("撤销调整 {count} 格")
+            },
             Tone::Secondary,
             true,
         ))
@@ -123,6 +131,35 @@ impl Workspace {
         )
     }
 
+    fn note_target_picker(&self, choice: &Rc<Choice>, cx: &mut Context<Self>) -> Div {
+        let mut menu = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(detail_line("选中的云笔记格", theme::TEXT_SOFT));
+        for (index, target) in NoteTarget::ALL.into_iter().enumerate() {
+            let draft = choice.clone();
+            let selected = choice.note_target == target;
+            let tone = match (selected, target) {
+                (false, _) => Tone::Secondary,
+                (true, NoteTarget::Clear) => Tone::DangerSolid,
+                (true, _) => Tone::Primary,
+            };
+            menu = menu.child(
+                small(button(("retire-note", index), target.label(), tone, true)).on_click(
+                    cx.listener(move |this, _, _, cx| this.set_note_target(&draft, target, cx)),
+                ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(menu)
+            .child(detail_line(choice.note_target.hint(), theme::TEXT_SOFT))
+    }
+
     pub(in crate::reflex_home) fn retirement_review(
         &self,
         choice: &Rc<Choice>,
@@ -131,7 +168,7 @@ impl Workspace {
         let source = &choice.source.wheel;
         let mut body=div().flex_none().flex().flex_col().gap(px(14.)).p(px(18.)).bg(theme::rgb(theme::ROW)).rounded(px(12.))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("「{}」清理旧入口",source.name)))
-            .child(detail_line("点选要清空的格子，再点一次取消。其余动作保留原方位，数字键 1–8 对应的动作可能前移。",theme::TEXT_SOFT));
+            .child(detail_line("点选格子，再点一次取消。红色表示清空，蓝色表示原位替换。清空后数字键 1–8 对应的动作可能前移。",theme::TEXT_SOFT));
         for kind in Kind::ALL {
             let mut rows = div().flex().flex_wrap().gap(px(7.));
             let mut any = false;
@@ -144,15 +181,16 @@ impl Workspace {
                 any = true;
                 let active = choice.selected[index];
                 let title = format!("{} {}", if active { "✓" } else { "+" }, cell.label(source));
-                let tone = if active {
-                    Tone::Danger
-                } else {
-                    Tone::Secondary
+                let replace = kind == Kind::Note && choice.note_target.verb().is_some();
+                let tone = match (active, replace) {
+                    (false, _) => Tone::Secondary,
+                    (true, true) => Tone::Primary,
+                    (true, false) => Tone::Danger,
                 };
                 let draft = choice.clone();
                 let select =
                     small(button(("retire-cell", index), title, tone, true))
-                        .when(active, |el| {
+                        .when(active && !replace, |el| {
                             el.bg(theme::rgb(theme::DANGER_BG))
                                 .border_1()
                                 .border_color(theme::rgb(theme::DANGER))
@@ -180,16 +218,20 @@ impl Workspace {
                                         .flex_1(),
                                 ),
                         )
+                        .when(kind == Kind::Note, |el| {
+                            el.child(self.note_target_picker(choice, cx))
+                        })
                         .child(rows),
                 );
             }
         }
         let count = choice.count();
+        let notes = choice.note_count();
+        if notes > 0 {
+            body = body.children(self.inline_eaclip_setup(cx));
+        }
         let error = if count > 0 {
-            self.check_retirement(&choice.source, source)
-                .and_then(|()| choice.preview())
-                .and_then(|after| self.check_edited_layout(source, &after))
-                .err()
+            self.retirement_preview(choice).err()
         } else {
             None
         };
@@ -197,12 +239,12 @@ impl Workspace {
         let draft = choice.clone();
         let save = button(
             "retire-save",
-            if count == 0 {
-                "清空所选".to_owned()
+            choice.action_label(),
+            if count > notes {
+                Tone::DangerSolid
             } else {
-                format!("清空 {count} 格")
+                Tone::Primary
             },
-            Tone::DangerSolid,
             active,
         )
         .when(active, |el| {
@@ -211,7 +253,10 @@ impl Workspace {
                     return;
                 }
                 this.home.notice = Some(match this.save_retirement(&draft, cx) {
-                    Ok(()) => format!("已清空 {count} 格。其他动作未移动，呼出组合未变。"),
+                    Ok(()) => format!(
+                        "已完成「{}」。其他动作未移动，呼出组合未变。",
+                        draft.action_label()
+                    ),
                     Err(reason) => reason,
                 });
                 cx.notify();
@@ -221,9 +266,9 @@ impl Workspace {
         let back = button("retire-back", "返回", Tone::Ghost, true)
             .on_click(cx.listener(move |this, _, _, cx| this.close_retirement(&draft, cx)));
         let tip = if self.home.wheel_undo.is_some() {
-            "清空后只能撤销本次，之前的恢复记录将失效。"
+            "保存后只能撤销本次，之前的恢复记录将失效。"
         } else {
-            "本次运行期间，在下一次修改轮盘前可撤销清空。"
+            "本次运行期间，在下一次修改轮盘前可撤销。"
         };
         body.when_some(error, |el, message| {
             el.child(detail_line(message, theme::RECORD))

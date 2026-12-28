@@ -64,6 +64,7 @@ fn removing_selected_ordinary_slots_retains_unselected_actions_and_chrome_page_l
     }
     assert_eq!(plan.preview().unwrap(), expected);
     assert_eq!(plan.source.wheel.slots[0].label, "云笔记");
+    plan.note_target = NoteTarget::Clear;
     plan.selected.fill(true);
     let after = plan.preview().unwrap();
     assert_eq!(after.app_overrides[0].slots[1].label, "网页收藏");
@@ -72,6 +73,57 @@ fn removing_selected_ordinary_slots_retains_unselected_actions_and_chrome_page_l
         [source.slots[1].clone(), source.slots[4].clone()]
     );
     assert_eq!(source, plan.source.wheel);
+}
+
+#[test]
+fn mixed_changes_replace_four_notes_and_leave_chrome_and_kept_positions_intact() {
+    let source = fixture();
+    for target in [NoteTarget::New, NoteTarget::Open, NoteTarget::Search] {
+        let mut plan = draft(&source);
+        assert_eq!(plan.note_target, NoteTarget::New);
+        plan.note_target = target;
+        assert_eq!(plan.note_count(), 0);
+        for (cell, on) in plan.cells.iter().zip(&mut plan.selected) {
+            *on = cell.kind == Kind::Note;
+        }
+        assert_eq!(plan.action_label(), format!("4 格改用{}", target.label()));
+        let mut expected = source.clone();
+        for slots in std::iter::once(&mut expected.slots)
+            .chain(expected.app_overrides.iter_mut().map(|app| &mut app.slots))
+        {
+            for slot in slots.iter_mut().filter(|s| s.label == "云笔记") {
+                slot.action = super::super::direct(target.verb().unwrap());
+                slot.label = target.label().into();
+            }
+        }
+        assert_eq!(plan.preview().unwrap(), expected);
+        plan.selected.fill(true);
+        assert_eq!(plan.note_count(), 4);
+        assert_eq!(
+            plan.action_label(),
+            format!("清空 11 格，4 格改用{}", target.label())
+        );
+        let saved = plan.preview().unwrap();
+        assert_eq!(saved.slots[0], expected.slots[0]);
+        assert_eq!(saved.slots[1], source.slots[1]);
+        assert_eq!(saved.slots[2], source.slots[4]);
+        assert_eq!(saved.app_overrides[0].slots[1].label, "网页收藏");
+        assert!(candidates::scan(&saved).is_empty());
+    }
+}
+
+#[test]
+fn overlapping_target_vetoes_the_whole_mixed_request_and_clear_stays_explicit() {
+    let mut source = fixture();
+    source.app_overrides[2].slots[1].label = "搜索收藏".into();
+    let mut plan = draft(&source);
+    plan.selected.fill(true);
+    plan.note_target = NoteTarget::Search;
+    assert!(plan.preview().unwrap_err().contains("已有"));
+    assert_eq!(plan.source.wheel, source);
+    plan.note_target = NoteTarget::Clear;
+    assert_eq!(plan.action_label(), "清空 15 格");
+    assert!(plan.preview().is_ok());
 }
 
 #[test]
@@ -159,6 +211,40 @@ impl Workspace {
         assert_eq!(Wheels::load(&path).unwrap(), initial);
         assert!(self.undo_retirement(&undo, cx).is_err());
         assert!(self.home.wheel_undo.is_none());
+        let mut mixed = self.retirement_choice(&initial.wheels[0]).unwrap();
+        mixed.selected.fill(true);
+        let first = Rc::new(mixed);
+        self.open_retirement(first.clone(), cx);
+        self.set_note_target(&first, NoteTarget::Open, cx);
+        assert!(self.save_retirement(&first, cx).is_err());
+        let Some(Review::Retire(current)) = &self.home.wheel_batch else {
+            panic!("核对页丢失")
+        };
+        let current = current.clone();
+        self.set_note_target(&first, NoteTarget::Clear, cx);
+        assert!(self.reviewing_retirement(&current));
+        assert_eq!(current.note_target, NoteTarget::Open);
+        assert_eq!(current.note_count(), 4);
+        drop(self.retirement_review(&current, cx));
+        self.eaclip_changing = true;
+        assert!(self
+            .save_retirement(&current, cx)
+            .unwrap_err()
+            .contains("EaClip"));
+        assert_eq!(Wheels::load(&path).unwrap(), initial);
+        self.eaclip_changing = false;
+        self.save_retirement(&current, cx).unwrap();
+        let saved = Wheels::load(&path).unwrap();
+        assert_eq!(saved.wheels[0], current.preview().unwrap());
+        assert_eq!(saved.wheels[0].slots[0].label, "打开收藏");
+        assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
+        let latest = self.home.wheel_undo.clone().unwrap();
+        assert_eq!((latest.notes, latest.count), (4, 15));
+        assert!(self.undo_retirement(&undo, cx).is_err());
+        self.eaclip_changing = true;
+        self.undo_retirement(&latest, cx).unwrap();
+        self.eaclip_changing = false;
+        assert_eq!(Wheels::load(&path).unwrap(), initial);
         assert_eq!(std::fs::read(&path).unwrap(), original);
         self.wheel_selected = previous_selection;
         self.wheel_scope = previous_scope;

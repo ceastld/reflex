@@ -2984,7 +2984,7 @@ impl Workspace {
     ) -> Result<(), String> {
         if let Some(reason) = self.action_unavailable_reason(&action) {
             if matches!(&action, ActionSpec::Plugin(reference)
-                if matches!(eaclip::Verb::from_reference(reference), Some(eaclip::Verb::FileMenu | eaclip::Verb::ClipToggle)))
+                if eaclip::Verb::is_local_shortcut(reference))
             {
                 return Err("请在扩展页检查 EaClip。".into());
             }

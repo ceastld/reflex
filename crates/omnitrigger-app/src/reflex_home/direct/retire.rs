@@ -1,11 +1,13 @@
-//! 只按用户勾选的原始格清空。撤销限当前会话，并且只能还原刚刚核对过的那份轮盘。
+//! 只清空或替换勾选的原始格。撤销限当前会话，并且只能还原刚刚核对过的那份轮盘。
 mod candidates;
+mod notes;
 #[cfg(test)]
 mod tests;
 mod ui;
 
 use super::{settings::Binding, ActionSpec, Review, WheelDefinition, Workspace};
 use gpui::{point, px, Context};
+use notes::NoteTarget;
 use omnitrigger_core::ExcludedApplications;
 use std::rc::Rc;
 
@@ -38,12 +40,14 @@ pub(in crate::reflex_home) struct Choice {
     source: Rc<Source>,
     cells: Rc<[Cell]>,
     selected: Vec<bool>,
+    note_target: NoteTarget,
 }
 
 pub(in crate::reflex_home) struct Undo {
     source: Rc<Source>,
     saved: WheelDefinition,
     count: usize,
+    notes: usize,
 }
 
 impl Choice {
@@ -64,6 +68,7 @@ impl Choice {
             }),
             selected: vec![false; cells.len()],
             cells: cells.into(),
+            note_target: NoteTarget::New,
         })
     }
 
@@ -71,26 +76,56 @@ impl Choice {
         self.selected.iter().filter(|on| **on).count()
     }
 
-    fn preview(&self) -> Result<WheelDefinition, String> {
-        if self.count() == 0 {
-            return Err("请选择要清空的格子。".into());
-        }
-        let mut after = self.source.wheel.clone();
-        // 每个布局内从末尾往前移除。保留原始顺序、显式方位、场景和应用覆盖。
-        let mut chosen: Vec<_> = self
-            .cells
+    fn chosen(&self) -> impl Iterator<Item = &Cell> {
+        self.cells
             .iter()
             .zip(&self.selected)
-            .filter_map(|(cell, on)| on.then_some((cell.layout, cell.index)))
-            .collect();
-        chosen.sort_unstable();
-        for (layout, index) in chosen.into_iter().rev() {
+            .filter_map(|(cell, on)| on.then_some(cell))
+    }
+
+    fn note_count(&self) -> usize {
+        if self.note_target == NoteTarget::Clear {
+            return 0;
+        }
+        self.chosen().filter(|cell| cell.kind == Kind::Note).count()
+    }
+
+    fn action_label(&self) -> String {
+        let notes = self.note_count();
+        match (self.count() - notes, notes) {
+            (0, 0) => "保存所选".into(),
+            (n, 0) => format!("清空 {n} 格"),
+            (0, n) => format!("{n} 格改用{}", self.note_target.label()),
+            (n, m) => format!("清空 {n} 格，{m} 格改用{}", self.note_target.label()),
+        }
+    }
+
+    fn preview(&self) -> Result<WheelDefinition, String> {
+        if self.count() == 0 {
+            return Err("请选择要调整的格子。".into());
+        }
+        let mut after = self.source.wheel.clone();
+        // 先改动副本。按原始下标倒序处理，避免同时清空前面的格子后，笔记指向错误位置。
+        let mut chosen: Vec<_> = self.chosen().copied().collect();
+        chosen.sort_unstable_by_key(|cell| (cell.layout, cell.index));
+        for Cell {
+            layout,
+            index,
+            kind,
+        } in chosen.into_iter().rev()
+        {
             let (name, slots) = if layout == 0 {
                 ("通用", &mut after.slots)
             } else {
                 let app = &mut after.app_overrides[layout - 1];
                 (app.process.as_str(), &mut app.slots)
             };
+            if kind == Kind::Note && self.note_target != NoteTarget::Clear {
+                self.note_target
+                    .replace(slots, index)
+                    .map_err(|reason| format!("「{name}」{reason}"))?;
+                continue;
+            }
             if slots.iter().filter(|s| s.scene.is_none()).count() < 2 {
                 return Err(format!("「{name}」至少要保留一个普通格，请减少选择。"));
             }
@@ -192,6 +227,31 @@ impl Workspace {
         }
     }
 
+    fn set_note_target(&mut self, choice: &Rc<Choice>, target: NoteTarget, cx: &mut Context<Self>) {
+        if let Some(Review::Retire(live)) = &mut self.home.wheel_batch {
+            if Rc::ptr_eq(live, choice) && choice.note_target != target {
+                Rc::make_mut(live).note_target = target;
+                self.home.notice = None;
+                cx.notify();
+            }
+        }
+    }
+
+    fn retirement_preview(&self, choice: &Choice) -> Result<WheelDefinition, String> {
+        self.check_retirement(&choice.source, &choice.source.wheel)?;
+        if let Some(verb) = choice
+            .note_target
+            .verb()
+            .filter(|_| choice.note_count() > 0)
+        {
+            self.eaclip_verb(&crate::plugins::PluginActionRef::eaclip(verb))
+                .map_err(|_| "请先准备好日常 EaClip，整组未保存。".to_owned())?;
+        }
+        let after = choice.preview()?;
+        self.check_edited_layout(&choice.source.wheel, &after)?;
+        Ok(after)
+    }
+
     fn close_retirement(&mut self, choice: &Rc<Choice>, cx: &mut Context<Self>) {
         if self.reviewing_retirement(choice) {
             self.home.wheel_batch = None;
@@ -226,13 +286,13 @@ impl Workspace {
             return Err(CHANGED.into());
         }
         let source = &choice.source;
-        self.check_retirement(source, &source.wheel)?;
-        let saved = choice.preview()?;
+        let saved = self.retirement_preview(choice)?;
         self.write_retirement(&source.wheel, &saved, cx)?;
         self.home.wheel_undo = Some(Rc::new(Undo {
             source: source.clone(),
             saved,
             count: choice.count(),
+            notes: choice.note_count(),
         }));
         self.close_retirement(choice, cx);
         Ok(())

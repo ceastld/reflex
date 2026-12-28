@@ -15,6 +15,9 @@ pub(super) struct EaClipShortcuts {
     files: bool,
     page_link: bool,
     copy_draft: bool,
+    new_note: bool,
+    search_favorites: bool,
+    open_favorites: bool,
 }
 
 impl EaClipShortcuts {
@@ -25,6 +28,9 @@ impl EaClipShortcuts {
             files: available(Verb::FileMenu),
             page_link: available(Verb::SavePageLink),
             copy_draft: available(Verb::CollectCopy),
+            new_note: available(Verb::NewNote),
+            search_favorites: available(Verb::SearchFavorites),
+            open_favorites: available(Verb::OpenFavorites),
         }
     }
 
@@ -41,6 +47,9 @@ impl EaClipShortcuts {
             "文件菜单" | "wjcd" if self.files => Verb::FileMenu,
             "收藏网页链接" | "wysc" if self.page_link => Verb::SavePageLink,
             "复制选区收藏" | "fzsc" if self.copy_draft => Verb::CollectCopy,
+            "新建笔记" | "xjbj" if self.new_note => Verb::NewNote,
+            "搜索收藏" | "sssc" if self.search_favorites => Verb::SearchFavorites,
+            "打开收藏" | "dksc" if self.open_favorites => Verb::OpenFavorites,
             _ => return None,
         };
         let wanted = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
@@ -314,7 +323,16 @@ mod tests {
         plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
         let mut index = shortcut_index(&plugins, false);
         let mut bindings = crate::settings::defaults();
-        for (i, title) in ["切换剪贴板历史", "文件菜单"].into_iter().enumerate() {
+        for (i, title) in [
+            "切换剪贴板历史",
+            "文件菜单",
+            "新建笔记",
+            "搜索收藏",
+            "打开收藏",
+        ]
+        .into_iter()
+        .enumerate()
+        {
             bindings[i].message = title.into();
             index
                 .triggers
@@ -328,6 +346,9 @@ mod tests {
             ("剪贴板历史", Verb::ClipToggle, 0),
             ("切换剪贴板历史", Verb::ClipToggle, 0),
             ("文件菜单", Verb::FileMenu, 1),
+            ("新建笔记", Verb::NewNote, 2),
+            ("搜索收藏", Verb::SearchFavorites, 3),
+            ("打开收藏", Verb::OpenFavorites, 4),
         ] {
             let items = destinations(&index, query);
             let expected = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
@@ -360,6 +381,9 @@ mod tests {
             ("WJCD", Verb::FileMenu),
             ("WySc", Verb::SavePageLink),
             ("FzSc", Verb::CollectCopy),
+            ("XjBj", Verb::NewNote),
+            ("SSSC", Verb::SearchFavorites),
+            ("DksC", Verb::OpenFavorites),
         ] {
             assert!(matches!(destinations(&index, query).as_slice(),
                 [Destination::RunAction { action, .. }]
@@ -382,6 +406,16 @@ mod tests {
             "网页收藏",
             "选中收藏",
             "fzsc 1",
+            "云笔记",
+            "笔记",
+            "收藏",
+            "xjb",
+            "sssc 1",
+            "dkscx",
+            "动作: xjbj",
+            "收藏：sssc",
+            "应用: dksc",
+            "动作：打开收藏",
             "剪贴板查看器",
             "剪贴板:",
             "剪贴板：jtb",
@@ -416,9 +450,38 @@ mod tests {
                 destinations(index, "剪贴板")[0],
                 Destination::Page(Page::TextHistory)
             );
-            for query in ["jtb", "wjcd", "wysc", "fzsc"] {
+            for query in ["jtb", "wjcd", "wysc", "fzsc", "xjbj", "sssc", "dksc"] {
                 assert!(matches!(index.results(query), Results::ApplicationsLoading));
             }
+        }
+    }
+
+    #[test]
+    fn note_shortcuts_require_the_exact_manifest_reference_and_individual_availability() {
+        let mut index = shortcut_index(&Plugins::default(), false);
+        index.eaclip_shortcuts = EaClipShortcuts::new(false, |reference| {
+            Verb::from_reference(reference).filter(|verb| *verb != Verb::SearchFavorites)
+        });
+        let find = |query| index.eaclip_shortcuts.find(&index.actions, query);
+        assert!(find("xjbj").is_some() && find("dksc").is_some());
+        for query in ["sssc", "搜索收藏", "云笔记", "笔记", "收藏"] {
+            assert!(find(query).is_none());
+        }
+        for entry in &mut index.actions {
+            if let ActionSpec::Plugin(reference) = &mut entry.action {
+                match Verb::from_reference(reference) {
+                    Some(Verb::NewNote) => reference.action_version += 1,
+                    Some(Verb::OpenFavorites) => {
+                        reference
+                            .parameters
+                            .insert("extra".into(), serde_json::json!(true));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for query in ["xjbj", "新建笔记", "dksc", "打开收藏"] {
+            assert!(index.eaclip_shortcuts.find(&index.actions, query).is_none());
         }
     }
 
