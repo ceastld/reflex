@@ -55,6 +55,7 @@ impl Workspace {
         id: u64,
         reference: &PluginActionRef,
         target: Option<omnitrigger_windows::ShortcutTarget>,
+        source: crate::HitSource,
         cx: &mut Context<Self>,
     ) {
         let result = self.eaclip_verb(reference).and_then(|verb| {
@@ -71,11 +72,19 @@ impl Workspace {
                 }
                 return Ok(());
             }
-            self.executor.submit_eaclip(id, verb, target)?;
+            let invocation = self.executor.submit_eaclip(id, verb, target)?;
+            self.direct_feedback
+                .host_accepted(id, invocation, verb, source);
+            self.action_error = None;
             self.record_action_status(id, format!("正在请求 EaClip · {}…", verb.wheel_label()));
             Ok(())
         });
         if let Err(error) = result {
+            if !self.test_data {
+                if let Some(notice) = crate::direct_feedback::host_rejection(reference, source) {
+                    self.direct_notice(notice, cx);
+                }
+            }
             self.action_error = Some((id, error.clone()));
             self.record_action_status(id, error);
         }
@@ -511,7 +520,7 @@ fn isolated_extension_ui() {
                     for verb in super::WHEEL_VERBS {
                         let reference = PluginActionRef::eaclip(verb);
                         assert!(v.eaclip_verb(&reference).is_err());
-                        v.dispatch_eaclip(700, &reference, None, cx);
+                        v.dispatch_eaclip(700, &reference, None, crate::HitSource::Preview, cx);
                         assert!(!v.executor.is_plugin_running(ID));
                     }
                     v.run_eaclip(action.clone(), cx);

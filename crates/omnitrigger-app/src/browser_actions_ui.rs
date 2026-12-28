@@ -442,6 +442,9 @@ impl Workspace {
             };
             let from_search = !matches!(&event.outcome, BrowserOutcome::Started)
                 && self.search_invocations.remove(&event.id);
+            if let Some(notice) = self.direct_feedback.browser_reply(&event) {
+                self.direct_notice(notice, cx);
+            }
             let (message, failed) = match event.outcome {
                 BrowserOutcome::Started => ("正在执行浏览器动作".into(), false),
                 BrowserOutcome::Succeeded { message, .. } => (message.into(), false),

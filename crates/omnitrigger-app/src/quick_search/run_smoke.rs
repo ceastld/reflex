@@ -32,35 +32,7 @@ fn search_dispatches_once_and_returns_focus() {
         .with_assets(crate::Assets)
         .run(move |cx| {
             crate::message_input::init(cx);
-            let main = cx
-                .open_window(Default::default(), |window, cx| {
-                    let handle = gpui::Window::window_handle(&*window);
-                    cx.new(|cx| {
-                        Workspace::new(
-                            cx,
-                            StartupOptions {
-                                mouse_shortcuts: None,
-                                wheel_input_policy: omnitrigger_core::WheelInputPolicy::Unfiltered,
-                                ui_smoke: false,
-                                browser_connector_settings: false,
-                                appearance_settings: false,
-                                text_history_page: false,
-                                text_history_target: None,
-                                text_history_ui_window: None,
-                                panel: false,
-                                wheel: None,
-                                overlay_launch_target: None,
-                                wheel_editor: false,
-                                listen: false,
-                                test_profile: Some("搜索测试".into()),
-                                test_data: true,
-                            },
-                            handle,
-                            Err("使用系统标题栏".into()),
-                        )
-                    })
-                })
-                .unwrap();
+            let main = open_test_workspace(cx, WindowOptions::default());
             cx.activate(true);
             cx.spawn(async move |cx| {
                 let result = exercise(main, cx).await;
@@ -71,6 +43,90 @@ fn search_dispatches_once_and_returns_focus() {
         });
     receive.recv().unwrap().unwrap();
     assert_eq!(fs::read_to_string(log).unwrap(), "{}\n{}\n");
+}
+
+fn open_test_workspace(cx: &mut App, options: WindowOptions) -> WindowHandle<Workspace> {
+    cx.open_window(options, |window, cx| {
+        let handle = gpui::Window::window_handle(&*window);
+        cx.new(|cx| {
+            Workspace::new(
+                cx,
+                StartupOptions {
+                    mouse_shortcuts: None,
+                    wheel_input_policy: omnitrigger_core::WheelInputPolicy::Unfiltered,
+                    ui_smoke: false,
+                    browser_connector_settings: false,
+                    appearance_settings: false,
+                    text_history_page: false,
+                    text_history_target: None,
+                    text_history_ui_window: None,
+                    panel: false,
+                    wheel: None,
+                    overlay_launch_target: None,
+                    wheel_editor: false,
+                    listen: false,
+                    test_profile: Some("搜索测试".into()),
+                    test_data: true,
+                },
+                handle,
+                Err("使用系统标题栏".into()),
+            )
+        })
+    })
+    .unwrap()
+}
+
+#[test]
+#[ignore = "独立隐藏 GPUI 窗口，不安装 Hook 或访问日常 EaClip"]
+fn isolated_eaclip_search() {
+    use crate::{eaclip::Verb, plugins::PluginActionRef, ActionSpec};
+    let scratch = Scratch::new();
+    settings::use_path(scratch.bindings()).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    gpui::Application::new()
+        .with_assets(crate::Assets)
+        .run(move |cx| {
+            crate::message_input::init(cx);
+            let hidden = || WindowOptions { show: false, focus: false, ..Default::default() };
+            let main = open_test_workspace(cx, hidden());
+            let (workspace, theme, index) = main.update(cx, |v, _, cx| {
+                // 仅在建立索引时模拟日常插件。输入搜索词不会执行任何动作。
+                let original_plugins = v.plugins.clone();
+                v.test_data = false;
+                v.plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 9)));
+                let index = SearchIndex::from_workspace(v);
+                v.test_data = true;
+                v.plugins = original_plugins;
+                (cx.weak_entity(), v.theme_mode, index)
+            }).unwrap();
+            let search = cx.open_window(hidden(), |window, cx| {
+                let initial = index.results("");
+                cx.new(|cx| QuickSearch::new(theme, workspace, index, initial, window, cx))
+            }).unwrap();
+            for (term, verb) in [
+                ("剪贴板", Verb::ClipToggle),
+                ("JTB", Verb::ClipToggle),
+                ("文件菜单", Verb::FileMenu),
+                ("wjcd", Verb::FileMenu),
+            ] {
+                search.update(cx, |v, w, cx| v.fill_query(term.to_owned(), w, cx)).unwrap();
+                search.update(cx, |v, _, _| {
+                    let expected = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+                    assert_eq!(v.selected, 0);
+                    assert!(matches!(&v.results, Results::Destinations(items)
+                        if matches!(items.first(), Some(Destination::RunAction {action, ..}) if **action == expected)),
+                        "未将 {term} 的直连动作排在第一项");
+                }).unwrap();
+            }
+            main.update(cx, |v, _, _| {
+                assert!(v.hits.is_empty());
+                assert!(v.search_invocations.is_empty());
+                assert!(!v.executor.is_plugin_running(crate::eaclip::ID));
+            }).unwrap();
+            send.send(()).unwrap();
+            cx.quit();
+        });
+    receive.recv().unwrap();
 }
 
 async fn exercise(main: WindowHandle<Workspace>, cx: &mut gpui::AsyncApp) -> Result<(), String> {

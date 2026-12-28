@@ -17,6 +17,12 @@ pub(crate) const ID: &str = "eaclip";
 pub(crate) const GROUP: &str = "eaclip/window";
 const PORT: u16 = 28965;
 const EXE: &str = "cliphost-app.exe";
+pub(crate) const EDIT_PENDING: &str = "请先在 EaClip 中保存或取消编辑，再从其他窗口使用此动作。";
+pub(crate) const PATHS_INVALID: &str = "无法完整传递已选路径，请减少选择后重试。";
+pub(crate) const PATH_DELIMITER: &str =
+    "路径包含分号或末尾空白，无法准确传递，已取消整个文件菜单请求。";
+pub(crate) const ACCESS_DENIED: &str = "EaClip 拒绝本机访问，请检查用户和权限设置。";
+pub(crate) const INCOMPATIBLE: &str = "EaClip 未接受该动作，请检查版本。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -109,14 +115,15 @@ impl Verb {
     fn check_origin(self, origin_pid: u32, host_pid: u32) -> Result<(), String> {
         // 部分宿主版本会用新导航替换编辑框。避免从框内再次触发这两个入口。
         if origin_pid == host_pid && matches!(self, Self::NewNote | Self::OpenFavorites) {
-            return Err("请先在 EaClip 中保存或取消编辑，再从其他窗口使用此动作。".into());
+            return Err(EDIT_PENDING.into());
         }
         Ok(())
     }
 
     fn request(self, hwnd: usize, text: Option<&str>) -> Result<Value, String> {
         let line = match (self, text) {
-            (Self::ClipToggle, None) => "clip toggle".into(),
+            // 不指定页签时，启用“记住页签”的宿主可能会回到收藏页。
+            (Self::ClipToggle, None) => "clip toggle --tab clip".into(),
             (Self::SearchToggle, None) => "search show_or_hide".into(),
             // 不使用默认的剪贴板来源。空白草稿必须明确指定 text 且不传正文。
             (Self::NewNote, None) => "collect text".into(),
@@ -149,15 +156,14 @@ fn file_menu_request(hwnd: usize, paths: Vec<String>) -> Result<Value, String> {
         current_directory: None,
         selected_paths: paths,
     };
-    omnitrigger_windows::validate_explorer_context(&context)
-        .map_err(|_| "无法完整传递已选路径，请减少选择后重试。")?;
+    omnitrigger_windows::validate_explorer_context(&context).map_err(|_| PATHS_INVALID)?;
     // EaClip 在解码单个 --files 参数后按分号切分，并去掉每项首尾空白。
     if context
         .selected_paths
         .iter()
         .any(|p| p.contains(';') || p.trim() != p)
     {
-        return Err("路径包含分号或末尾空白，无法准确传递，已取消整个文件菜单请求。".into());
+        return Err(PATH_DELIMITER.into());
     }
     Ok(host_request(
         hwnd,
@@ -348,13 +354,15 @@ pub(crate) fn check_running() -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) const UNCONFIRMED: &str = "EaClip 命令结果未知，未重复发送。";
+
 fn receipt(result: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(), String> {
-    let unknown = "EaClip 命令结果未知，未重复发送。";
+    let unknown = UNCONFIRMED;
     let mut response = result.map_err(|_| unknown)?;
     match response.status().as_u16() {
         200 => {}
-        401 | 403 => return Err("EaClip 拒绝本机访问，请检查用户和权限设置。".into()),
-        400 => return Err("EaClip 未接受该动作，请检查版本。".into()),
+        401 | 403 => return Err(ACCESS_DENIED.into()),
+        400 => return Err(INCOMPATIBLE.into()),
         _ => return Err(unknown.into()),
     }
     let data: Value = response
@@ -561,7 +569,7 @@ mod tests {
     fn sends_only_known_verbs_and_original_handle() {
         assert_eq!(
             Verb::ClipToggle.request(77, None).unwrap(),
-            json!({"line":"clip toggle","context":{"targetWindowHandle":77,"isAutomaticRun":false,"triggerType":0}})
+            json!({"line":"clip toggle --tab clip","context":{"targetWindowHandle":77,"isAutomaticRun":false,"triggerType":0}})
         );
         assert_eq!(
             Verb::SearchToggle.request(88, None).unwrap()["line"],
@@ -682,7 +690,13 @@ mod tests {
         };
         let accepted = r#"{"ok":true}"#;
         for (verb, expected, status, body, ok) in [
-            (Verb::ClipToggle, "clip toggle", 200, accepted, true),
+            (
+                Verb::ClipToggle,
+                "clip toggle --tab clip",
+                200,
+                accepted,
+                true,
+            ),
             (Verb::NewNote, "collect text", 200, accepted, true),
             (Verb::SearchFavorites, "search favor", 200, accepted, true),
             (
@@ -694,7 +708,7 @@ mod tests {
             ),
             (Verb::NewNote, "collect text", 200, r#"{"ok":false}"#, false),
             (Verb::NewNote, "collect text", 400, "{}", false),
-            (Verb::ClipToggle, "clip toggle", 403, "{}", false),
+            (Verb::ClipToggle, "clip toggle --tab clip", 403, "{}", false),
             (Verb::NewNote, "collect text", 307, "{}", false),
         ] {
             let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();

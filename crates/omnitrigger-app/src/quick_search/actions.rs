@@ -1,8 +1,46 @@
 use omnitrigger_actions::CatalogAction;
 
-use crate::{action_packages::default_call, plugins::PluginCatalogAction, ActionSpec};
+use crate::{
+    action_packages::default_call,
+    eaclip::Verb,
+    plugins::{PluginActionRef, PluginCatalogAction},
+    ActionSpec,
+};
 
 use super::{title_rank, Destination};
+
+#[derive(Default)]
+pub(super) struct EaClipShortcuts {
+    clipboard: bool,
+    files: bool,
+}
+
+impl EaClipShortcuts {
+    pub(super) fn new(test_data: bool, resolve: impl Fn(&PluginActionRef) -> Option<Verb>) -> Self {
+        let available = |verb| !test_data && resolve(&PluginActionRef::eaclip(verb)) == Some(verb);
+        Self {
+            clipboard: available(Verb::ClipToggle),
+            files: available(Verb::FileMenu),
+        }
+    }
+
+    // 普通搜索才识别这些精确别名。按清单引用找到原动作，不把别名写入模糊关键词。
+    pub(super) fn find<'a>(
+        &self,
+        actions: &'a [SearchAction],
+        query: &str,
+    ) -> Option<&'a SearchAction> {
+        let verb = match query {
+            "剪贴板" | "剪贴板历史" | "切换剪贴板历史" | "jtb" if self.clipboard => {
+                Verb::ClipToggle
+            }
+            "文件菜单" | "wjcd" if self.files => Verb::FileMenu,
+            _ => return None,
+        };
+        let wanted = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+        actions.iter().find(|entry| entry.action == wanted)
+    }
+}
 
 pub(super) struct SearchAction {
     title: String,
@@ -13,6 +51,25 @@ pub(super) struct SearchAction {
 }
 
 impl SearchAction {
+    pub(super) fn promote(&self, items: &mut Vec<Destination>) {
+        let mut first = None;
+        items.retain(|item| {
+            if matches!(item, Destination::RunAction { action, .. } if action.as_ref() == &self.action) {
+                first.get_or_insert_with(|| item.clone());
+                return false;
+            }
+            true
+        });
+        items.insert(
+            0,
+            first.unwrap_or_else(|| Destination::RunAction {
+                title: self.title.clone(),
+                provider: self.provider.clone(),
+                action: Box::new(self.action.clone()),
+            }),
+        );
+    }
+
     pub(super) fn from_selection(action: crate::selection_actions::SelectionAction) -> Self {
         let title = action.detail();
         let keywords = action.keywords();
@@ -127,7 +184,11 @@ pub(super) fn matching_actions(actions: &[SearchAction], query: &str) -> Vec<Des
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::quick_search::{Results, SearchIndex};
+    use crate::{
+        plugins::Plugins,
+        quick_search::{Results, SearchIndex, SearchTrigger},
+        Page,
+    };
 
     use omnitrigger_actions::{ActionCall, ActionDefinition};
 
@@ -191,10 +252,6 @@ mod tests {
 
     #[test]
     fn eaclip_note_results_use_distinct_fixed_actions() {
-        use crate::{
-            eaclip::Verb,
-            plugins::{PluginActionRef, Plugins},
-        };
         let actions = Plugins::default()
             .catalogue()
             .iter()
@@ -217,6 +274,124 @@ mod tests {
                 action.as_ref(),
                 &ActionSpec::Plugin(PluginActionRef::eaclip(verb))
             );
+        }
+    }
+
+    fn shortcut_index(plugins: &Plugins, test_data: bool) -> SearchIndex {
+        SearchIndex {
+            actions: plugins
+                .catalogue()
+                .iter()
+                .map(SearchAction::from_plugin)
+                .collect(),
+            eaclip_shortcuts: EaClipShortcuts::new(test_data, |reference| {
+                plugins.eaclip_verb(reference, test_data).ok()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn destinations(index: &SearchIndex, query: &str) -> Vec<Destination> {
+        let Results::Destinations(items) = index.results(query) else {
+            panic!("应返回可选条目：{query}")
+        };
+        items
+    }
+
+    #[test]
+    fn eaclip_shortcuts_promote_one_manifest_action_and_keep_other_matches() {
+        let mut plugins = Plugins::default();
+        plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
+        let mut index = shortcut_index(&plugins, false);
+        let mut bindings = crate::settings::defaults();
+        for (i, title) in ["切换剪贴板历史", "文件菜单"].into_iter().enumerate() {
+            bindings[i].message = title.into();
+            index
+                .triggers
+                .push(SearchTrigger::from_binding(&bindings[i]));
+            index
+                .actions
+                .insert(0, SearchAction::from_package(&package("legacy", title)));
+        }
+        for (query, verb, i) in [
+            ("剪贴板", Verb::ClipToggle, 0),
+            ("剪贴板历史", Verb::ClipToggle, 0),
+            ("切换剪贴板历史", Verb::ClipToggle, 0),
+            ("文件菜单", Verb::FileMenu, 1),
+        ] {
+            let items = destinations(&index, query);
+            let expected = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+            assert!(
+                matches!(&items[0], Destination::RunAction { action, provider, .. }
+                if action.as_ref() == &expected && provider == "EaClip"),
+                "{query}"
+            );
+            assert!(!items[1..].iter().any(|item| matches!(item,
+                Destination::RunAction { action, .. } if action.as_ref() == &expected)));
+            assert!(items.contains(&Destination::Trigger(bindings[i].spec.id)));
+            assert!(items
+                .iter()
+                .any(|item| matches!(item, Destination::RunAction { action, .. }
+                if matches!(action.as_ref(), ActionSpec::Invoke(_)))));
+            if query == "剪贴板" {
+                assert_eq!(items[1], Destination::Page(Page::TextHistory));
+            }
+        }
+    }
+
+    #[test]
+    fn eaclip_shortcuts_only_expand_exact_aliases_in_unscoped_queries() {
+        let mut plugins = Plugins::default();
+        plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
+        let mut index = shortcut_index(&plugins, false);
+        let original = shortcut_index(&plugins, true);
+        for (query, verb) in [("JtB", Verb::ClipToggle), ("WJCD", Verb::FileMenu)] {
+            assert!(matches!(destinations(&index, query).as_slice(),
+                [Destination::RunAction { action, .. }]
+                    if action.as_ref() == &ActionSpec::Plugin(PluginActionRef::eaclip(verb))));
+        }
+        for query in [
+            "jt",
+            "wjc",
+            "jtbx",
+            "wjcd 1",
+            "剪贴板查看器",
+            "剪贴板:",
+            "剪贴板：jtb",
+            "动作: 剪贴板",
+            "动作：wjcd",
+            "系统设置: 剪贴板",
+            "应用: jtb",
+            "工具: 文件菜单",
+        ] {
+            assert!(index.results(query) == original.results(query), "{query}");
+        }
+        index
+            .actions
+            .push(SearchAction::from_package(&package("legacy", "JTB")));
+        assert!(matches!(destinations(&index, "jtb").as_slice(),
+            [Destination::RunAction { provider, .. }, Destination::RunAction { action, .. }]
+                if provider == "EaClip" && matches!(action.as_ref(), ActionSpec::Invoke(_))));
+    }
+
+    #[test]
+    fn eaclip_shortcuts_require_a_resolved_daily_action() {
+        let mut plugins = Plugins::default();
+        let disabled = shortcut_index(&plugins, false);
+        plugins.simulate_eaclip_install(Err("未安装".into()));
+        let missing = shortcut_index(&plugins, false);
+        plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
+        let test_profile = shortcut_index(&plugins, true);
+        let mut wrong = shortcut_index(&plugins, false);
+        wrong.eaclip_shortcuts = EaClipShortcuts::new(false, |_| Some(Verb::SearchToggle));
+        for index in [&disabled, &missing, &test_profile, &wrong] {
+            assert_eq!(
+                destinations(index, "剪贴板")[0],
+                Destination::Page(Page::TextHistory)
+            );
+            for query in ["jtb", "wjcd"] {
+                assert!(matches!(index.results(query), Results::ApplicationsLoading));
+            }
         }
     }
 

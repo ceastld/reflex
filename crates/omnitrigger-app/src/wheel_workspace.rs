@@ -2269,10 +2269,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(reason) = self.action_unavailable_reason(&entry.action) {
+            if let Some(notice) =
+                crate::direct_feedback::Issue::Unavailable.notice(&entry.action, HitSource::Wheel)
+            {
+                self.direct_notice(notice, cx);
+            }
             self.error = Some(reason);
             return;
         }
         if self.action_busy(id, &entry.action) {
+            if let Some(notice) =
+                crate::direct_feedback::Issue::Busy.notice(&entry.action, HitSource::Wheel)
+            {
+                self.direct_notice(notice, cx);
+            }
             self.error = Some("此轮盘动作仍在执行，请稍后重试。".into());
             return;
         }
@@ -2281,7 +2291,14 @@ impl Workspace {
             self.show_message(Vec::new(), label, HitSource::Wheel, cx);
         } else {
             self.record_hit(Vec::new(), label, HitSource::Wheel);
-            self.dispatch_action_to(id, entry.action, Some(target), cx);
+            self.dispatch_action_context(
+                id,
+                entry.action,
+                Some(target),
+                None,
+                HitSource::Wheel,
+                cx,
+            );
         }
     }
 

@@ -40,6 +40,7 @@ mod desktop_key_smoke;
 #[cfg(test)]
 mod desktop_text_smoke;
 mod diagnostics_ui;
+mod direct_feedback;
 mod eaclip;
 mod event_bridge;
 mod execution;
@@ -918,6 +919,7 @@ struct Workspace {
     panel: Option<WindowHandle<TriggerPanel>>,
     quick_search: Option<WindowHandle<quick_search::QuickSearch>>,
     search_invocations: std::collections::HashSet<u64>,
+    direct_feedback: direct_feedback::Pending,
     quick_search_recent: quick_search::RecentSearch,
     panel_prepared: bool,
     /// 已向输入采集登记的面板窗口；面板收起后撤销。
@@ -1479,6 +1481,7 @@ impl Workspace {
             panel: None,
             quick_search: None,
             search_invocations: Default::default(),
+            direct_feedback: Default::default(),
             quick_search_recent: if mode.owns_input_engine() {
                 quick_search::RecentSearch::from_bindings_path(&settings::path())
             } else {
@@ -2109,6 +2112,11 @@ impl Workspace {
                     ExecutionOutcome::HostReply(_) | ExecutionOutcome::Failed { .. }
                 )
                 && self.search_invocations.remove(&event.id);
+            if !from_shortcut_executor {
+                if let Some(notice) = self.direct_feedback.host_reply(&event) {
+                    self.direct_notice(notice, cx);
+                }
+            }
             let (text, failed) = match event.outcome {
                 ExecutionOutcome::HostReply(Ok(message)) => (message.into(), false),
                 ExecutionOutcome::HostReply(Err(message)) => {
@@ -2287,6 +2295,11 @@ impl Workspace {
                             .filter(|binding| binding.enabled && !self.recording)
                             .map(|binding| (caps_for(&binding.spec), binding.message.clone()))
                         {
+                            if let Some(notice) = self.binding(id).and_then(|b| {
+                                direct_feedback::Issue::Changed.notice(&b.action, HitSource::Input)
+                            }) {
+                                self.direct_notice(notice, cx);
+                            }
                             self.triggers.record_hit(id, clock());
                             self.record_hit(caps, message, HitSource::Input);
                             self.action_error = Some((id, error.clone()));
@@ -2967,7 +2980,7 @@ impl Workspace {
             matches!(&action, ActionSpec::Plugin(reference) if reference.plugin_id == eaclip::ID);
         let foreground_browser =
             matches!(&action, ActionSpec::Browser(browser) if browser.command.needs_target());
-        self.dispatch_action_to(id, action, Some(target), cx);
+        self.dispatch_action_context(id, action, Some(target), None, HitSource::Search, cx);
         if let Some((_, message)) = self
             .action_error
             .as_ref()
@@ -3458,7 +3471,7 @@ impl Workspace {
             } else if !matches!(action, ActionSpec::Notification) {
                 // 截图等动作可能立即采集屏幕，执行前不弹出自己的提示浮层。
                 self.record_hit(caps, message, source);
-                self.dispatch_action_context(id, action, target, pointer, cx);
+                self.dispatch_action_context(id, action, target, pointer, source, cx);
             } else {
                 self.show_message(caps, message, source, cx);
             }
@@ -3729,17 +3742,7 @@ impl Workspace {
     }
 
     fn dispatch_action(&mut self, id: u64, action: ActionSpec, cx: &mut Context<Self>) {
-        self.dispatch_action_to(id, action, None, cx);
-    }
-
-    fn dispatch_action_to(
-        &mut self,
-        id: u64,
-        action: ActionSpec,
-        target: Option<omnitrigger_windows::ShortcutTarget>,
-        cx: &mut Context<Self>,
-    ) {
-        self.dispatch_action_context(id, action, target, None, cx);
+        self.dispatch_action_context(id, action, None, None, HitSource::Preview, cx);
     }
 
     fn dispatch_action_context(
@@ -3748,20 +3751,30 @@ impl Workspace {
         action: ActionSpec,
         target: Option<omnitrigger_windows::ShortcutTarget>,
         pointer: Option<(i32, i32)>,
+        source: HitSource,
         cx: &mut Context<Self>,
     ) {
         if self.legacy_close_requested {
             return;
         }
         match action {
-            ActionSpec::Selection(action) => self.dispatch_selection(id, action, target, cx),
+            ActionSpec::Selection(action) => {
+                self.dispatch_selection(id, action, target, source, cx)
+            }
             ActionSpec::Browser(action) => {
+                let notice = direct_feedback::BrowserCall::new(&action.command, source);
                 match self.browser_executor.submit_to(id, action, target) {
                     Ok(()) => {
+                        if let Some(call) = notice {
+                            self.direct_feedback.browser_accepted(id, call);
+                        }
                         self.action_error = None;
                         self.record_action_status(id, "等待执行浏览器动作".into());
                     }
                     Err(error) => {
+                        if let Some(call) = notice {
+                            self.direct_notice(call.rejected(), cx);
+                        }
                         self.action_error = Some((id, error.clone()));
                         self.record_action_status(id, error);
                     }
@@ -3959,7 +3972,7 @@ impl Workspace {
                 cx.notify();
             }
             ActionSpec::Plugin(reference) if reference.plugin_id == eaclip::ID => {
-                self.dispatch_eaclip(id, &reference, target, cx);
+                self.dispatch_eaclip(id, &reference, target, source, cx);
             }
             ActionSpec::Plugin(reference) => {
                 let result = if let Some(error) = &self.plugin_settings_error {

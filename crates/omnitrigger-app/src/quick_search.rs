@@ -84,7 +84,7 @@ use crate::{
     wheel_scenes::WheelSlotKey,
     Page, Workspace,
 };
-use actions::{matching_actions, SearchAction};
+use actions::{matching_actions, EaClipShortcuts, SearchAction};
 use applications::{ApplicationCache, ApplicationIndex, RecentApplications};
 use aspect_ratio::{calculate_aspect_ratio, AspectRatioError};
 use batch::{
@@ -446,6 +446,7 @@ pub(super) struct SearchIndex {
     wheels: Vec<SearchWheel>,
     wheel_slots: Option<Vec<SearchWheelSlot>>,
     actions: Vec<SearchAction>,
+    eaclip_shortcuts: EaClipShortcuts,
     settings: Vec<SettingsSection>,
     recent: RecentSearch,
     applications: ApplicationIndex,
@@ -538,6 +539,9 @@ impl SearchIndex {
             wheels,
             wheel_slots: None,
             actions,
+            eaclip_shortcuts: EaClipShortcuts::new(workspace.test_data, |reference| {
+                workspace.eaclip_verb(reference).ok()
+            }),
             settings: SettingsSection::ALL
                 .into_iter()
                 .filter(|section| section.available(standard_config, workspace.test_data))
@@ -921,6 +925,7 @@ impl Results {
             wheels,
             wheel_slots,
             actions,
+            eaclip_shortcuts,
             settings,
             recent,
             applications,
@@ -1635,6 +1640,7 @@ impl Results {
                 .into_iter()
                 .map(Destination::SettingsSection),
         );
+        let shortcut = eaclip_shortcuts.find(actions, &query);
         if destinations.is_empty() {
             if is_date {
                 return Self::date_value(&query);
@@ -1648,8 +1654,15 @@ impl Results {
             if is_application_name_query(&query)
                 && !matches!(applications, ApplicationIndex::Unavailable(_))
             {
-                return applications.results(&query);
+                match applications.results(&query) {
+                    Self::Destinations(items) => destinations = items,
+                    other if shortcut.is_none() => return other,
+                    _ => {}
+                }
             }
+        }
+        if let Some(action) = shortcut {
+            action.promote(&mut destinations);
         }
         Self::Destinations(destinations)
     }
@@ -2748,11 +2761,14 @@ impl QuickSearch {
         target: Option<ShortcutTarget>,
         theme_mode: appearance::Mode,
         workspace: WeakEntity<Workspace>,
-        index: SearchIndex,
+        mut index: SearchIndex,
         cx: &mut App,
     ) -> Result<WindowHandle<Self>, String> {
         // 在搜索框取得焦点前记住原窗口和进程身份，不能在按下回车后重新猜目标。
         let action_target = target.and_then(|target| ScriptTarget::capture(target).ok());
+        if action_target.is_none() {
+            index.eaclip_shortcuts = EaClipShortcuts::default();
+        }
         let results = index.results("");
         let bounds = Bounds::centered(
             display,

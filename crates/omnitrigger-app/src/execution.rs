@@ -284,7 +284,7 @@ impl CommandExecutor {
         id: u64,
         verb: crate::eaclip::Verb,
         target: Option<omnitrigger_windows::ShortcutTarget>,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         let target = match target {
             Some(target) => target,
             None if verb.needs_target() => {
@@ -293,7 +293,7 @@ impl CommandExecutor {
             None => omnitrigger_windows::capture_shortcut_target()?,
         };
         let original = omnitrigger_windows::ScriptTarget::capture(target)?;
-        self.submit_request(
+        self.submit_request_tracked(
             id,
             ExecutableAction::Host(
                 "EaClip",
@@ -308,6 +308,7 @@ impl CommandExecutor {
                 }),
             ),
             Some(crate::eaclip::GROUP.into()),
+            None,
         )
     }
 

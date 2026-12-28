@@ -20,6 +20,7 @@ use std::{
 
 pub(crate) const DEFAULT_SEARCH: &str = "https://www.google.com/search?q=%s";
 const ORIGINAL: &str = "无法确认原窗口，请在选中文字的窗口中重新触发。";
+pub(crate) const TOO_MANY_FILES: &str = "选择过多或路径过长，请减少选择后重试。";
 
 /// 只用于填写搜索模板。轮盘仍保存完整网址，自定义参数不按主机名归并。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -159,7 +160,7 @@ pub(crate) fn read_files(
     let mut result =
         crate::explorer_context_helper::read(target, token, None).map_err(|e| {
             match e.code.as_str() {
-                "selection_too_large" => "选择过多或路径过长，请减少选择后重试。",
+                "selection_too_large" => TOO_MANY_FILES,
                 "unsupported_item" => "请选择具有文件系统路径的文件或文件夹。",
                 _ => "无法确认资源管理器的选区，请保持原窗口和选区后重试。",
             }
@@ -176,6 +177,7 @@ enum Event {
 
 pub(crate) struct Run {
     pub(crate) id: u64,
+    source: HitSource,
     target: ScriptTarget,
     cancel: CancellationToken,
     events: Receiver<Event>,
@@ -298,6 +300,7 @@ impl Run {
         id: u64,
         action: SelectionAction,
         original: Option<ShortcutTarget>,
+        source: HitSource,
     ) -> Result<Self, String> {
         action.validate()?;
         let target = ScriptTarget::capture(original.ok_or(ORIGINAL)?).map_err(|_| ORIGINAL)?;
@@ -316,6 +319,7 @@ impl Run {
             .map_err(|_| "未能启动选区操作。")?;
         Ok(Self {
             id,
+            source,
             target,
             cancel,
             events,
@@ -370,12 +374,13 @@ impl Workspace {
         id: u64,
         action: SelectionAction,
         target: Option<ShortcutTarget>,
+        source: HitSource,
         cx: &mut Context<Self>,
     ) {
         let result = if self.selection_run.is_some() {
             Err("上一次选区操作还未结束。".into())
         } else {
-            Run::start(id, action, target)
+            Run::start(id, action, target, source)
         };
         let message = match result {
             Ok(run) => {
@@ -384,6 +389,9 @@ impl Workspace {
                 "正在读取原窗口选区…".into()
             }
             Err(message) => {
+                if matches!(source, HitSource::Wheel | HitSource::Input) {
+                    self.show_toast(Vec::new(), message.clone(), source, cx);
+                }
                 self.action_error = Some((id, message.clone()));
                 message
             }
@@ -427,7 +435,7 @@ impl Workspace {
             Err(_) if run.cancel.is_cancelled() => "已停止选区操作，已提交的请求不会撤回。".into(),
             Err(message) => {
                 self.action_error = Some((run.id, message.clone()));
-                self.show_toast(Vec::new(), message.clone(), HitSource::Input, cx);
+                self.show_toast(Vec::new(), message.clone(), run.source, cx);
                 message
             }
         };
@@ -454,7 +462,12 @@ mod tests {
                 panic!()
             };
             assert!(action.validate().is_ok());
-            assert_eq!(Run::start(4, action, None).err().as_deref(), Some(ORIGINAL));
+            assert_eq!(
+                Run::start(4, action, None, HitSource::Input)
+                    .err()
+                    .as_deref(),
+                Some(ORIGINAL)
+            );
         }
         for invalid in [
             json!({"kind":"selection","operation":"open_links","text":"hidden"}),

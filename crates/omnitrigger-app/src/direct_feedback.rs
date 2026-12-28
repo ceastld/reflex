@@ -1,0 +1,212 @@
+//! 直接触发后才显示短提示。回执按提交时的身份匹配，不能从当前轮盘或最近命中反推。
+use crate::{
+    browser_actions::{BrowserCommand, BrowserEvent, BrowserOutcome},
+    eaclip::{self, Verb},
+    execution::{ExecutionEvent, ExecutionOutcome},
+    plugins::PluginActionRef,
+    ActionSpec, Context, HitSource, Workspace,
+};
+use std::collections::HashMap;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) struct Notice {
+    source: HitSource,
+    label: &'static str,
+    hint: &'static str,
+}
+
+impl Workspace {
+    pub(crate) fn direct_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        // 不重复记命中，不显示外部消息、参数或选区内容。
+        self.show_toast(
+            Vec::new(),
+            format!("{} · {}", notice.label, notice.hint),
+            notice.source,
+            cx,
+        );
+    }
+}
+
+fn direct(source: HitSource) -> bool {
+    matches!(source, HitSource::Input | HitSource::Wheel)
+}
+
+pub(crate) enum Issue {
+    Busy,
+    Changed,
+    Unavailable,
+}
+
+impl Issue {
+    pub(crate) fn notice(self, action: &ActionSpec, source: HitSource) -> Option<Notice> {
+        if !direct(source) {
+            return None;
+        }
+        let (label, unavailable) = match action {
+            ActionSpec::Plugin(reference) => (
+                Verb::from_reference(reference)?.wheel_label(),
+                "请在扩展页检查 EaClip。",
+            ),
+            ActionSpec::Browser(browser) if browser.command.needs_target() => {
+                (browser.command.label(), "请在扩展页检查浏览器连接器。")
+            }
+            ActionSpec::Selection(selection) => (selection.label(), "请检查选区动作设置。"),
+            _ => return None,
+        };
+        let hint = match self {
+            Self::Busy => "上次操作还没结束，本次未执行。",
+            Self::Changed => "无法确认原窗口，本次未执行。",
+            Self::Unavailable => unavailable,
+        };
+        Some(Notice {
+            source,
+            label,
+            hint,
+        })
+    }
+}
+
+pub(crate) fn host_rejection(reference: &PluginActionRef, source: HitSource) -> Option<Notice> {
+    if !direct(source) {
+        return None;
+    }
+    Some(Notice {
+        source,
+        label: Verb::from_reference(reference)?.wheel_label(),
+        hint: "未提交，请检查原窗口和 EaClip 状态。",
+    })
+}
+
+struct HostCall {
+    id: u64,
+    invocation: u64,
+    verb: Verb,
+    source: HitSource,
+}
+
+pub(crate) struct BrowserCall {
+    label: &'static str,
+    source: HitSource,
+}
+
+impl BrowserCall {
+    pub(crate) fn new(command: &BrowserCommand, source: HitSource) -> Option<Self> {
+        (direct(source) && command.needs_target()).then(|| Self {
+            label: command.label(),
+            source,
+        })
+    }
+
+    fn notice(self, hint: &'static str) -> Notice {
+        Notice {
+            source: self.source,
+            label: self.label,
+            hint,
+        }
+    }
+
+    pub(crate) fn rejected(self) -> Notice {
+        self.notice("未提交，请保持 Chrome 在前台并等待上次操作结束。")
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Pending {
+    // EaClip 务必使用同一并发组，旧终态被取走后执行器才允许下一次接纳。
+    host: Option<HostCall>,
+    // 浏览器执行器独立保留 ID 至终态。只在成功接纳后写入，拒绝的重复请求不覆盖来源。
+    browser: HashMap<u64, BrowserCall>,
+}
+
+impl Pending {
+    pub(crate) fn host_accepted(
+        &mut self,
+        id: u64,
+        invocation: u64,
+        verb: Verb,
+        source: HitSource,
+    ) {
+        if direct(source) {
+            self.host = Some(HostCall {
+                id,
+                invocation,
+                verb,
+                source,
+            });
+        }
+    }
+
+    pub(crate) fn host_reply(&mut self, event: &ExecutionEvent) -> Option<Notice> {
+        let call = self.host.as_ref()?;
+        if (call.id, call.invocation) != (event.id, event.invocation_id) {
+            return None;
+        }
+        let hint = match &event.outcome {
+            ExecutionOutcome::HostReply(Ok(_)) => None,
+            ExecutionOutcome::HostReply(Err(error)) => Some(host_hint(call.verb, error)),
+            ExecutionOutcome::Failed { .. } => Some("未能启动 EaClip 调用，本次未执行。"),
+            _ => return None,
+        };
+        let call = self.host.take()?;
+        Some(Notice {
+            source: call.source,
+            label: call.verb.wheel_label(),
+            hint: hint?,
+        })
+    }
+
+    pub(crate) fn browser_accepted(&mut self, id: u64, call: BrowserCall) {
+        self.browser.insert(id, call);
+    }
+
+    pub(crate) fn browser_reply(&mut self, event: &BrowserEvent) -> Option<Notice> {
+        let hint = match &event.outcome {
+            BrowserOutcome::Started => return None,
+            BrowserOutcome::Succeeded { .. } => None,
+            BrowserOutcome::Failed {
+                code, effect_state, ..
+            } => Some(browser_hint(code, effect_state.as_deref())),
+        };
+        let call = self.browser.remove(&event.id)?;
+        Some(call.notice(hint?))
+    }
+}
+
+// 只显示固定文案。尤其不能把连接器的原始消息、任意返回码或系统路径放进浮层。
+fn browser_hint(code: &str, effect: Option<&str>) -> &'static str {
+    match (code, effect) {
+        ("focus_unconfirmed", Some("partial")) => "已打开标签页，请切换到无痕窗口查看。",
+        (_, Some("partial")) => "操作只完成了一部分，请先检查结果。",
+        ("clipboard_failed", _) => "剪贴板写入结果未确认，请先检查。",
+        ("open_unconfirmed", _) => "打开结果未确认，请先检查 Chrome。",
+        (_, Some("not_started")) => match code {
+            "target_changed" | "ordinary_window_required" => "请保持原 Chrome 普通窗口在前台。",
+            "clipboard_unavailable" => "无法打开剪贴板，请检查占用。",
+            "permission_required" => "请允许 Chrome 扩展读取标签页。",
+            "unsupported_url" => "只支持普通 HTTP 或 HTTPS 网页。",
+            "page_unavailable" | "ambiguous_profile" | "ambiguous_window" => {
+                "请只连接一个 Chrome 配置并保持网页在前台。"
+            }
+            "timeout" => "浏览器超时，未发送打开请求。",
+            _ => "请检查 Chrome 扩展和浏览器连接器。",
+        },
+        _ => "结果未确认，请先检查，未重复提交。",
+    }
+}
+
+fn host_hint(verb: Verb, error: &str) -> &'static str {
+    match error {
+        eaclip::UNCONFIRMED => "EaClip 未确认结果，未重复提交。",
+        eaclip::ACCESS_DENIED => "请检查 EaClip 的本机访问权限。",
+        eaclip::INCOMPATIBLE => "请检查 EaClip 版本是否支持这个动作。",
+        eaclip::PATH_DELIMITER => "路径含分号或末尾空白，未提交。",
+        eaclip::PATHS_INVALID | crate::selection_actions::TOO_MANY_FILES => {
+            "请减少选中的文件或缩短路径。"
+        }
+        eaclip::EDIT_PENDING => "请先在 EaClip 中完成编辑。",
+        _ if verb.needs_target() => "未能执行，请检查原窗口、选区和 EaClip。",
+        _ => "未能执行，请检查 EaClip 是否就绪。",
+    }
+}
