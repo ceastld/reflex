@@ -1,8 +1,9 @@
-//! 触发面板顶部的固定入口。独立于用户绑定、筛选结果和数字键序号。
+//! 触发面板请求的提交核对。顶部固定入口独立于用户绑定、筛选结果和数字键序号。
 use crate::{
     eaclip::{self, Verb},
     execution::{ExecutionEvent, ExecutionOutcome},
     plugins::PluginActionRef,
+    settings::{ActionSpec, Binding},
     trigger_panel::{DirectButtons, PanelDirect, PanelTarget},
     Context, HitSource, Workspace,
 };
@@ -23,12 +24,23 @@ impl PanelDirect {
 
 // 异步队列可能跨过下一次呼出，只消费当前面板的一次点击。
 // 提交前面板已同步收起；过期请求不能再把新面板收起。
-fn claim(current: &mut u64, generation: u64) -> bool {
+pub(super) fn claim(current: &mut u64, generation: u64) -> bool {
     if *current != generation {
         return false;
     }
     *current = current.wrapping_add(1);
     true
+}
+
+pub(super) fn binding_matches(
+    current: Option<&Binding>,
+    requested: &Binding,
+    target: &PanelTarget,
+) -> bool {
+    requested.enabled
+        && !matches!(requested.action, ActionSpec::ShowPanel)
+        && current == Some(requested)
+        && target.matches(&requested.spec)
 }
 
 impl Workspace {
@@ -133,6 +145,9 @@ mod tests {
             // 临时工作区模拟日常插件，不能用测试档的历史代替连接。
             let before = self.hits.len();
             assert!(self.panel_direct_ready());
+            let context = self.panel_context(PanelTarget::default());
+            assert_eq!(context.generation, self.panel_show_generation);
+            assert!(context.direct_queries);
             assert!(self.panel_direct_buttons(&PanelTarget::default()).is_none());
             for action in [PanelDirect::Clipboard, PanelDirect::FileMenu] {
                 assert_eq!(
@@ -140,6 +155,7 @@ mod tests {
                     Err(TARGET_CHANGED)
                 );
                 self.test_data = true;
+                assert!(!self.panel_context(PanelTarget::default()).direct_queries);
                 assert_eq!(
                     self.submit_panel_direct(action, &PanelTarget::default()),
                     Err(UNAVAILABLE)
@@ -148,10 +164,54 @@ mod tests {
             }
             self.eaclip_changing = true;
             assert!(!self.panel_direct_ready());
+            assert!(self.panel_context(PanelTarget::default()).direct_queries);
             self.eaclip_changing = false;
             assert_eq!(self.hits.len(), before);
             assert!(!self.executor.is_group_running(eaclip::GROUP));
         }
+    }
+
+    #[test]
+    fn same_id_does_not_authorize_a_changed_or_disabled_binding() {
+        let mut original = crate::settings::defaults().remove(0);
+        original.action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::FileMenu));
+        let target = PanelTarget::default();
+        let accepts = |current| binding_matches(current, &original, &target);
+        assert!(accepts(Some(&original)));
+        assert!(!accepts(None));
+        let mut changed = original.clone();
+        changed.action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::ClipToggle));
+        assert!(!accepts(Some(&changed)));
+        let mut changed = original.clone();
+        let ActionSpec::Plugin(reference) = &mut changed.action else {
+            panic!()
+        };
+        reference.parameters.insert("extra".into(), true.into());
+        assert!(!accepts(Some(&changed)));
+        let mut changed = original.clone();
+        changed.message.push('!');
+        assert!(!accepts(Some(&changed)));
+        let mut changed = original.clone();
+        changed.enabled = false;
+        assert!(!accepts(Some(&changed)));
+        assert!(!binding_matches(Some(&changed), &changed, &target));
+    }
+
+    #[test]
+    fn ordinary_requests_recheck_both_sampled_scopes_before_dispatch() {
+        let mut binding = crate::settings::defaults().remove(0);
+        binding.spec.process_scope.allow = vec!["editor".into()];
+        binding.spec.pointer_scope.allow = vec!["reader".into()];
+        let mut target = PanelTarget::default();
+        target.foreground.process = Some("editor.exe".into());
+        assert!(!binding_matches(Some(&binding), &binding, &target));
+        target.pointer.process = Some("Reader.EXE".into());
+        assert!(binding_matches(Some(&binding), &binding, &target));
+        let mut changed = binding.clone();
+        changed.spec.process_scope.allow.clear();
+        assert!(!binding_matches(Some(&changed), &binding, &target));
+        target.foreground.process = Some("other.exe".into());
+        assert!(!binding_matches(Some(&binding), &binding, &target));
     }
 
     #[test]

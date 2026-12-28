@@ -69,6 +69,20 @@ pub(crate) const WHEEL_VERBS: [Verb; 12] = [
 ];
 
 impl Verb {
+    /// 触发面板与普通快搜共用的精确别名。是否可用由各入口按当前配置核对。
+    pub(crate) fn panel_query(query: &str) -> Option<Self> {
+        let query = query.trim();
+        if query == "文件菜单" || query.eq_ignore_ascii_case("wjcd") {
+            Some(Self::FileMenu)
+        } else if matches!(query, "剪贴板" | "剪贴板历史" | "切换剪贴板历史")
+            || query.eq_ignore_ascii_case("jtb")
+        {
+            Some(Self::ClipToggle)
+        } else {
+            None
+        }
+    }
+
     /// 这些日常快搜入口只需本机宿主。安装路径等诊断信息只在扩展页显示。
     pub(crate) fn is_local_shortcut(reference: &crate::plugins::PluginActionRef) -> bool {
         matches!(

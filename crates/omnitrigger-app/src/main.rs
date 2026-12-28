@@ -2024,12 +2024,9 @@ impl Workspace {
         }
         for _ in 0..8 {
             match self.panel_requests.try_recv() {
-                Ok(PanelRequest::Run(id, target)) => {
-                    // 请求提交后若面板已被再次呼出，执行截图前也先将其收起。
-                    if let Some(panel) = self.panel {
-                        let _ = panel.update(cx, |view, window, _| view.hide(window));
-                    }
-                    self.run_panel_action(id, target, cx);
+                Ok(PanelRequest::Run(binding, target, generation)) => {
+                    // 面板入队时已同步收起。队列里的旧点击不能再次隐藏后来呼出的面板。
+                    self.run_panel_action(&binding, target, generation, cx);
                     changed = true;
                 }
                 Ok(PanelRequest::Direct(action, target, generation)) => {
@@ -2831,6 +2828,7 @@ impl Workspace {
                 };
                 PanelItem {
                     id,
+                    binding: binding.clone(),
                     scope: trigger_panel::scope_label(binding),
                     title: binding.message.clone(),
                     caps: caps_for(&binding.spec),
@@ -2848,6 +2846,8 @@ impl Workspace {
     fn panel_context(&self, target: PanelTarget) -> PanelContext {
         PanelContext {
             listener: self.listener(),
+            generation: self.panel_show_generation,
+            direct_queries: !self.test_data && !self.mode.history_only(),
             direct: self.panel_direct_buttons(&target),
             shortcuts: self
                 .triggers
@@ -3419,15 +3419,33 @@ impl Workspace {
         }
     }
 
-    fn run_panel_action(&mut self, id: u64, target: PanelTarget, cx: &mut Context<Self>) {
-        let Some(binding) = self.binding(id) else {
+    fn run_panel_action(
+        &mut self,
+        binding: &Binding,
+        target: PanelTarget,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if !panel_direct::claim(&mut self.panel_show_generation, generation) {
             return;
-        };
-        let checked = if target.matches(&binding.spec) {
-            target.check_window()
-        } else {
-            Err("面板打开后动作的应用范围已更改，请重新呼出面板。".to_owned())
-        };
+        }
+        let id = binding.spec.id;
+        if !panel_direct::binding_matches(self.binding(id), binding, &target) {
+            // 编号可能已经指向另一个动作，不能向它写入旧请求的错误或运行记录。
+            self.show_toast(
+                Vec::new(),
+                "面板动作或应用范围已变化，请重新呼出面板。".into(),
+                HitSource::Panel,
+                cx,
+            );
+            return;
+        }
+        let checked = target.check_window().and_then(|window| {
+            if let Some(original) = target.original {
+                original.ensure_foreground()?;
+            }
+            Ok(window)
+        });
         match checked {
             Ok(window) => self.fire_at(id, HitSource::Panel, None, Some(window), cx),
             Err(reason) => {

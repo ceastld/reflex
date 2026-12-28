@@ -43,17 +43,17 @@ impl EaClipShortcuts {
         query: &str,
     ) -> Option<&'a SearchAction> {
         let verb = match query {
-            "剪贴板" | "剪贴板历史" | "切换剪贴板历史" | "jtb" if self.clipboard => {
-                Verb::ClipToggle
-            }
-            "文件菜单" | "wjcd" if self.files => Verb::FileMenu,
             "收藏网页链接" | "wysc" if self.page_link => Verb::SavePageLink,
             "收藏选中网址" | "xzlj" if self.selected_link => Verb::SaveSelectedLink,
             "复制选区收藏" | "fzsc" if self.copy_draft => Verb::CollectCopy,
             "新建笔记" | "xjbj" if self.new_note => Verb::NewNote,
             "搜索收藏" | "sssc" if self.search_favorites => Verb::SearchFavorites,
             "打开收藏" | "dksc" if self.open_favorites => Verb::OpenFavorites,
-            _ => return None,
+            _ => Verb::panel_query(query).filter(|verb| match verb {
+                Verb::FileMenu => self.files,
+                Verb::ClipToggle => self.clipboard,
+                _ => false,
+            })?,
         };
         let wanted = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
         actions.iter().find(|entry| entry.action == wanted)
@@ -373,6 +373,55 @@ mod tests {
             if query == "剪贴板" {
                 assert_eq!(items[1], Destination::Page(Page::TextHistory));
             }
+        }
+    }
+
+    #[test]
+    fn panel_queries_share_only_the_two_exact_daily_shortcuts() {
+        let mut plugins = Plugins::default();
+        plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
+        let index = shortcut_index(&plugins, false);
+        for (query, verb) in [
+            ("\u{3000}文件菜单 ", Verb::FileMenu),
+            (" WjCd\t", Verb::FileMenu),
+            ("剪贴板", Verb::ClipToggle),
+            (" 剪贴板历史", Verb::ClipToggle),
+            ("切换剪贴板历史 ", Verb::ClipToggle),
+            ("\tJtB\u{3000}", Verb::ClipToggle),
+        ] {
+            assert_eq!(Verb::panel_query(query), Some(verb));
+            assert!(matches!(&destinations(&index, query)[0],
+                Destination::RunAction { action, .. }
+                    if action.as_ref() == &ActionSpec::Plugin(PluginActionRef::eaclip(verb))));
+        }
+        for query in [
+            "",
+            "  ",
+            "文件",
+            "剪贴",
+            "打开文件菜单",
+            "剪贴板查看器",
+            "剪贴板 历史",
+            "wjc",
+            "jtbx",
+            "wjcd 1",
+            "动作：jtb",
+            "新建笔记",
+            "xjbj",
+            "fzsc",
+            "聚合搜索",
+        ] {
+            assert_eq!(Verb::panel_query(query), None, "{query}");
+        }
+        for (allowed, enabled, disabled) in [
+            (Verb::ClipToggle, "jtb", "wjcd"),
+            (Verb::FileMenu, "wjcd", "jtb"),
+        ] {
+            let shortcuts = EaClipShortcuts::new(false, |reference| {
+                Verb::from_reference(reference).filter(|verb| *verb == allowed)
+            });
+            assert!(shortcuts.find(&index.actions, enabled).is_some());
+            assert!(shortcuts.find(&index.actions, disabled).is_none());
         }
     }
 
