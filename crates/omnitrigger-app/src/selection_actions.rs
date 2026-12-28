@@ -21,6 +21,8 @@ use std::{
 pub(crate) const DEFAULT_SEARCH: &str = "https://www.google.com/search?q=%s";
 const ORIGINAL: &str = "无法确认原窗口，请在选中文字的窗口中重新触发。";
 pub(crate) const TOO_MANY_FILES: &str = "选择过多或路径过长，请减少选择后重试。";
+pub(crate) const FILES_REQUIRED: &str = "请选择具有文件系统路径的文件或文件夹。";
+pub(crate) const DESKTOP_UNCONFIRMED: &str = "无法确认桌面选区，请保持桌面在前台并重新选择。";
 
 /// 只用于填写搜索模板。轮盘仍保存完整网址，自定义参数不按主机名归并。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -143,28 +145,60 @@ pub(crate) fn read_text(
         .ok_or_else(|| "未获得完整选区，已取消操作。".into())
 }
 
-/// None 表示并非资源管理器窗口。空数组表示已核实资源管理器没有选中项。
+#[derive(Clone, Copy)]
+pub(crate) enum FileUse {
+    Search,
+    FileMenu,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FileSource {
+    Folder,
+    Desktop,
+}
+
+fn file_source(
+    usage: FileUse,
+    process: &str,
+    role: omnitrigger_core::WindowRole,
+) -> Result<Option<FileSource>, &'static str> {
+    use omnitrigger_core::WindowRole;
+    // Desktop 也包含第三方桌面工具，不能据此去读另一个窗口的选区。
+    if !process.eq_ignore_ascii_case("explorer.exe") {
+        return Ok(None);
+    }
+    match (usage, role) {
+        (_, WindowRole::Application) => Ok(Some(FileSource::Folder)),
+        (FileUse::FileMenu, WindowRole::Desktop) => Ok(Some(FileSource::Desktop)),
+        (FileUse::FileMenu, WindowRole::Unknown) => Err("无法确认文件菜单的原窗口。"),
+        _ => Ok(None),
+    }
+}
+
+/// None 表示该入口不读取这个窗口。空数组表示已核实没有选中项。
 pub(crate) fn read_files(
     target: &ScriptTarget,
     token: &CancellationToken,
+    usage: FileUse,
 ) -> Result<Option<Vec<String>>, String> {
+    use crate::explorer_context_helper;
     let info = target.info().map_err(|_| ORIGINAL)?;
     if !info.is_foreground {
         return Err(ORIGINAL.into());
     }
-    if info.window_role != omnitrigger_core::WindowRole::Application
-        || !info.process_name.eq_ignore_ascii_case("explorer.exe")
-    {
+    let Some(source) = file_source(usage, &info.process_name, info.window_role)? else {
         return Ok(None);
+    };
+    let mut result = match source {
+        FileSource::Folder => explorer_context_helper::read(target, token, None),
+        FileSource::Desktop => explorer_context_helper::read_desktop_file_menu(target, token),
     }
-    let mut result =
-        crate::explorer_context_helper::read(target, token, None).map_err(|e| {
-            match e.code.as_str() {
-                "selection_too_large" => TOO_MANY_FILES,
-                "unsupported_item" => "请选择具有文件系统路径的文件或文件夹。",
-                _ => "无法确认资源管理器的选区，请保持原窗口和选区后重试。",
-            }
-        })?;
+    .map_err(|e| match e.code.as_str() {
+        "selection_too_large" => TOO_MANY_FILES,
+        "unsupported_item" => FILES_REQUIRED,
+        _ if source == FileSource::Desktop => DESKTOP_UNCONFIRMED,
+        _ => "无法确认资源管理器的选区，请保持原窗口和选区后重试。",
+    })?;
     serde_json::from_value(result["selectedPaths"].take())
         .map(Some)
         .map_err(|_| "无法确认完整的文件选区。".into())
@@ -251,7 +285,7 @@ fn execute(
     check_original(&target, token)?;
     match action {
         SelectionAction::SearchOrOpenFile { url } => {
-            let destination = match read_files(&target, token)? {
+            let destination = match read_files(&target, token, FileUse::Search)? {
                 None => search::resolve(&read_text(&target, token)?, &url)?,
                 Some(paths) => {
                     let [path] = paths.as_slice() else {
@@ -449,6 +483,28 @@ mod tests {
     use super::*;
     use crate::ActionSpec;
     use serde_json::json;
+
+    #[test]
+    fn only_file_menu_reads_native_desktop_and_never_guesses_an_unknown_shell_window() {
+        use omnitrigger_core::WindowRole::{Application, Desktop, Taskbar, Unknown};
+        use FileUse::{FileMenu, Search};
+        for usage in [FileMenu, Search] {
+            assert_eq!(
+                file_source(usage, "Explorer.EXE", Application),
+                Ok(Some(FileSource::Folder))
+            );
+            assert_eq!(file_source(usage, "explorer.exe", Taskbar), Ok(None));
+            assert_eq!(file_source(usage, "desktopmgr.exe", Desktop), Ok(None));
+            assert_eq!(file_source(usage, "chrome.exe", Application), Ok(None));
+        }
+        assert_eq!(
+            file_source(FileMenu, "Explorer.EXE", Desktop),
+            Ok(Some(FileSource::Desktop))
+        );
+        assert!(file_source(FileMenu, "explorer.exe", Unknown).is_err());
+        assert_eq!(file_source(Search, "explorer.exe", Desktop), Ok(None));
+        assert_eq!(file_source(Search, "explorer.exe", Unknown), Ok(None));
+    }
 
     #[test]
     fn strict_actions_round_trip_without_captured_text_or_an_implicit_target() {

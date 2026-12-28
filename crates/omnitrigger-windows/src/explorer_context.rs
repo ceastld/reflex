@@ -527,6 +527,22 @@ mod failure_stage {
     }
 }
 
+// 角色还涵盖第三方桌面和部分子控件。只有系统 Shell 本身的桌面根可读取文件菜单选区。
+#[cfg(any(windows, test))]
+fn native_desktop_root(
+    process: &str,
+    class: &str,
+    role: omnitrigger_core::WindowRole,
+    pid: u32,
+    shell_pid: u32,
+) -> bool {
+    pid != 0
+        && pid == shell_pid
+        && process.eq_ignore_ascii_case("explorer.exe")
+        && role == omnitrigger_core::WindowRole::Desktop
+        && (class.eq_ignore_ascii_case("Progman") || class.eq_ignore_ascii_case("WorkerW"))
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -548,14 +564,46 @@ mod platform {
                 Shell::{
                     IFolderView2, ILGetSize, IPersistFolder2, IShellBrowser, IShellItem,
                     IShellView, IShellWindows, IWebBrowser2, SHCreateItemFromIDList,
-                    SID_STopLevelBrowser, ShellWindows, SIGDN_FILESYSPATH, SVGIO_SELECTION,
+                    SID_STopLevelBrowser, ShellWindows, CSIDL_DESKTOP, SIGDN_FILESYSPATH,
+                    SVGIO_SELECTION, SWC_DESKTOP, SWFO_NEEDDISPATCH,
                 },
                 WindowsAndMessaging::{
-                    GetAncestor, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, GA_ROOT,
+                    GetAncestor, GetClassNameW, GetShellWindow, GetWindowThreadProcessId,
+                    IsWindowVisible, GA_ROOT,
                 },
             },
         },
     };
+    #[derive(Clone, Copy)]
+    enum Source {
+        Explorer,
+        DesktopFileMenu,
+    }
+
+    fn check_desktop_root(
+        root: HWND,
+        pid: u32,
+        process: &str,
+        class: &str,
+    ) -> Result<(), ExplorerReadError> {
+        let shell = unsafe { GetShellWindow() };
+        let mut shell_pid = 0;
+        if shell.0.is_null()
+            || unsafe { GetWindowThreadProcessId(shell, Some(&mut shell_pid)) } == 0
+            || unsafe { GetAncestor(root, GA_ROOT) } != root
+            || !native_desktop_root(
+                process,
+                class,
+                crate::window_context::role(root, pid, process),
+                pid,
+                shell_pid,
+            )
+        {
+            return Err(ExplorerReadError::UnsupportedTarget);
+        }
+        Ok(())
+    }
+
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -622,6 +670,44 @@ mod platform {
         }
         Ok(visible.then_some(hwnd))
     }
+    fn desktop_view(
+        windows: &IShellWindows,
+        guard: &mut impl FnMut() -> Result<(), ExplorerReadError>,
+    ) -> Result<IShellView, ExplorerReadError> {
+        let location = VARIANT::from(CSIDL_DESKTOP as i32);
+        let mut dispatch_hwnd = 0;
+        let dispatch = provider(guard, || unsafe {
+            windows.FindWindowSW(
+                &location,
+                &VARIANT::default(),
+                SWC_DESKTOP,
+                &mut dispatch_hwnd,
+                SWFO_NEEDDISPATCH,
+            )
+        })?;
+        let services: IServiceProvider = provider(guard, || dispatch.cast())?;
+        let browser: IShellBrowser = provider(guard, || unsafe {
+            services.QueryService(&SID_STopLevelBrowser)
+        })?;
+        provider(guard, || unsafe { browser.QueryActiveShellView() })
+    }
+
+    fn bind_desktop(
+        windows: &IShellWindows,
+        root: HWND,
+        pid: u32,
+        guard: &mut impl FnMut() -> Result<(), ExplorerReadError>,
+    ) -> Result<(HWND, IShellView, IFolderView2, IUnknown), ExplorerReadError> {
+        let view = desktop_view(windows, guard)?;
+        // Shell 的自动化对象和图标视图可能分属 Progman、WorkerW。
+        // 只以真实可见视图的完整 HWND、根窗口和进程核验原前台。
+        let hwnd =
+            visible_view(&view, root, pid, guard)?.ok_or(ExplorerReadError::UnsupportedTarget)?;
+        let folder = provider(guard, || view.cast())?;
+        let identity = provider(guard, || view.cast())?;
+        Ok((hwnd, view, folder, identity))
+    }
+
     fn bind(
         windows: &IShellWindows,
         root: HWND,
@@ -683,13 +769,10 @@ mod platform {
                 && self.value == other.value
         }
     }
-    fn snapshot(
-        windows: &IShellWindows,
-        root: HWND,
-        pid: u32,
+    fn folder_context(
+        folder: &IFolderView2,
         guard: &mut impl FnMut() -> Result<(), ExplorerReadError>,
-    ) -> Result<Snapshot, ExplorerReadError> {
-        let (view_hwnd, view, folder, identity) = bind(windows, root, pid, guard)?;
+    ) -> Result<(Vec<u8>, Option<String>), ExplorerReadError> {
         let persist: IPersistFolder2 = provider(guard, || unsafe { folder.GetFolder() })?;
         let pidl = provider(guard, || unsafe { persist.GetCurFolder() })?;
         let _pidl_memory = TaskMem(pidl.cast());
@@ -703,6 +786,25 @@ mod platform {
         let folder_id = unsafe { std::slice::from_raw_parts(pidl.cast::<u8>(), size) }.to_vec();
         let current: IShellItem = provider(guard, || unsafe { SHCreateItemFromIDList(pidl) })?;
         let current_directory = path(&current, guard)?;
+        Ok((folder_id, current_directory))
+    }
+
+    fn snapshot(
+        windows: &IShellWindows,
+        source: Source,
+        root: HWND,
+        pid: u32,
+        guard: &mut impl FnMut() -> Result<(), ExplorerReadError>,
+    ) -> Result<Snapshot, ExplorerReadError> {
+        let (view_hwnd, view, folder, identity) = match source {
+            Source::Explorer => bind(windows, root, pid, guard)?,
+            Source::DesktopFileMenu => bind_desktop(windows, root, pid, guard)?,
+        };
+        let (folder_id, current_directory) = match source {
+            Source::Explorer => folder_context(&folder, guard)?,
+            // 每次均按 SWC_DESKTOP 重新绑定同一虚拟根，不解析任何实体桌面目录。
+            Source::DesktopFileMenu => (Vec::new(), None),
+        };
         let count = provider(guard, || unsafe { folder.ItemCount(SVGIO_SELECTION) })?;
         if count < 0 {
             return Err(ExplorerReadError::InvalidResponse);
@@ -905,6 +1007,22 @@ mod platform {
             &self,
             deadline: Instant,
         ) -> Result<ExplorerContextSnapshot, ExplorerReadError> {
+            self.read_shell_context_if(deadline, Source::Explorer)
+        }
+
+        /// 仅供文件菜单的受控 helper 使用。要求原生桌面仍是前台，只返回所选文件系统路径。
+        pub fn read_desktop_file_menu_if(
+            &self,
+            deadline: Instant,
+        ) -> Result<ExplorerContextSnapshot, ExplorerReadError> {
+            self.read_shell_context_if(deadline, Source::DesktopFileMenu)
+        }
+
+        fn read_shell_context_if(
+            &self,
+            deadline: Instant,
+            source: Source,
+        ) -> Result<ExplorerContextSnapshot, ExplorerReadError> {
             let mut guard = || {
                 if Instant::now() >= deadline {
                     return Err(ExplorerReadError::Timeout);
@@ -934,8 +1052,12 @@ mod platform {
             let length = unsafe { GetClassNameW(root, &mut class) };
             let class = String::from_utf16(&class[..length.max(0) as usize])
                 .map_err(|_| ExplorerReadError::InvalidResponse)?;
-            if class != "CabinetWClass" && class != "ExploreWClass" {
-                return Err(ExplorerReadError::UnsupportedTarget);
+            match source {
+                Source::Explorer if class == "CabinetWClass" || class == "ExploreWClass" => {}
+                Source::Explorer => return Err(ExplorerReadError::UnsupportedTarget),
+                Source::DesktopFileMenu => {
+                    check_desktop_root(root, target.process_id, &process_name, &class)?;
+                }
             }
             guard()?;
             unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
@@ -945,8 +1067,8 @@ mod platform {
             let windows: IShellWindows = provider(&mut guard, || unsafe {
                 CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)
             })?;
-            let first = snapshot(&windows, root, target.process_id, &mut guard)?;
-            let second = snapshot(&windows, root, target.process_id, &mut guard)?;
+            let first = snapshot(&windows, source, root, target.process_id, &mut guard)?;
+            let second = snapshot(&windows, source, root, target.process_id, &mut guard)?;
             guard()?;
             if !first.agrees_with(&second) {
                 return Err(ExplorerReadError::SelectionChanged);
@@ -1007,11 +1129,79 @@ mod platform {
             })
         }
     }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "只读核验原生桌面 Shell 视图，不读选区、目录或激活窗口"]
+    fn desktop_file_menu_resolves_native_shell_view_without_selection() {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+            .ok()
+            .unwrap();
+        let _apartment = Apartment;
+        let windows: IShellWindows =
+            unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_ALL) }.unwrap();
+        let mut guard = || Ok(());
+        let view = desktop_view(&windows, &mut guard).unwrap();
+        let hwnd = unsafe { view.GetWindow() }.unwrap();
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        let mut pid = 0;
+        assert_ne!(unsafe { GetWindowThreadProcessId(root, Some(&mut pid)) }, 0);
+        let process =
+            crate::shortcut_target_process(crate::ShortcutTarget(root.0 as isize)).unwrap();
+        let mut class = [0u16; 128];
+        let length = unsafe { GetClassNameW(root, &mut class) };
+        assert!(length > 0);
+        let class = String::from_utf16(&class[..length as usize]).unwrap();
+        check_desktop_root(root, pid, &process, &class).unwrap();
+
+        let first = bind_desktop(&windows, root, pid, &mut guard).unwrap();
+        let second = bind_desktop(&windows, root, pid, &mut guard).unwrap();
+        assert_eq!(first.0, hwnd);
+        assert_eq!(second.0, hwnd);
+        assert_eq!(first.3.as_raw(), second.3.as_raw());
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use omnitrigger_core::WindowRole;
+
+    #[test]
+    fn desktop_file_menu_requires_native_root_and_shell_process_identity() {
+        let accepts = |process, class, pid, shell_pid| {
+            native_desktop_root(process, class, WindowRole::Desktop, pid, shell_pid)
+        };
+        for class in ["Progman", "WorkerW", "workerw"] {
+            assert!(accepts("Explorer.EXE", class, 19, 19));
+            assert!(!accepts("coodesker.exe", class, 19, 19));
+            assert!(!accepts("explorer.exe", class, 19, 21));
+            assert!(!accepts("explorer.exe", class, 0, 0));
+        }
+        for class in [
+            "Shell_TrayWnd",
+            "CabinetWClass",
+            "ExploreWClass",
+            "SysListView32",
+            "WorkerWChild",
+        ] {
+            assert!(!accepts("explorer.exe", class, 19, 19));
+        }
+        for role in [
+            WindowRole::Application,
+            WindowRole::Taskbar,
+            WindowRole::Unknown,
+        ] {
+            assert!(!native_desktop_root(
+                "explorer.exe",
+                "Progman",
+                role,
+                19,
+                19
+            ));
+        }
+    }
+
     #[test]
     fn real_validator_empty_virtual_directory_and_complete_paths() {
         let empty = ExplorerContextSnapshot {

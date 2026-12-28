@@ -21,10 +21,16 @@ struct Request {
     target: Value,
     #[serde(
         default,
-        deserialize_with = "explicit_selection_failure_stage",
+        deserialize_with = "explicit_true",
         skip_serializing_if = "is_false"
     )]
     selection_failure_stage: bool,
+    #[serde(
+        default,
+        deserialize_with = "explicit_true",
+        skip_serializing_if = "is_false"
+    )]
+    desktop_file_menu: bool,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
@@ -127,6 +133,25 @@ pub(crate) fn read(
     token: &CancellationToken,
     deadline: Option<Instant>,
 ) -> Result<Value, ActionError> {
+    read_context(target, token, deadline, false)
+}
+
+/// 仅供内置文件菜单读取原桌面选区，不向脚本开放，也不回退到资源管理器。
+#[cfg(windows)]
+pub(crate) fn read_desktop_file_menu(
+    target: &omnitrigger_windows::ScriptTarget,
+    token: &CancellationToken,
+) -> Result<Value, ActionError> {
+    read_context(target, token, None, true)
+}
+
+#[cfg(windows)]
+fn read_context(
+    target: &omnitrigger_windows::ScriptTarget,
+    token: &CancellationToken,
+    deadline: Option<Instant>,
+    desktop_file_menu: bool,
+) -> Result<Value, ActionError> {
     let (captured, expected, end) = crate::read_once_helper::capture(
         target,
         token,
@@ -134,22 +159,42 @@ pub(crate) fn read(
         FLAG,
         "explorer",
         fault,
-        |target, budget_ms| json!({"v":1,"budget_ms":budget_ms,"target":target}),
+        |target, budget_ms| {
+            let mut request = json!({"v":1,"budget_ms":budget_ms,"target":target});
+            if desktop_file_menu {
+                request["desktop_file_menu"] = json!(true);
+            }
+            request
+        },
     )?;
-    let value = decode(captured, &expected)?;
+    let value = if desktop_file_menu {
+        decode_desktop_file_menu(captured, &expected)?
+    } else {
+        decode(captured, &expected)?
+    };
     crate::read_once_helper::check_live(target, token, end).map_err(fault)?;
+    Ok(value)
+}
+
+#[cfg(any(windows, test))]
+fn decode_desktop_file_menu(
+    captured: omnitrigger_windows::ProcessCaptureResult,
+    expected: &Value,
+) -> Result<Value, ActionError> {
+    let value = decode(captured, expected)?;
+    if value.get("currentDirectory") != Some(&Value::Null) {
+        return Err(fault("invalid_response"));
+    }
     Ok(value)
 }
 #[cfg(any(windows, test))]
 const SELECTION_FAILURE_STAGE: &str = "selection_unavailable_after_directory";
-fn explicit_selection_failure_stage<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
+fn explicit_true<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
     if bool::deserialize(deserializer)? {
         Ok(true)
     } else {
         Err(serde::de::Error::custom(
-            "selection_failure_stage 只允许 true；默认应省略",
+            "辅助进程选项只允许 true；默认应省略",
         ))
     }
 }
@@ -225,7 +270,10 @@ fn parse(args: &[String]) -> Option<Result<Request, ()>> {
         serde_json::from_str::<Request>(&args[2])
             .map_err(|_| ())
             .and_then(|r| {
-                if r.v == 1 && (1..=MAX_MS as u32).contains(&r.budget_ms) {
+                if r.v == 1
+                    && (1..=MAX_MS as u32).contains(&r.budget_ms)
+                    && !(r.desktop_file_menu && r.selection_failure_stage)
+                {
                     Ok(r)
                 } else {
                     Err(())
@@ -268,12 +316,17 @@ fn child(request: Request) -> Reply {
         return fail("target_changed");
     };
     let deadline = Instant::now() + Duration::from_millis(budget);
-    let result = if request.selection_failure_stage {
+    let result = if request.desktop_file_menu {
+        target.read_desktop_file_menu_if(deadline)
+    } else if request.selection_failure_stage {
         target.read_explorer_context_with_selection_failure_stage_if(deadline)
     } else {
         target.read_explorer_context_if(deadline)
     };
     match result {
+        Ok(value) if request.desktop_file_menu && value.current_directory.is_some() => {
+            fail("invalid_response")
+        }
         Ok(value) => Reply::Ok {
             v: 1,
             target: request.target,
@@ -326,6 +379,87 @@ mod tests {
     fn reply(paths: Value) -> Value {
         json!({"status":"ok","v":1,"target":expected(),"current_directory":null,"selected_paths":paths})
     }
+    #[test]
+    fn desktop_menu_is_a_private_exclusive_true_only_request() {
+        let parse_request =
+            |value: &Value| parse(&["self.exe".into(), FLAG.into(), value.to_string()]).unwrap();
+        let request =
+            json!({"v":1,"target":expected(),"budget_ms":MAX_MS,"desktop_file_menu":true});
+        let parsed = parse_request(&request).unwrap();
+        assert!(parsed.desktop_file_menu && !parsed.selection_failure_stage);
+        assert_eq!(serde_json::to_value(parsed).unwrap(), request);
+        for value in [
+            json!(false),
+            json!(null),
+            json!(1),
+            json!("true"),
+            json!({}),
+        ] {
+            let mut bad = request.clone();
+            bad["desktop_file_menu"] = value;
+            assert!(parse_request(&bad).is_err());
+        }
+        for (key, value) in [
+            ("selection_failure_stage", json!(true)),
+            ("budget_ms", json!(0)),
+            ("budget_ms", json!(MAX_MS + 1)),
+        ] {
+            let mut bad = request.clone();
+            bad[key] = value;
+            assert!(parse_request(&bad).is_err());
+        }
+        for params in [
+            json!({"desktop_file_menu":true}),
+            json!({"desktop_file_menu":true,"selection_failure_stage":true}),
+        ] {
+            assert_eq!(options(params).unwrap_err().code, "invalid_input");
+        }
+    }
+
+    #[test]
+    fn desktop_menu_accepts_only_a_verified_selection_with_explicit_null_directory() {
+        let desktop = |value| decode_desktop_file_menu(captured(value), &expected());
+        let mut paths = (0..32)
+            .map(|i| format!(r"D:\fixture\{i}.txt"))
+            .collect::<Vec<_>>();
+        for selected in [json!([]), json!(paths)] {
+            assert_eq!(
+                desktop(reply(selected.clone())).unwrap(),
+                json!({"currentDirectory": null, "selectedPaths":selected})
+            );
+        }
+        paths.push(r"D:\fixture\extra.txt".into());
+        assert_eq!(
+            desktop(reply(json!(paths))).unwrap_err().code,
+            "selection_too_large"
+        );
+
+        let mut directory = reply(json!([]));
+        directory["current_directory"] = json!(r"D:\fixture");
+        assert!(decode(captured(directory.clone()), &expected()).is_ok());
+        let mut missing = reply(json!([]));
+        missing.as_object_mut().unwrap().remove("current_directory");
+        let mut stale = reply(json!([]));
+        stale["target"]["thread_id"] = json!(12);
+        let stage = json!({"v":1,"status":"error","code":SELECTION_FAILURE_STAGE});
+        for invalid in [directory, missing, stale, stage] {
+            assert_eq!(desktop(invalid).unwrap_err().code, "invalid_response");
+        }
+        for code in ["unsupported_target", "selection_unavailable", "timeout"] {
+            let error = desktop(json!({"v":1,"status":"error","code":code})).unwrap_err();
+            assert_eq!(error.code, code);
+            assert_eq!(error.effect_state.as_deref(), Some("not_started"));
+        }
+        let mut failed = captured(reply(json!([])));
+        failed.code = 1;
+        assert_eq!(
+            decode_desktop_file_menu(failed, &expected())
+                .unwrap_err()
+                .code,
+            "explorer_helper_failed"
+        );
+    }
+
     #[test]
     fn real_decoder_empty_selection_does_not_invent_current_directory() {
         assert_eq!(

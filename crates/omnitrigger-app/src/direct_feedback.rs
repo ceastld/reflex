@@ -202,6 +202,10 @@ fn host_hint(verb: Verb, error: &str) -> &'static str {
         eaclip::ACCESS_DENIED => "请检查 EaClip 的本机访问权限。",
         eaclip::INCOMPATIBLE => "请检查 EaClip 版本是否支持这个动作。",
         eaclip::PATH_DELIMITER => "路径含分号或末尾空白，未提交。",
+        crate::selection_actions::FILES_REQUIRED => crate::selection_actions::FILES_REQUIRED,
+        crate::selection_actions::DESKTOP_UNCONFIRMED => {
+            crate::selection_actions::DESKTOP_UNCONFIRMED
+        }
         eaclip::PATHS_INVALID | crate::selection_actions::TOO_MANY_FILES => {
             "请减少选中的文件或缩短路径。"
         }

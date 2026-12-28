@@ -482,6 +482,7 @@ pub(crate) fn invoke(verb: Verb, target: ScriptTarget) -> Result<(), String> {
             let paths = crate::selection_actions::read_files(
                 &target,
                 &omnitrigger_actions::CancellationToken::new(),
+                crate::selection_actions::FileUse::FileMenu,
             )?;
             file_menu_request(hwnd, paths.unwrap_or_default())?
         } else {

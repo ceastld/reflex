@@ -134,6 +134,20 @@ fn unknown_partial_and_untrusted_failures_use_only_fixed_hints() {
 }
 
 #[test]
+fn desktop_menu_failure_reports_a_fixed_reason_once_without_paths() {
+    let mut pending = Pending::default();
+    for (error, hint) in [
+        (crate::selection_actions::FILES_REQUIRED, "文件系统路径"),
+        (crate::selection_actions::DESKTOP_UNCONFIRMED, "桌面选区"),
+    ] {
+        pending.host_accepted(1, 12, Verb::FileMenu, Wheel);
+        let event = host(1, 12, HostReply(Err(error.into())));
+        check(pending.host_reply(&event).unwrap(), Wheel, "文件菜单", hint);
+        assert!(pending.host_reply(&event).is_none());
+    }
+}
+
+#[test]
 fn immediate_notices_are_limited_to_known_direct_actions() {
     let selection = ActionSpec::Selection(SelectionAction::SearchOrOpenFile {
         url: PRIVATE.into(),

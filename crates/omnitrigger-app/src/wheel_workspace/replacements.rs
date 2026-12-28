@@ -398,7 +398,7 @@ fn eaclip_summary(verb: Verb) -> &'static str {
         Verb::NewNote => "打开 EaClip 空白文字草稿，选择收藏文件夹后手动保存",
         Verb::SearchFavorites => "在聚合搜索中只查找 EaClip 收藏",
         Verb::OpenFavorites => "打开 EaClip 收藏页并聚焦搜索框，可能沿用上次的文件夹",
-        Verb::FileMenu => "打开 EaClip 文件菜单，在资源管理器中会附带选中路径",
+        Verb::FileMenu => "打开 EaClip 文件菜单，在资源管理器或 Windows 桌面会附带选中路径",
         Verb::Bookmarks => chrome_links::BOOKMARK_HINT,
         Verb::Reopen => "按 EaClip 偏好设置中的默认方式重开",
         Verb::CollectSelection => "将选中文本交给 EaClip，核对后保存",

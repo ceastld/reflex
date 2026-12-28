@@ -81,7 +81,7 @@
       "id": "file-menu",
       "version": 1,
       "title": "文件菜单",
-      "description": "打开 EaClip 文件菜单。在资源管理器窗口中，选中路径会作为本次菜单的临时条目传给 EaClip。",
+      "description": "打开 EaClip 文件菜单。在资源管理器或 Windows 原生桌面中，选中路径会作为本次菜单的临时条目传给 EaClip。",
       "parameters": [],
       "defaultTrigger": {
         "held": [ { "kind": "key", "value": 20 } ],
