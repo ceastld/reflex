@@ -288,7 +288,10 @@ struct WheelsFile {
 
 enum SaveMode<'a> {
     Edit(Option<&'a [crate::settings::Binding]>),
-    LayoutCopy(&'a [crate::settings::Binding]),
+    LayoutCopy(
+        &'a [crate::settings::Binding],
+        Option<&'a omnitrigger_core::ExcludedApplications>,
+    ),
 }
 
 impl Default for Wheels {
@@ -409,7 +412,24 @@ impl Wheels {
             config_path,
             previous,
             loaded_scenes,
-            SaveMode::LayoutCopy(expected_bindings),
+            SaveMode::LayoutCopy(expected_bindings, None),
+        )
+    }
+
+    /// 首页按可呼出的应用推荐直连动作，保存时在同一把热键锁下复核全局黑名单。
+    pub(super) fn save_layout_copy_checked(
+        &self,
+        config_path: &Path,
+        previous: &Self,
+        loaded_scenes: &CompiledScenes,
+        expected_bindings: &[crate::settings::Binding],
+        expected_excluded: &omnitrigger_core::ExcludedApplications,
+    ) -> Result<(), String> {
+        self.save_with_mode(
+            config_path,
+            previous,
+            loaded_scenes,
+            SaveMode::LayoutCopy(expected_bindings, Some(expected_excluded)),
         )
     }
 
@@ -423,7 +443,7 @@ impl Wheels {
         self.validate()?;
         // 普通编辑仍允许删除失效场景来修复轮盘。
         let referenced: BTreeSet<_> = std::iter::once(self)
-            .chain(matches!(mode, SaveMode::LayoutCopy(_)).then_some(previous))
+            .chain(matches!(mode, SaveMode::LayoutCopy(..)).then_some(previous))
             .flat_map(|collection| &collection.wheels)
             .flat_map(|wheel| {
                 wheel
@@ -449,7 +469,7 @@ impl Wheels {
         if check_bindings {
             let current = crate::settings::load_trigger_configuration(config_path, true).map_err(
                 |error| match mode {
-                    SaveMode::LayoutCopy(_) => {
+                    SaveMode::LayoutCopy(..) => {
                         "无法核对呼出绑定和场景，布局未套用。请检查热键配置并重新载入。".to_owned()
                     }
                     SaveMode::Edit(Some(_)) => {
@@ -459,8 +479,13 @@ impl Wheels {
                 },
             )?;
             match mode {
-                SaveMode::LayoutCopy(expected) if current.bindings.as_slice() != expected => {
+                SaveMode::LayoutCopy(expected, _) if current.bindings.as_slice() != expected => {
                     return Err("热键绑定已更改，布局未套用。请重新载入后再选择。".into());
+                }
+                SaveMode::LayoutCopy(_, Some(expected))
+                    if &current.excluded_applications != expected =>
+                {
+                    return Err("全局触发器黑名单已更改，轮盘未保存。请重新载入后再核对。".into());
                 }
                 // 列表顺序决定同名候选的来源。组合和启用状态不参与候选复制。
                 SaveMode::Edit(Some(expected))
@@ -900,6 +925,46 @@ pub(super) mod tests {
         save().unwrap();
         assert_eq!(Wheels::load(&config).unwrap(), proposed);
         assert_eq!(std::fs::read(&config).unwrap(), bytes);
+    }
+
+    #[test]
+    fn checked_layout_copy_rejects_an_exclusions_only_change_before_writing_any_slot() {
+        let scratch = Scratch::new();
+        let config = scratch.bindings();
+        let mut source = json!({
+            "version": 25, "bindings": [], "excluded_applications": ["code.exe"]
+        });
+        std::fs::write(&config, source.to_string()).unwrap();
+        let loaded = crate::settings::load_trigger_configuration(&config, false).unwrap();
+        let mut baseline = Wheels::default();
+        baseline.wheels[0]
+            .copy_layout_to_application(None, "chrome.exe")
+            .unwrap();
+        let original = encode(&baseline);
+        std::fs::write(scratch.wheels(), &original).unwrap();
+        let mut proposed = baseline.clone();
+        proposed.wheels[0].app_overrides[0].slots.swap(0, 1);
+        let save = || {
+            proposed.save_layout_copy_checked(
+                &config,
+                &baseline,
+                &loaded.scenes,
+                &loaded.bindings,
+                &loaded.excluded_applications,
+            )
+        };
+
+        source["excluded_applications"] = json!(["code.exe", "chrome.exe"]);
+        let changed = source.to_string();
+        std::fs::write(&config, &changed).unwrap();
+        assert!(save().unwrap_err().contains("黑名单已更改"));
+        assert_eq!(std::fs::read_to_string(scratch.wheels()).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), changed);
+
+        source["excluded_applications"] = json!(["CODE"]);
+        std::fs::write(&config, source.to_string()).unwrap();
+        save().unwrap();
+        assert_eq!(Wheels::load(&config).unwrap(), proposed);
     }
 
     #[test]

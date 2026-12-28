@@ -143,6 +143,11 @@ impl Choice {
         }
     }
 
+    // 首页列表会重排，不能让新的轮盘或重新加载后的布局沿用上次按下的按钮。
+    fn pair_button_id(&self, generation: u64) -> gpui::SharedString {
+        format!("history-pairs-{generation}-{}", self.plan.source.id).into()
+    }
+
     // 首页只确认能完整列清范围的普通布局。多个同名格、场景或额外补位留在详细核对页。
     fn paired_layouts(&self) -> Option<String> {
         if self.pending.is_some() || self.add_chrome {
@@ -155,7 +160,18 @@ impl Choice {
                 return None;
             }
             if paired {
-                if (row.menus, row.clips) != (1, 1) {
+                // 候选只包含受支持的旧动作，同名的自定义动作也会使首页说明产生歧义。
+                let slots = match index {
+                    0 => &self.plan.source.slots,
+                    n => &self.plan.source.app_overrides[n - 1].slots,
+                };
+                let count = |label: &str| {
+                    slots
+                        .iter()
+                        .filter(|slot| slot.scene.is_none() && slot.label.trim() == label)
+                        .count()
+                };
+                if count("文件菜单") != 1 || count("剪贴板") != 1 {
                     return None;
                 }
                 let name = self.layout_name(index);
@@ -256,13 +272,17 @@ impl Workspace {
         };
         let (clips, menus) = draft.replacements();
         let enabled = self.home_idle() && self.check_history(&draft).is_ok();
+        let generation = self.wheel_generation;
         let save = small(button(
-            ("history-pairs", index),
+            draft.pair_button_id(generation),
             draft.save_label(),
             Tone::Primary,
             enabled,
         )).when(enabled, |el| {
             el.on_click(cx.listener(move |this, _, _, cx| {
+                if this.wheel_generation != generation {
+                    return;
+                }
                 this.home.notice = Some(match this.save_home_pairs(&draft, cx) {
                     Ok(()) => format!("已直连 EaClip，文件菜单 {menus} 格、剪贴板 {clips} 格。其他格子和快捷键未变。"),
                     Err(reason) => reason,

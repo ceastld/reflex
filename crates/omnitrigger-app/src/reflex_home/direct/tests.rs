@@ -328,6 +328,7 @@ impl Workspace {
         self.check_history_additions(&old, cx);
         self.check_layout_saves(cx);
         self.check_common_saves(cx);
+        self.check_chrome_review_saves(cx);
         assert_eq!(settings::load_from(&path).unwrap(), triggers);
     }
 }

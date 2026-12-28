@@ -817,6 +817,7 @@ impl Workspace {
         }
         if let Some(batch) = &self.home.wheel_batch {
             body = body.child(match batch {
+                direct::Review::Chrome(choice) => self.chrome_review(choice, cx),
                 direct::Review::Common(batch) => self.wheel_batch_review(batch, cx),
                 direct::Review::History(choice) => self.history_review(choice, cx),
             });

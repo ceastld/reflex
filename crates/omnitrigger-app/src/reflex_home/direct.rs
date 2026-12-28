@@ -6,6 +6,7 @@ use crate::{
 };
 use gpui::{div, prelude::*, px, Context, Div};
 
+mod chrome;
 mod common;
 mod history;
 mod layout;
@@ -14,6 +15,7 @@ mod tests;
 use std::rc::Rc;
 
 pub(super) enum Review {
+    Chrome(Rc<chrome::Choice>),
     Common(Rc<common::Batch>),
     History(Rc<history::Choice>),
 }
@@ -238,11 +240,12 @@ impl Workspace {
                 }
             }
         }
-        next.save_layout_copy(
+        next.save_layout_copy_checked(
             &settings::path(),
             &self.wheels,
             &self.wheel_scenes,
             self.triggers.bindings(),
+            self.excluded_applications.saved(),
         )?;
         self.replace_wheels(next, cx);
         self.sync_bindings();

@@ -208,7 +208,26 @@ impl Workspace {
                 count += 1;
                 section = section.child(self.history_row(plan, count, None, cx));
             }
+            let chrome = self.chrome_review_entry(wheel, count, cx);
+            let unified = chrome.is_some();
+            if let Some(row) = chrome {
+                count += 1;
+                section = section.child(row);
+            }
             for target in [Target::Chrome, Target::ChromeLink, Target::Desktop] {
+                // 待保存的快捷键方案仍可使用原有独立入口；日常首页由 Chrome 核对页统一处理。
+                if target != Target::Desktop
+                    && (unified
+                        || self.home.draft.is_none()
+                        || crate::wheel_workspace::chrome_picker::history_trigger(
+                            self.triggers.bindings(),
+                            self.excluded_applications.saved(),
+                            &wheel.id,
+                        )
+                        .is_none())
+                {
+                    continue;
+                }
                 let Some(plan) = LayoutPlan::new(wheel, target) else {
                     continue;
                 };

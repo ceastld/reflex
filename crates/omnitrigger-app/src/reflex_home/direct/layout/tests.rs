@@ -284,7 +284,9 @@ impl Workspace {
         expected.wheels[0].app_overrides[CHROME].slots[6].action = direct(Verb::SavePageLink);
         assert_eq!(self.wheels, expected);
         assert_eq!(Wheels::load(&path).unwrap(), expected);
-        assert!(self.home_wheel_routes(cx).is_none());
+        // 旧调用全部换完后，仍可单独将菜单和剪贴板补到 Chrome 空位。
+        let missing = crate::wheel_workspace::chrome_picker::history_additions(&expected.wheels[0]);
+        assert_eq!(self.home_wheel_routes(cx).is_some(), !missing.is_empty());
         self.browser_connector_ui.simulate_installed(false);
     }
 }

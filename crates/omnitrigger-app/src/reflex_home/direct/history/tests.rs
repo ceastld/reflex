@@ -106,6 +106,50 @@ fn home_confirm_lists_only_paired_ordinary_layouts_and_never_adds_slots() {
 }
 
 #[test]
+fn ambiguous_ordinary_names_require_details_even_for_unrelated_actions() {
+    let old = clipboard(json!({}));
+    for (app, extra) in [
+        (false, slot(" 文件菜单　", plugin(Verb::FileMenu))),
+        (true, slot("剪贴板", ActionSpec::Notification)),
+    ] {
+        let mut source = wheel(&old);
+        source
+            .copy_layout_to_application(None, "Chrome.exe")
+            .unwrap();
+        if app {
+            source.app_overrides[0].slots.push(extra.clone());
+        } else {
+            source.slots.push(extra.clone());
+        }
+        source.validate().unwrap();
+        let choice = Choice::new(Plan::new(&source, &old).unwrap(), None);
+        assert_eq!(choice.counts(), (2, 2));
+        assert!(choice.paired_layouts().is_none());
+        // 详细核对仍可替换原候选，并保留同名的其他动作。
+        choice.apply(&mut source, &old).unwrap();
+        let slots = if app {
+            &source.app_overrides[0].slots
+        } else {
+            &source.slots
+        };
+        assert_eq!(slots[2], extra);
+    }
+}
+
+#[test]
+fn home_pair_button_tracks_the_wheel_and_loaded_snapshot_without_parameters() {
+    let old = clipboard(json!({"dataRoot":"PRIVATE"}));
+    let mut source = wheel(&old);
+    let choice = |wheel: &WheelDefinition| Choice::new(Plan::new(wheel, &old).unwrap(), None);
+    let id = choice(&source).pair_button_id(4);
+    assert!(!id.contains("PRIVATE"));
+    assert_eq!(id, choice(&source).pair_button_id(4));
+    assert_ne!(id, choice(&source).pair_button_id(5));
+    source.id = "another-wheel".into();
+    assert_ne!(id, choice(&source).pair_button_id(4));
+}
+
+#[test]
 fn chrome_supplement_and_replacements_share_one_review_without_moving_the_original_slots() {
     let old = clipboard(json!({}));
     let source = crowded_layout(&old);
@@ -253,6 +297,15 @@ fn ordinary_layout_toggles_ignore_scene_pairs_at_the_same_positions() {
         .copy_layout_to_application(None, "Chrome.EXE")
         .unwrap();
     source.app_overrides[0].slots[1].label = "自定义".into();
+    source.app_overrides[0].slots.push(WheelSlot {
+        position: Some(WheelPosition {
+            ring: 1,
+            sector: 2,
+            sectors: 8,
+            half_step: true,
+        }),
+        ..slot(" 剪贴板 ", ActionSpec::Notification)
+    });
     let mut choice = Choice::new(Plan::new(&source, &old).unwrap(), None);
     assert_eq!(choice.counts(), (1, 1));
     assert_eq!(choice.paired_layouts().as_deref(), Some("通用"));
