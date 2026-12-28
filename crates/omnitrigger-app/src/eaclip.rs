@@ -90,6 +90,7 @@ impl Verb {
             Some(
                 Self::FileMenu
                     | Self::ClipToggle
+                    | Self::SearchToggle
                     | Self::NewNote
                     | Self::SearchFavorites
                     | Self::OpenFavorites

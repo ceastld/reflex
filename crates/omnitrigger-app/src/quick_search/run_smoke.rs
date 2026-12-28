@@ -93,12 +93,15 @@ fn isolated_eaclip_search() {
                 // 仅在建立索引时模拟日常插件。输入搜索词不会执行任何动作。
                 let original_plugins = v.plugins.clone();
                 v.test_data = false;
-                  v.plugins.simulate_eaclip_install(Err(r"D:\private\example.exe".into()));
-                    for verb in [Verb::FileMenu, Verb::ClipToggle, Verb::NewNote, Verb::OpenFavorites, Verb::SearchFavorites, Verb::SaveSelectedLink] {
-                      let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
-                      let error = v.run_search_action(action, None, cx).unwrap_err();
-                      assert_eq!(error, "请在扩展页检查 EaClip。");
-                  }
+                v.plugins.simulate_eaclip_install(Err(r"D:\private\example.exe".into()));
+                for verb in [
+                    Verb::FileMenu, Verb::ClipToggle, Verb::SearchToggle, Verb::NewNote,
+                    Verb::OpenFavorites, Verb::SearchFavorites, Verb::SaveSelectedLink,
+                ] {
+                    let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+                    let error = v.run_search_action(action, None, cx).unwrap_err();
+                    assert_eq!(error, "请在扩展页检查 EaClip。");
+                }
                 v.browser_connector_ui.simulate_installed(true);
                 v.plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 9)));
                 let index = SearchIndex::from_workspace(v);
@@ -116,6 +119,9 @@ fn isolated_eaclip_search() {
                 ("JTB", Verb::ClipToggle),
                 ("文件菜单", Verb::FileMenu),
                 ("wjcd", Verb::FileMenu),
+                ("聚合搜索", Verb::SearchToggle),
+                ("切换聚合搜索", Verb::SearchToggle),
+                ("JhSs", Verb::SearchToggle),
                 ("wysc", Verb::SavePageLink),
                 ("xzlj", Verb::SaveSelectedLink),
                 ("收藏选中网址", Verb::SaveSelectedLink),

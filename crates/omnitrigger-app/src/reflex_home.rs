@@ -7,6 +7,7 @@ mod direct;
 pub(crate) use direct::routes;
 mod effects;
 mod paste;
+mod search_switch;
 #[cfg(test)]
 mod tests;
 
@@ -447,6 +448,13 @@ impl Workspace {
                 item.action,
                 ActionSpec::Command(_) | ActionSpec::External(_) | ActionSpec::Plugin(_)
             );
+            if let Some(version) = search_switch::replacement(old, new) {
+                show_action = false;
+                row = row.child(detail_line(
+                    format!("改用日常 EaClip 聚合搜索，保留原组合与范围。此快捷键不再启动 {version} 独立副本，不会删除旧程序或迁移数据。"),
+                    theme::TEXT,
+                ));
+            }
             if new.is_none() || !item.enabled {
                 show_action = false;
             } else if let ActionSpec::Invoke(call) = &item.action {
@@ -865,7 +873,9 @@ impl Workspace {
         } else if let Some(preview) = &self.home.draft {
             body = body.child(self.home_review(preview, cx));
         } else {
-            body = body.child(self.home_author(cx));
+            body = body
+                .children(self.search_switch_entry(cx))
+                .child(self.home_author(cx));
             if !busy && self.home.edit.is_none() {
                 let mut samples = div().flex_none().flex().gap(px(10.));
                 for (index, (name, detail, glyph)) in SAMPLES.iter().copied().enumerate() {

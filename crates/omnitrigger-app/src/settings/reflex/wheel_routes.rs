@@ -74,10 +74,7 @@ pub(super) fn check_dependencies(
         | routes::Route::ClearDesktopPage
         | routes::Route::ClearDisabledHide => false,
     }) {
-        let status = crate::browser_connector::load(config).map_err(|e| e.to_string())?;
-        if !(status.enabled && status.registered && status.installed) {
-            return Err("请先在扩展页安装浏览器连接器。".into());
-        }
+        check_browser_connector(config)?;
     }
     let mut verbs = change
         .rows
@@ -88,8 +85,7 @@ pub(super) fn check_dependencies(
         })
         .peekable();
     if verbs.peek().is_some() {
-        crate::script_runtime::check_local_path(&config.with_file_name("plugins.json"))?;
-        let plugins = Plugins::load(config).map_err(|e| e.to_string())?;
+        let plugins = Plugins::for_eaclip_check(config, test_data).map_err(|e| e.to_string())?;
         for verb in verbs {
             plugins
                 .eaclip_verb(&PluginActionRef::eaclip(verb), false)

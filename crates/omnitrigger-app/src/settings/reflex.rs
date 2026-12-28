@@ -3,6 +3,8 @@ use super::*;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read};
+#[cfg(test)]
+mod eaclip_tests;
 pub(crate) mod wheel_routes;
 
 const MAX_BYTES: u64 = 512 * 1024;
@@ -306,9 +308,23 @@ fn stage_cli(
     save: bool,
     test_data: bool,
 ) -> Result<Preview, Rejection> {
+    stage_cli_with(config, request, save, test_data, || {
+        crate::plugins::Plugins::for_eaclip_check(config, test_data)
+    })
+}
+
+fn stage_cli_with(
+    config: &Path,
+    request: Request,
+    save: bool,
+    test_data: bool,
+    mut load_plugins: impl FnMut() -> Result<crate::plugins::Plugins, crate::plugins::PluginError>,
+) -> Result<Preview, Rejection> {
     use crate::action_packages::{self, ClipboardRoute};
     // 与 --check-action 使用相同的调用检查，纯内置方案无需打开动作目录。
     let mut service = None;
+    let mut plugins = None;
+    let mut connector_checked = false;
     stage_with_dependencies(
         config,
         request,
@@ -323,8 +339,30 @@ fn stage_cli(
                 .err()
                 .map(|e| e.to_string())
         },
+        |reference| {
+            let plugins = plugins
+                .get_or_insert_with(&mut load_plugins)
+                .as_ref()
+                .map_err(ToString::to_string)?;
+            let verb = plugins
+                .eaclip_verb(reference, test_data)
+                .map_err(|e| e.to_string())?;
+            if verb.needs_page_connector() && !connector_checked {
+                check_browser_connector(config)?;
+                connector_checked = true;
+            }
+            Ok(())
+        },
         |change| wheel_routes::check_dependencies(config, test_data, change),
     )
+}
+
+fn check_browser_connector(config: &Path) -> Result<(), String> {
+    let status = crate::browser_connector::load(config).map_err(|e| e.to_string())?;
+    if !(status.enabled && status.registered && status.installed) {
+        return Err("请先在扩展页安装浏览器连接器。".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn stage_checked(
@@ -333,7 +371,7 @@ pub(crate) fn stage_checked(
     save: bool,
     unavailable: impl FnMut(&omnitrigger_actions::ActionCall) -> Option<String>,
 ) -> Result<Preview, Rejection> {
-    stage_with_dependencies(config, request, save, unavailable, |_| Ok(()))
+    stage_with_dependencies(config, request, save, unavailable, |_| Ok(()), |_| Ok(()))
 }
 
 fn stage_with_dependencies(
@@ -341,6 +379,7 @@ fn stage_with_dependencies(
     request: Request,
     save: bool,
     mut unavailable: impl FnMut(&omnitrigger_actions::ActionCall) -> Option<String>,
+    mut check_eaclip: impl FnMut(&PluginActionRef) -> Result<(), String>,
     check_routes: impl FnOnce(&crate::reflex_home::routes::Change) -> Result<(), String>,
 ) -> Result<Preview, Rejection> {
     let preview = prepare(
@@ -359,20 +398,27 @@ fn stage_with_dependencies(
         encode(&preview.inverse(), "撤销记录")?;
     }
     for &id in &preview.ids {
-        if let Some(Binding {
-            action: ActionSpec::Invoke(call),
-            enabled: true,
-            ..
-        }) = preview.after(id)
-        {
-            if let Some(reason) = unavailable(call) {
-                return Err(Rejection {
-                    status: "rejected",
-                    code: "action_unavailable",
-                    reason: format!("操作 #{id} 的动作包不可用。{reason}"),
-                    conflict: None,
-                });
+        let Some(binding) = preview.after(id).filter(|b| b.enabled) else {
+            continue;
+        };
+        let reason = match &binding.action {
+            ActionSpec::Invoke(call) => {
+                unavailable(call).map(|reason| format!("操作 #{id} 的动作包不可用。{reason}"))
             }
+            ActionSpec::Plugin(reference) if reference.plugin_id == crate::eaclip::ID => {
+                check_eaclip(reference)
+                    .err()
+                    .map(|reason| format!("操作 #{id} 的 EaClip 动作不可用。{reason}"))
+            }
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return Err(Rejection {
+                status: "rejected",
+                code: "action_unavailable",
+                reason,
+                conflict: None,
+            });
         }
     }
     if save {

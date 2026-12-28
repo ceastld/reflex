@@ -246,7 +246,15 @@ struct RaiShotSettings {
 
 impl Default for Plugins {
     fn default() -> Self {
-        let mut plugins = Self {
+        let mut plugins = Self::unprobed();
+        plugins.refresh();
+        plugins
+    }
+}
+
+impl Plugins {
+    fn unprobed() -> Self {
+        Self {
             settings: PluginSettings {
                 version: 1,
                 inspector_enabled: false,
@@ -264,26 +272,50 @@ impl Default for Plugins {
             inspector_available: Err(PluginError::Disabled),
             skydive_available: Err(PluginError::Disabled),
             eaclip_version: Err(PluginError::Disabled),
-        };
-        plugins.refresh();
-        plugins
+        }
     }
-}
 
-impl Plugins {
+    fn read_settings(destination: &Path) -> Result<PluginSettings, PluginError> {
+        match std::fs::read_to_string(destination) {
+            Ok(text) => decode_settings(&text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Self::unprobed().settings)
+            }
+            Err(error) => Err(PluginError::Settings(format!("读取失败：{error}"))),
+        }
+    }
+
     pub fn load(config_path: &Path) -> Result<Self, PluginError> {
-        let destination = settings_directory(config_path).join("plugins.json");
-        let settings = match std::fs::read_to_string(&destination) {
-            Ok(text) => decode_settings(&text)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default().settings,
-            Err(error) => return Err(PluginError::Settings(format!("读取失败：{error}"))),
-        };
+        let settings = Self::read_settings(&settings_directory(config_path).join("plugins.json"))?;
         let mut plugins = Self {
             settings,
             manifest_path: Some(settings_directory(config_path).join(RAISHOT_MANIFEST_PATH)),
-            ..Self::default()
+            ..Self::unprobed()
         };
         plugins.refresh();
+        Ok(plugins)
+    }
+
+    /// 仅供方案预检调用 eaclip_verb。测试档只用本档历史，不探测日常安装或其他插件。
+    pub(crate) fn for_eaclip_check(config: &Path, test_data: bool) -> Result<Self, PluginError> {
+        Self::for_eaclip_check_with(config, test_data, eaclip::installed)
+    }
+
+    fn for_eaclip_check_with(
+        config: &Path,
+        test_data: bool,
+        installed: impl FnOnce() -> Result<semver::Version, String>,
+    ) -> Result<Self, PluginError> {
+        let path = settings_directory(config).join("plugins.json");
+        crate::script_runtime::check_local_path(&path).map_err(PluginError::Settings)?;
+        let settings = Self::read_settings(&path)?;
+        let mut plugins = Self {
+            settings,
+            ..Self::unprobed()
+        };
+        if !test_data && plugins.eaclip_enabled() {
+            plugins.eaclip_version = installed().map_err(PluginError::EaClipUnavailable);
+        }
         Ok(plugins)
     }
 
@@ -1378,6 +1410,41 @@ mod tests {
             ));
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn eaclip_checks_probe_only_enabled_daily_installs() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("bindings.json");
+        let reference = PluginActionRef::eaclip(Verb::SearchToggle);
+        let unexpected =
+            || -> Result<semver::Version, String> { panic!("不应探测日常安装") };
+        let disabled = Plugins::for_eaclip_check_with(&config, false, unexpected).unwrap();
+        assert_eq!(
+            disabled.eaclip_verb(&reference, false),
+            Err(PluginError::Disabled)
+        );
+
+        let mut settings = disabled.settings;
+        settings.eaclip_enabled = true;
+        settings.inspector_enabled = true;
+        settings.skydive_enabled = true;
+        std::fs::write(
+            dir.path().join("plugins.json"),
+            serde_json::to_vec(&settings).unwrap(),
+        )
+        .unwrap();
+        let local = Plugins::for_eaclip_check_with(&config, true, unexpected).unwrap();
+        assert_eq!(local.eaclip_verb(&reference, true), Ok(Verb::SearchToggle));
+        assert!(local.manifest_path.is_none());
+        assert_eq!(local.inspector_available, Err(PluginError::Disabled));
+        assert_eq!(local.skydive_available, Err(PluginError::Disabled));
+        let daily =
+            Plugins::for_eaclip_check_with(&config, false, || Err("未安装".into())).unwrap();
+        assert_eq!(
+            daily.eaclip_verb(&reference, false),
+            Err(PluginError::EaClipUnavailable("未安装".into()))
+        );
     }
 
     #[test]

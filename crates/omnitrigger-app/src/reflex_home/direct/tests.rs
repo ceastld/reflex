@@ -252,7 +252,9 @@ impl Workspace {
             base: Some(base),
             changes: vec![reflex::binding_value(&item)],
         };
-        reflex::stage(&path, request, true).unwrap();
+        // 隔离窗口只在内存中模拟已安装的插件，日常插件文件保持关闭。
+        assert!(self.action_available(&item.action));
+        reflex::stage_checked(&path, request, true, |_| panic!()).unwrap();
         self.reload_home(cx);
         let review = self.home.draft.as_ref().unwrap();
         assert!(self.direct_wheel_review(review, cx).is_some());

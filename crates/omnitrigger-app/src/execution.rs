@@ -1,4 +1,7 @@
 //! 外部命令与快捷键的应用层执行边界，不参与 Hook 或核心匹配。
+mod bound_search;
+pub(crate) use bound_search::{bound_search_count, local_programs};
+
 use crate::external_action::ExternalAction;
 use crate::shortcut::ShortcutAction;
 use crate::window_action::WindowAction;

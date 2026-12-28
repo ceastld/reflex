@@ -6603,6 +6603,7 @@ fn check_eaclip() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({
         "hostReady":true, "enabled":catalog.eaclip_enabled(),
         "runningHost":running_host,
+        "boundSearchBindings":execution::bound_search_count(&bindings, execution::local_programs().as_deref()),
         "installedVersion":catalog.eaclip_version().map(ToString::to_string), "routes":routes,
     }))
 }

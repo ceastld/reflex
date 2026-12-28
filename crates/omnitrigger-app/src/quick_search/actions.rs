@@ -12,6 +12,7 @@ use super::{title_rank, Destination};
 #[derive(Default)]
 pub(super) struct EaClipShortcuts {
     clipboard: bool,
+    search_toggle: bool,
     files: bool,
     page_link: bool,
     selected_link: bool,
@@ -26,6 +27,7 @@ impl EaClipShortcuts {
         let available = |verb| !test_data && resolve(&PluginActionRef::eaclip(verb)) == Some(verb);
         Self {
             clipboard: available(Verb::ClipToggle),
+            search_toggle: available(Verb::SearchToggle),
             files: available(Verb::FileMenu),
             page_link: available(Verb::SavePageLink),
             selected_link: available(Verb::SaveSelectedLink),
@@ -43,6 +45,9 @@ impl EaClipShortcuts {
         query: &str,
     ) -> Option<&'a SearchAction> {
         let verb = match query {
+            "聚合搜索" | "切换聚合搜索" | "jhss" if self.search_toggle => {
+                Verb::SearchToggle
+            }
             "收藏网页链接" | "wysc" if self.page_link => Verb::SavePageLink,
             "收藏选中网址" | "xzlj" if self.selected_link => Verb::SaveSelectedLink,
             "复制选区收藏" | "fzsc" if self.copy_draft => Verb::CollectCopy,
@@ -377,6 +382,39 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_search_promotes_only_the_daily_manifest_action_and_keeps_namesakes() {
+        let mut plugins = Plugins::default();
+        plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 9)));
+        let mut binding = crate::settings::defaults().remove(0);
+        binding.message = "切换聚合搜索".into();
+        let expected = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SearchToggle));
+        for test_data in [false, true] {
+            let mut index = shortcut_index(&plugins, test_data);
+            index.triggers.push(SearchTrigger::from_binding(&binding));
+            index.actions.insert(
+                0,
+                SearchAction::from_package(&package("legacy", &binding.message)),
+            );
+            for query in ["聚合搜索", "切换聚合搜索"] {
+                let items = destinations(&index, query);
+                let trigger = Destination::Trigger(binding.spec.id);
+                if test_data {
+                    assert_eq!(items[0], trigger);
+                } else {
+                    assert!(matches!(&items[0],
+                        Destination::RunAction { action, provider, .. }
+                            if action.as_ref() == &expected && provider == "EaClip"));
+                    assert!(!items[1..].iter().any(|item| matches!(item,
+                        Destination::RunAction { action, .. } if action.as_ref() == &expected)));
+                    assert!(items.contains(&trigger));
+                }
+                assert!(items.iter().any(|item| matches!(item,
+                    Destination::RunAction { action, .. } if matches!(action.as_ref(), ActionSpec::Invoke(_)))));
+            }
+        }
+    }
+
+    #[test]
     fn panel_queries_share_only_the_two_exact_daily_shortcuts() {
         let mut plugins = Plugins::default();
         plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
@@ -410,6 +448,8 @@ mod tests {
             "xjbj",
             "fzsc",
             "聚合搜索",
+            "切换聚合搜索",
+            "jhss",
         ] {
             assert_eq!(Verb::panel_query(query), None, "{query}");
         }
@@ -434,6 +474,7 @@ mod tests {
         for (query, verb) in [
             ("JtB", Verb::ClipToggle),
             ("WJCD", Verb::FileMenu),
+            (" JhSs ", Verb::SearchToggle),
             ("WySc", Verb::SavePageLink),
             ("XzLj", Verb::SaveSelectedLink),
             ("FzSc", Verb::CollectCopy),
@@ -457,6 +498,12 @@ mod tests {
             "wjc",
             "jtbx",
             "wjcd 1",
+            "聚合",
+            "聚合搜索框",
+            "jhss 1",
+            "jhs",
+            "动作: 聚合搜索",
+            "动作：jhss",
             "wysc 1",
             "xzlj 1",
             "动作: xzlj",
@@ -502,14 +549,14 @@ mod tests {
         plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
         let test_profile = shortcut_index(&plugins, true);
         let mut wrong = shortcut_index(&plugins, false);
-        wrong.eaclip_shortcuts = EaClipShortcuts::new(false, |_| Some(Verb::SearchToggle));
+        wrong.eaclip_shortcuts = EaClipShortcuts::new(false, |_| Some(Verb::Reopen));
         for index in [&disabled, &missing, &test_profile, &wrong] {
             assert_eq!(
                 destinations(index, "剪贴板")[0],
                 Destination::Page(Page::TextHistory)
             );
             for query in [
-                "jtb", "wjcd", "wysc", "xzlj", "fzsc", "xjbj", "sssc", "dksc",
+                "jtb", "wjcd", "jhss", "wysc", "xzlj", "fzsc", "xjbj", "sssc", "dksc",
             ] {
                 assert!(matches!(index.results(query), Results::ApplicationsLoading));
             }

@@ -47,6 +47,8 @@ edit-wheel 可把旧「设置菜单」改成「编辑轮盘」，只定位到呼
 
 ## 浏览器与已安装的动作
 
+日常 EaClip 聚合搜索的 action 为 {"kind":"plugin","pluginId":"eaclip","actionId":"search-toggle","actionVersion":1,"parameters":{}}。测试档的同一动作只打开本档文本历史筛选。修改原聚合搜索快捷键时，保留 get 返回的编号、名称、组合、应用和指针范围等其他字段。不要依据名称替换自定义程序或带其他参数的调用。只在用户确认后切换动作，不卸载程序或迁移数据。check 和 propose 对本次启用的 EaClip 动作核对插件状态，实际执行仍需宿主就绪。
+
 浏览器预设需要连接器和 Chrome 扩展。复制当前标签页用 {"kind":"browser","command":{"operation":"duplicate_tab"}}。operation 还可用 new_tab（command 可带固定网页 url）、close_tab、reload_tab、toggle_pin、toggle_mute、next_tab、previous_tab、go_back、go_forward、restore_tab、new_window。内置起草不接受原始 API call。
 
 要把当前网页在无痕窗口中重新加载并保留原标签页，使用内置 `open_incognito`。在绑定上用 `"process_scope":{"allow":["chrome"]}` 限定前台 Chrome。以下片段填入 `action`，无需脚本包。
