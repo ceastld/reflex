@@ -124,6 +124,10 @@ fn quick_drag_starts_before_trigger_then_ends_once_and_consumes_release() {
     let (mut state, events) = setup(true);
     let foreground = state.foreground as isize;
     down(&mut state, 0);
+    let BackendEvent::PointerPressed { press, .. } = events.try_recv().unwrap() else {
+        panic!("应先收到物理按下");
+    };
+    assert_ne!(press, 0);
     assert_eq!(state.engine.next_deadline_ms(), Some(180));
     assert_eq!(state.engine.next_hold_deadline_ms(), Some(300));
     assert_eq!(state.diagnostics().hold_started, 1);
@@ -135,7 +139,9 @@ fn quick_drag_starts_before_trigger_then_ends_once_and_consumes_release() {
             BackendEvent::Drag {
                 event,
                 foreground: actual,
+                press: origin,
             } => {
+                assert_eq!(press, origin);
                 assert_eq!(foreground, actual);
                 assert_eq!(event.session, session);
                 assert_eq!(event.origin, (100, 100));
@@ -163,6 +169,82 @@ fn quick_drag_starts_before_trigger_then_ends_once_and_consumes_release() {
     assert_eq!(terminal[0].position, (150, 100));
     assert!(state.owned_press.is_empty());
     assert!(state.engine.active_drag().is_none());
+}
+
+#[test]
+fn repeated_down_and_drag_started_on_release_keep_the_original_press() {
+    let (mut state, events) = setup(false);
+    down(&mut state, 0);
+    down(&mut state, 10);
+    let release = state.input_at(Some(InputKind::Up(RIGHT)), None, Some((118, 100)), 20);
+    assert!(release.consume && release.replay_kinds.is_empty());
+    down(&mut state, 30);
+    start(&mut state, 40);
+    let presses: Vec<_> = events
+        .try_iter()
+        .filter_map(|event| match event {
+            BackendEvent::PointerPressed { press, .. } => Some((None, press)),
+            BackendEvent::Drag { event, press, .. } => Some((Some(event.phase), press)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        presses,
+        [
+            (None, 1),
+            (None, 1),
+            (Some(DragPhase::Started), 1),
+            (Some(DragPhase::Ended), 0),
+            (None, 2),
+            (Some(DragPhase::Started), 2),
+        ]
+    );
+}
+
+#[test]
+fn prefixed_drag_uses_the_terminal_mouse_press_after_a_timeout() {
+    let (mut state, events) = setup(false);
+    down(&mut state, 0);
+    state.advance_time_at(180);
+    state.input_at(Some(InputKind::Up(RIGHT)), None, Some((100, 100)), 190);
+    let mut specs = bindings(false);
+    let caps = Button::Key(0x14);
+    specs[0].held.push(caps);
+    state.command(BackendCommand::SetBindings(specs));
+    state.input_at(Some(InputKind::Down(caps)), None, None, 200);
+    down(&mut state, 210);
+    start(&mut state, 220);
+    let presses: Vec<_> = events
+        .try_iter()
+        .filter_map(|event| match event {
+            BackendEvent::PointerPressed { press, .. } | BackendEvent::Drag { press, .. } => {
+                Some(press)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(presses, [1, 2, 2]);
+}
+
+#[test]
+fn exhausted_press_counter_never_reuses_a_valid_number() {
+    let (mut state, events) = setup(false);
+    state.next_pointer_press = Some(u64::MAX);
+    for now in [0, 50, 100] {
+        down(&mut state, now);
+        start(&mut state, now + 10);
+        state.input_at(Some(InputKind::Up(RIGHT)), None, Some((118, 100)), now + 20);
+    }
+    let starts: Vec<_> = events
+        .try_iter()
+        .filter_map(|event| match event {
+            BackendEvent::Drag { event, press, .. } if event.phase == DragPhase::Started => {
+                Some(press)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts, [u64::MAX, 0, 0]);
 }
 
 #[test]

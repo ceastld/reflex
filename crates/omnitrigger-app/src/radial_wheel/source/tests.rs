@@ -139,6 +139,19 @@ fn sample() -> WheelDefinition {
     wheel
 }
 
+fn sparse_trial() -> WheelDefinition {
+    let mut wheel = sample();
+    for (i, entry) in wheel.slots.iter_mut().enumerate() {
+        entry.position = Some(WheelPosition {
+            ring: 0,
+            sector: (i * 2) as u8,
+            sectors: 8,
+            half_step: false,
+        });
+    }
+    wheel
+}
+
 fn check_trial(
     view: &mut RadialWheel,
     window: &mut gpui::Window,
@@ -196,6 +209,48 @@ fn check_trial(
     view.navigation_key(PanelKey::Right, window, cx);
     assert!(view.trial.is_none() && view.selected == Some(0));
     assert!(rx.try_recv().is_err());
+
+    // 移到右上方空位松手，留在试用盘等点击。不能保留上一个指向格或默认执行旧动作。
+    view.present(sparse_trial(), 8, vec![None; 4], false, window, cx);
+    view.begin_trial(vec![false, true, true, false], cx);
+    view.begin_drag((200, 200), 9, (330, 200), 1., cx);
+    assert_eq!(view.selected, Some(1));
+    view.update_drag((250, 150), cx);
+    view.finish_trial_drag(cx);
+    assert!(view.is_visible() && view.trial.is_some());
+    assert_eq!(view.selected, None);
+    view.mouse_move(&gpui::MouseMoveEvent::default(), window, cx);
+    assert!(view.error.as_deref().is_some_and(|s| s.contains("空位")));
+    view.navigation_key(PanelKey::Enter, window, cx);
+    view.navigation_key(PanelKey::Digit(1), window, cx);
+    assert!(rx.try_recv().is_err());
+    view.navigation_key(PanelKey::Right, window, cx);
+    assert_eq!(view.selected, Some(1));
+    assert!(view.error.is_none());
+    view.navigation_key(PanelKey::Enter, window, cx);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(WheelRequest::Run {
+            generation: 8,
+            slot: 1,
+            reopen_list: false,
+            ..
+        })
+    ));
+    assert!(!view.is_visible() && rx.try_recv().is_err());
+
+    view.present(sparse_trial(), 9, vec![None; 4], false, window, cx);
+    view.begin_trial(vec![false, true, true, false], cx);
+    view.begin_drag((200, 200), 9, (250, 150), 1., cx);
+    view.dismiss_outside(window);
+    assert!(view.is_visible() && rx.try_recv().is_err());
+    view.finish_trial_drag(cx);
+    view.dismiss_outside(window);
+    assert!(!view.is_visible() && matches!(rx.try_recv(), Ok(WheelRequest::Close)));
+    view.present(sample(), 10, vec![None; 4], false, window, cx);
+    view.begin_drag((200, 200), 9, (340, 200), 1., cx);
+    assert!(view.is_visible() && view.trial.is_none() && view.selected == Some(1));
+    view.hide(window);
 }
 
 #[test]

@@ -29,6 +29,7 @@ mod local_files;
 mod matrix;
 mod open_windows;
 mod operators;
+mod origin;
 mod paper;
 mod path_tools;
 mod percentage;
@@ -2722,6 +2723,7 @@ fn read_selected_text_query(path: &str, format: FilePreviewFormat) -> Result<Str
 
 pub(super) struct QuickSearch {
     action_target: Option<ScriptTarget>,
+    origin_ticket: origin::Ticket,
     theme_mode: appearance::Mode,
     input: Entity<MessageInput>,
     input_revision: u64,
@@ -2836,6 +2838,7 @@ impl QuickSearch {
         let previous_input = index.recent.last_input.borrow().clone();
         Self {
             action_target: None,
+            origin_ticket: Default::default(),
             theme_mode,
             input,
             input_revision: 0,
@@ -2872,7 +2875,14 @@ impl QuickSearch {
         }
     }
 
-    pub(super) fn activate(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activate(
+        &mut self,
+        target: Option<ShortcutTarget>,
+        workspace: &Workspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.renew_origin(target, workspace, window, cx);
         window.activate_window();
         self.activate_input(window, cx);
     }
@@ -3547,12 +3557,14 @@ impl QuickSearch {
     fn click_destination(
         &mut self,
         shown: u64,
+        origin: &origin::Ticket,
         index: usize,
         destination: &Destination,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.current_result(shown, cx)
+        if origin.current()
+            && self.current_result(shown, cx)
             && matches!(&self.results, Results::Destinations(items) if items.get(index) == Some(destination))
         {
             self.open_destination(destination.clone(), window, cx);
@@ -3588,17 +3600,24 @@ impl QuickSearch {
             }
             return;
         }
+        let ticket = self.origin_ticket.clone();
         if let Destination::OpenWindow(target) = destination {
             let Some(hwnd) = search_hwnd(window) else {
                 return;
             };
             cx.spawn_in(window, async move |this, cx| {
+                if !ticket.current() {
+                    return;
+                }
                 // 切换前台可能同步进入窗口回调，在 GPUI 可变借用之外执行。
                 let result = if omnitrigger_windows::is_foreground_window(hwnd) {
                     target.activate()
                 } else {
                     Err("搜索框已失去焦点，请重新打开后切换。".to_owned())
                 };
+                if !ticket.current() {
+                    return;
+                }
                 let _ = cx.update(|window, cx| match result {
                     Ok(()) => window.remove_window(),
                     Err(error) => {
@@ -3629,12 +3648,23 @@ impl QuickSearch {
         };
         cx.spawn(async move |_, cx| {
             // 激活原窗口可能同步触发搜索框失焦和销毁，在窗口回调外处理。
-            let target = search.and_then(|(search, origin)| {
+            if !ticket.current() {
+                return;
+            }
+            let target = if let Some((search, origin)) = search {
                 let restored = origin
                     .filter(|(guard, hwnd)| guard.restore_foreground_if(*hwnd).unwrap_or(false));
+                if !ticket.current() {
+                    return;
+                }
                 let _ = cx.update_window(search, |_, window, _| window.remove_window());
                 restored.map(|(guard, _)| guard)
-            });
+            } else {
+                None
+            };
+            if !ticket.current() {
+                return;
+            }
             let _ = workspace.update(cx, |workspace, cx| {
                 workspace.open_quick_search_destination(destination, target, cx)
             });
@@ -7420,6 +7450,7 @@ impl QuickSearch {
                                 } => (Icon::Play, title.clone(), Some(provider.clone())),
                             };
                             let destination = destination.clone();
+                            let origin = self.origin_ticket.clone();
                             let selected = index == self.selected;
                             Some(
                                 self.suggestion_row(index, PAGE_ROW_HEIGHT)
@@ -7536,6 +7567,7 @@ impl QuickSearch {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.click_destination(
                                             shown,
+                                            &origin,
                                             index,
                                             &destination,
                                             window,

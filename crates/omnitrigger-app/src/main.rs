@@ -106,6 +106,7 @@ mod system_action;
 mod system_executor;
 mod system_hud;
 mod theme;
+mod trial_presses;
 mod trigger_action_editor;
 mod trigger_browse;
 mod trigger_browse_ui;
@@ -891,6 +892,7 @@ struct Workspace {
     open_wheel_on_ready: Option<String>,
     overlay_launch_target: Option<omnitrigger_windows::ShortcutTarget>,
     drag_wheel_session: Option<DragWheelSession>,
+    trial_presses: trial_presses::TrialPresses,
     install_events: Option<Receiver<plugin_install::InstallEvent>>,
     raishot_install_origin: Option<Plugins>,
     inspector_installing: bool,
@@ -1436,6 +1438,7 @@ impl Workspace {
             open_wheel_on_ready: initial_wheel,
             overlay_launch_target,
             drag_wheel_session: None,
+            trial_presses: Default::default(),
             install_events: None,
             raishot_install_origin: None,
             inspector_installing: false,
@@ -2236,6 +2239,7 @@ impl Workspace {
             changed |= should_refresh_workspace_for_backend_event(&event, self.page);
             match event {
                 BackendEvent::Ready => {
+                    self.trial_presses = Default::default();
                     self.ready = true;
                     self.status = if self.paused {
                         "监听已就绪，已保留暂停状态；恢复监听后即可测试。"
@@ -2332,6 +2336,8 @@ impl Workspace {
                         queue_ms: elapsed_ms(matched_at),
                     });
                 }
+                BackendEvent::Triggered { id, .. } if self.trial_presses.skip_cancelled_hit(id) => {
+                }
                 BackendEvent::Triggered { id, .. } if self.preview_hit(id, cx) => {}
                 BackendEvent::Triggered {
                     id,
@@ -2363,18 +2369,28 @@ impl Workspace {
                         }
                     }
                 },
-                BackendEvent::Drag { event, foreground } => {
-                    self.handle_drag_event(event, foreground, cx)
-                }
+                BackendEvent::Drag {
+                    event,
+                    foreground,
+                    press,
+                } => self.handle_drag_event(event, foreground, press, cx),
                 BackendEvent::GestureChoice {
                     candidates,
                     pointer,
                     foreground,
                 } => self.offer_gesture_choice(candidates, pointer, foreground, cx),
-                BackendEvent::PointerPressed { x, y } => {
+                BackendEvent::PointerPressed { x, y, press } => {
+                    let trial = self
+                        .active_wheel
+                        .as_ref()
+                        .is_some_and(wheel_workspace::ActiveWheel::is_trial);
+                    if trial {
+                        self.trial_presses
+                            .during_trial(press, self.wheel_generation);
+                    }
                     self.dismiss_gesture_choice_outside(x, y, cx);
                     if let Some(wheel) = self.wheel_window {
-                        let _ = wheel.update(cx, |view, window, _| {
+                        let dismissed = wheel.update(cx, |view, window, _| {
                             if view.is_visible() {
                                 if let Ok(RawWindowHandle::Win32(handle)) =
                                     HasWindowHandle::window_handle(&*window)
@@ -2386,10 +2402,17 @@ impl Workspace {
                                         y,
                                     ) {
                                         view.dismiss_outside(window);
+                                        return !view.is_visible();
                                     }
                                 }
                             }
+                            false
                         });
+                        if trial && dismissed.unwrap_or(false) {
+                            // 清除已关的试用盘，避免同批事件里的下一次独立按压也被拦下。
+                            self.hide_wheel(cx);
+                            changed = true;
+                        }
                     }
                     if let Some(panel) = self.panel {
                         let _ = panel.update(cx, |view, window, _| {
@@ -2996,7 +3019,9 @@ impl Workspace {
         }
         if let Some(search) = self.quick_search {
             if search
-                .update(cx, |view, window, cx| view.activate(window, cx))
+                .update(cx, |view, window, cx| {
+                    view.activate(target, self, window, cx)
+                })
                 .is_ok()
             {
                 return Ok(Some(search));
@@ -3996,11 +4021,12 @@ impl Workspace {
                 cx.notify();
             }
             ActionSpec::ShowSearch => {
-                if self.quick_search.take().is_some_and(|search| {
+                if self.quick_search.is_some_and(|search| {
                     search
-                        .update(cx, |_, window, _| window.remove_window())
-                        .is_ok()
+                        .update(cx, |view, window, _| view.close_on_toggle(window))
+                        .unwrap_or(false)
                 }) {
+                    self.quick_search = None;
                     return route;
                 }
                 let target = target.or_else(|| omnitrigger_windows::capture_shortcut_target().ok());
@@ -7293,7 +7319,11 @@ mod tests {
     #[test]
     fn background_input_and_diagnostics_do_not_redraw_unrelated_pages() {
         let events = [
-            BackendEvent::PointerPressed { x: 100, y: 200 },
+            BackendEvent::PointerPressed {
+                x: 100,
+                y: 200,
+                press: 1,
+            },
             BackendEvent::EscapePressed,
             BackendEvent::PanelKey(PanelKey::Down),
             BackendEvent::Diagnostics(Box::default()),

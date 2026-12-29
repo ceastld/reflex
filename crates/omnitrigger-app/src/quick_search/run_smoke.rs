@@ -89,6 +89,7 @@ fn check_late_search_events(
         is_held,
     };
     search.application_refresh = ApplicationRefresh::Loading;
+    let origin = search.origin_ticket.clone();
     for (term, expected) in [
         ("wjcd", Verb::FileMenu),
         ("JtB", Verb::ClipToggle),
@@ -103,7 +104,7 @@ fn check_late_search_events(
         search.selected = 1;
         search.fill_query(term, window, cx);
         assert_ne!(shown, search.input.read(cx).edit_revision());
-        search.click_destination(shown, 0, &old, window, cx);
+        search.click_destination(shown, &origin, 0, &old, window, cx);
         assert_eq!(search.selected, 1);
         search.key_down(&key("enter", true), window, cx);
         assert_eq!(search.selected, 1);
@@ -124,9 +125,9 @@ fn check_late_search_events(
         search.fill_query(format!(" {term} "), window, cx);
         search.sync_input(window, cx);
         search.selected = 1;
-        search.click_destination(stale, 0, &notice, window, cx);
+        search.click_destination(stale, &origin, 0, &notice, window, cx);
         assert_eq!(search.selected, 1);
-        search.click_destination(search.input_revision, 0, &notice, window, cx);
+        search.click_destination(search.input_revision, &origin, 0, &notice, window, cx);
         assert_eq!(search.selected, 0);
     }
 }
@@ -168,7 +169,8 @@ fn check_eaclip_cache(
     };
     search.results = Results::Destinations(vec![old.clone()]);
     workspace.update(cx, |v, _| v.eaclip_changing = true);
-    search.click_destination(search.input_revision, 0, &old, window, cx);
+    let origin = search.origin_ticket.clone();
+    search.click_destination(search.input_revision, &origin, 0, &old, window, cx);
     assert!(matches!(&search.results, Results::Destinations(items)
         if matches!(items.first(), Some(Destination::EaClipUnavailable { verb: Verb::FileMenu, .. }))));
     workspace.update(cx, |v, _| v.eaclip_changing = false);
@@ -177,6 +179,56 @@ fn check_eaclip_cache(
         if matches!(items.first(), Some(Destination::EaClipUnavailable { reason, .. })
             if reason.contains("未启用"))));
     workspace.update(cx, |v, _| v.test_data = true);
+}
+
+fn check_reused_search(
+    main: WindowHandle<Workspace>,
+    search: WindowHandle<QuickSearch>,
+    cx: &mut App,
+) {
+    // 与复用快搜时相同的嵌套更新顺序。只模拟捕获失败，不激活窗口或读取真实前台。
+    main.update(cx, |workspace, _, cx| {
+        workspace.test_data = false;
+        workspace.eaclip_changing = true;
+        search
+            .update(cx, |view, window, cx| {
+                view.result_save = ResultSaveState::InProgress;
+                assert!(!view.close_on_toggle(window));
+                let shown = view.input_revision;
+                let previous = view.origin_ticket.clone();
+                view.renew_origin(None, workspace, window, cx);
+                assert!(!previous.current() && view.action_target.is_none());
+                let Results::Destinations(items) = &view.results else {
+                    panic!()
+                };
+                let notice = items[0].clone();
+                assert!(
+                    matches!(&notice, Destination::EaClipUnavailable { reason, .. }
+                if reason.contains("原窗口"))
+                );
+
+                // 文本、输入版本、结果都一致，也不能让上次呼出的回调确认这次的结果。
+                let stale = view.origin_ticket.clone();
+                view.selected = 1;
+                view.renew_origin(None, workspace, window, cx);
+                assert_eq!(view.selected, 0);
+                assert_eq!(view.input_revision, shown);
+                assert_eq!(view.input.read(cx).text_ref(), "WjCd");
+                assert!(matches!(view.result_save, ResultSaveState::InProgress));
+                view.selected = 1;
+                view.click_destination(shown, &stale, 0, &notice, window, cx);
+                assert_eq!(view.selected, 1);
+                view.result_save = ResultSaveState::Ready;
+                view.input_file_load = InputFileLoadState::InProgress;
+                assert!(!view.close_on_toggle(window));
+                view.input_file_load = InputFileLoadState::Ready;
+                assert!(view.close_on_toggle(window));
+            })
+            .unwrap();
+        workspace.eaclip_changing = false;
+        workspace.test_data = true;
+    })
+    .unwrap();
 }
 
 #[test]
@@ -337,6 +389,7 @@ fn isolated_eaclip_search() {
                 search.update(cx, |v, _, _| assert_eq!(v.selected, 0)).unwrap();
             }
             search.update(cx, check_eaclip_cache).unwrap();
+            check_reused_search(main, search, cx);
             main.update(cx, |v, _, _| {
                 assert!(v.hits.is_empty());
                 assert!(v.search_invocations.is_empty());

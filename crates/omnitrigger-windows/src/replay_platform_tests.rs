@@ -237,17 +237,25 @@ fn drag_started_triggered_and_ended_wait_for_the_previous_replay_in_order() {
     assert!(!state.queue_outcome(movement, None));
     let release = state.input_at(Some(InputKind::Up(right)), None, Some((118, 100)), 220);
     assert!(state.queue_outcome(release, Some(InputKind::Up(right))));
-    assert!(!events.try_iter().any(|event| matches!(
-        event,
-        BackendEvent::Triggered { .. } | BackendEvent::Drag { .. }
-    )));
+    let presses: Vec<_> = events
+        .try_iter()
+        .filter_map(|event| match event {
+            BackendEvent::PointerPressed { press, .. } => Some(press),
+            BackendEvent::Triggered { .. } | BackendEvent::Drag { .. } => panic!("回放前不应派发"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(presses, [1, 2]);
     ack(&acks, &previous);
     pump(&mut state);
     let delivered: Vec<_> = events
         .try_iter()
         .filter_map(|event| match event {
-            BackendEvent::Drag { event, .. } => Some(match event.phase {
-                omnitrigger_core::DragPhase::Started => "start",
+            BackendEvent::Drag { event, press, .. } => Some(match event.phase {
+                omnitrigger_core::DragPhase::Started => {
+                    assert_eq!(press, presses[1]);
+                    "start"
+                }
                 omnitrigger_core::DragPhase::Ended => "end",
                 omnitrigger_core::DragPhase::Cancelled => "cancel",
             }),

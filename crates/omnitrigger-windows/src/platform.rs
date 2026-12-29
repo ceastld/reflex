@@ -745,6 +745,9 @@ struct ThreadState {
     engine: Engine,
     mouse_stream_id: Option<u64>,
     mouse_event_serial: u64,
+    /// 界面按压编号与修饰键快照的采样序号独立。耗尽后不再分配。
+    next_pointer_press: Option<u64>,
+    pointer_presses: [u64; 5],
     #[cfg(test)]
     mouse_modifier_test_samples: VecDeque<Option<omnitrigger_core::MouseModifierSnapshot>>,
     /// 由 Engine 生产，绝不从 physical_held/owned_press 推断鼠标会话。
@@ -852,6 +855,8 @@ impl ThreadState {
             engine,
             mouse_stream_id,
             mouse_event_serial: 0,
+            next_pointer_press: Some(1),
+            pointer_presses: [0; 5],
             #[cfg(test)]
             mouse_modifier_test_samples: VecDeque::new(),
             wheel_session,
@@ -951,12 +956,12 @@ impl ThreadState {
         self.screens = screens;
         self.screen_context_ready = true;
         self.observe_hold(now_ms, &decision, HoldOutcome::Configuration);
-        let outcome = self.finish_decision(decision, None);
+        let outcome = self.finish_decision(decision, None, 0);
         self.queue_outcome(outcome, None);
         self.pointer.store(pointer);
         let movement = self.with_engine(|engine| engine.pointer_moved(pointer, now_ms));
         self.observe_hold(now_ms, &movement, HoldOutcome::Configuration);
-        let outcome = self.finish_decision(movement, None);
+        let outcome = self.finish_decision(movement, None, self.drag_press());
         self.queue_outcome(outcome, None);
         self.reschedule_hold_timer();
         Ok(())
@@ -998,9 +1003,9 @@ impl ThreadState {
         }
         // Ended 产生时核心已移除会话，交付屏障拒绝入队时仍需通知界面取消。
         let ended = match &event {
-            BackendEvent::Drag { event, foreground } if event.phase == DragPhase::Ended => {
-                Some((*event, *foreground))
-            }
+            BackendEvent::Drag {
+                event, foreground, ..
+            } if event.phase == DragPhase::Ended => Some((*event, *foreground)),
             _ => None,
         };
         match self.replay.defer_action(event, self.foreground) {
@@ -1014,7 +1019,11 @@ impl ThreadState {
                 );
                 if let Some((mut event, foreground)) = ended {
                     event.phase = DragPhase::Cancelled;
-                    self.deliver_action(BackendEvent::Drag { event, foreground });
+                    self.deliver_action(BackendEvent::Drag {
+                        event,
+                        foreground,
+                        press: 0,
+                    });
                 }
             }
         }
@@ -1043,7 +1052,10 @@ impl ThreadState {
         if let Err(error) = self.events.try_send(event) {
             self.overflow_reported = true;
             let (mpsc::TrySendError::Full(event) | mpsc::TrySendError::Disconnected(event)) = error;
-            if let BackendEvent::Drag { event, foreground } = event {
+            if let BackendEvent::Drag {
+                event, foreground, ..
+            } = event
+            {
                 self.retain_drag_cancel(event, foreground);
                 let cancelled = self.with_engine(|engine| engine.set_enabled(false));
                 self.enabled = false;
@@ -1061,6 +1073,7 @@ impl ThreadState {
             self.deliver_action(BackendEvent::Drag {
                 event,
                 foreground: self.foreground as isize,
+                press: 0,
             });
         }
     }
@@ -1576,7 +1589,7 @@ impl ThreadState {
             engine.set_pointer_context(snapshot.name.as_deref(), snapshot.role)
         }) {
             self.pointer_context = Some(snapshot);
-            let outcome = self.finish_decision(decision, None);
+            let outcome = self.finish_decision(decision, None, 0);
             self.queue_outcome(outcome, None);
             self.reschedule_hold_timer();
         }
@@ -1586,7 +1599,11 @@ impl ThreadState {
         while let Some((event, foreground)) = self.pending_drag_cancels.pop_front() {
             if self
                 .events
-                .try_send(BackendEvent::Drag { event, foreground })
+                .try_send(BackendEvent::Drag {
+                    event,
+                    foreground,
+                    press: 0,
+                })
                 .is_err()
             {
                 self.pending_drag_cancels.push_front((event, foreground));
@@ -1621,7 +1638,7 @@ impl ThreadState {
             decision.drags.extend(elapsed.drags);
         }
         self.observe_hold(now_ms, &decision, HoldOutcome::Recovery);
-        self.finish_decision(decision, None)
+        self.finish_decision(decision, None, 0)
     }
 
     #[cfg(test)]
@@ -1696,6 +1713,13 @@ impl ThreadState {
         (decision, evaluated_at)
     }
 
+    fn drag_press(&self) -> u64 {
+        match self.engine.active_drag().map(|drag| drag.button) {
+            Some(Button::Mouse(button)) => self.pointer_presses[button as usize],
+            _ => 0,
+        }
+    }
+
     fn input_at(
         &mut self,
         kind: Option<InputKind>,
@@ -1727,18 +1751,26 @@ impl ThreadState {
         movement.triggered.extend(positional.triggered);
         movement.replay.extend(positional.replay);
         movement.drags.extend(positional.drags);
+        // 同一个包里的 Up 可能刚好越过阈值，随后又结束拖拽。在处理按键前取原按压。
+        let drag_press = self.drag_press();
         self.observe_hold(now_ms, &movement, HoldOutcome::Movement);
         let Some(kind) = kind else {
-            return self.finish_decision(movement, None);
+            return self.finish_decision(movement, None, drag_press);
         };
         // 包括同键重复。纯指针移动不会阻止复核键盘的残留状态。
         self.release_check = None;
         // 在更新按住集合之前判定，确保“单独按下”只看此前已经按住的键。
         let panel_taken = self.panel_takes(kind);
         match kind {
-            InputKind::Down(Button::Mouse(_)) => {
+            InputKind::Down(Button::Mouse(button)) => {
+                if !self.physical_held.contains(&Button::Mouse(button)) {
+                    self.pointer_presses[button as usize] = self.next_pointer_press.unwrap_or(0);
+                    self.next_pointer_press =
+                        self.next_pointer_press.and_then(|id| id.checked_add(1));
+                }
                 if let Some((x, y)) = pointer {
-                    self.notify(BackendEvent::PointerPressed { x, y });
+                    let press = self.pointer_presses[button as usize];
+                    self.notify(BackendEvent::PointerPressed { x, y, press });
                 }
             }
             InputKind::Down(Button::Key(0x1b))
@@ -1826,7 +1858,7 @@ impl ThreadState {
         decision.triggered = movement.triggered;
         movement.drags.append(&mut decision.drags);
         decision.drags = movement.drags;
-        self.finish_decision(decision, Some(kind))
+        self.finish_decision(decision, Some(kind), drag_press)
     }
 
     #[cfg(not(test))]
@@ -1881,6 +1913,7 @@ impl ThreadState {
         &mut self,
         mut decision: Decision,
         current: Option<InputKind>,
+        drag_press: u64,
     ) -> HookOutcome {
         // 待选候选与触发一样算作识别成功：轨迹按“已匹配”收起，选择交给界面。
         let choice = self.engine.take_gesture_choice();
@@ -1897,6 +1930,11 @@ impl ThreadState {
             let notification = BackendEvent::Drag {
                 event,
                 foreground: self.foreground as isize,
+                press: if event.phase == DragPhase::Started {
+                    drag_press
+                } else {
+                    0
+                },
             };
             if cancelled {
                 self.cancel_queued_replay();
@@ -3480,7 +3518,11 @@ mod tests {
         assert!(down.consume);
         assert!(matches!(
             rx.try_recv(),
-            Ok(BackendEvent::PointerPressed { x: -20, y: 30 })
+            Ok(BackendEvent::PointerPressed {
+                x: -20,
+                y: 30,
+                press: 1
+            })
         ));
         assert!(matches!(
             rx.try_recv(),

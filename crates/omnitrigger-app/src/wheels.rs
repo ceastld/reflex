@@ -485,7 +485,10 @@ impl Wheels {
                 },
             )?;
             match mode {
-                SaveMode::LayoutCopy(expected, _) if current.bindings.as_slice() != expected => {
+                // 与热键保存共用基线判断。改用预设后，内存中可能还留有不再写出的集合展开快照。
+                SaveMode::LayoutCopy(expected, _)
+                    if !crate::settings::same_bindings(&current.bindings, expected) =>
+                {
                     return Err("热键绑定已更改，布局未套用。请重新载入后再选择。".into());
                 }
                 SaveMode::LayoutCopy(_, Some(expected))
@@ -961,6 +964,76 @@ pub(super) mod tests {
         let lock = crate::settings::lock_config(&config, "热键").unwrap();
         assert!(save().unwrap_err().contains("正在保存热键"));
         drop(lock);
+        save().unwrap();
+        assert_eq!(Wheels::load(&config).unwrap(), proposed);
+        assert_eq!(std::fs::read(&config).unwrap(), bytes);
+    }
+
+    #[test]
+    fn checked_layout_copy_after_preset_change_ignores_only_unused_scope_snapshots() {
+        use crate::settings;
+
+        let scratch = Scratch::new();
+        let config = scratch.bindings();
+        let source = json!({
+            "version": 25, "app_sets": {"chromium": ["chrome", "msedge"]},
+            "bindings": [
+                {"id":1, "held":[{"kind":"key","value":20}],
+                 "activation":{"kind":"press","value":{"kind":"key","value":81}},
+                 "keyboard":{"dedicated_prefix":{"kind":"key","value":20},
+                     "restore_on_tap":true, "tap_scope":{"allow":["@chromium"]}},
+                 "process_scope":{"deny":["@chromium"]}, "message":"轮盘", "enabled":true,
+                 "action":{"kind":"show_wheel","wheel_id":"orbit-edit"}},
+                {"id":2, "held":[], "activation":{"kind":"press","value":{"kind":"key","value":124}},
+                 "message":"保留", "enabled":false, "action":{"kind":"notification"}}
+            ]
+        });
+        std::fs::write(&config, source.to_string()).unwrap();
+        let loaded = settings::load_trigger_configuration(&config, false).unwrap();
+        let mut live = loaded.bindings.clone();
+        live[0].spec.keyboard = Default::default();
+        settings::save_synced_configuration(&config, &loaded, &live, &loaded.excluded_applications)
+            .unwrap();
+        let disk = settings::load_from(&config).unwrap();
+        assert_ne!(disk, live);
+        assert!(settings::same_bindings(&disk, &live));
+
+        let bytes = std::fs::read(&config).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let baseline = Wheels::default();
+        let mut proposed = baseline.clone();
+        proposed.wheels[0].slots[0].label = "新名称".into();
+        let save = || {
+            proposed.save_layout_copy_checked(
+                &config,
+                &baseline,
+                &loaded.scenes,
+                &live,
+                &loaded.excluded_applications,
+            )
+        };
+        let mut reversed = saved["bindings"].clone();
+        reversed.as_array_mut().unwrap().reverse();
+        for (field, value) in [
+            ("/bindings", reversed),
+            ("/bindings/0/enabled", json!(false)),
+            ("/bindings/0/activation/value/value", json!(82)),
+            ("/bindings/0/action", json!({"kind":"notification"})),
+            ("/app_sets/chromium", json!(["chrome"])),
+            // 展开范围不变，但原文已不再引用应用集合。
+            (
+                "/bindings/0/process_scope/deny",
+                json!(["chrome", "msedge"]),
+            ),
+        ] {
+            let mut changed = saved.clone();
+            *changed.pointer_mut(field).unwrap() = value;
+            std::fs::write(&config, changed.to_string()).unwrap();
+            let error = save().unwrap_err();
+            assert!(error.contains("热键绑定已更改"), "{field}: {error}");
+            assert!(!scratch.wheels().exists());
+        }
+        std::fs::write(&config, &bytes).unwrap();
         save().unwrap();
         assert_eq!(Wheels::load(&config).unwrap(), proposed);
         assert_eq!(std::fs::read(&config).unwrap(), bytes);

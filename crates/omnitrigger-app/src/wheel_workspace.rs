@@ -2205,6 +2205,7 @@ impl Workspace {
         &mut self,
         event: DragEvent,
         foreground: isize,
+        press: u64,
         cx: &mut Context<Self>,
     ) {
         match event.phase {
@@ -2215,6 +2216,26 @@ impl Workspace {
                 let ActionSpec::ShowWheel(reference) = &binding.action else {
                     return;
                 };
+                // 窗外按下可以先关闭试用盘。即使 Started 经过异步交付也不能重开日常盘。
+                use crate::trial_presses::Start;
+                let start = self
+                    .trial_presses
+                    .classify(&event, press, self.wheel_generation);
+                if start != Start::Forward {
+                    if start == Start::CloseTrial
+                        && self
+                            .active_wheel
+                            .as_ref()
+                            .is_some_and(ActiveWheel::is_trial)
+                    {
+                        self.hide_wheel(cx);
+                    }
+                    self.send(BackendCommand::CancelDrag {
+                        session: event.session,
+                    });
+                    cx.notify();
+                    return;
+                }
                 let Activation::Drag {
                     min_distance_px, ..
                 } = binding.spec.activation

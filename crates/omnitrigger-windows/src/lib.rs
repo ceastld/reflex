@@ -385,10 +385,12 @@ pub enum BackendEvent {
     RecordingProgress(Vec<Button>),
     /// 完整配置只在录制完成时分配，避免放大每条输入通知。
     Recorded(Box<TriggerSpec>),
-    /// 物理鼠标按下的位置，仅用于当前界面的窗外点击判断，不改变输入决策。
+    /// 物理鼠标按下的位置，供界面判断窗外点击，不改变输入决策。
     PointerPressed {
         x: i32,
         y: i32,
+        /// 本次监听内递增的按压编号。重复按下沿用原编号，0 表示无法确认。
+        press: u64,
     },
     /// 物理 Esc 的新按下边沿，仅通知界面收起，不消费原按键；被面板导航接管时不发送。
     EscapePressed,
@@ -406,6 +408,8 @@ pub enum BackendEvent {
     Drag {
         event: omnitrigger_core::DragEvent,
         foreground: isize,
+        /// Started 对应的 PointerPressed 编号。终态或无法确认时为 0。
+        press: u64,
     },
     /// 匹配时冻结物理指针上下文；经过回放/界面队列后仍保留当时位置。
     Triggered {

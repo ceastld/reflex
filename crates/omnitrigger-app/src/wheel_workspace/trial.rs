@@ -212,7 +212,7 @@ impl Workspace {
         let Some(trial) = &drag.wheel.trial else {
             return;
         };
-        let selected = crate::radial_wheel::drag_slot_for_definition(
+        let selected = crate::radial_wheel::drag_target(
             drag.origin,
             position,
             &drag.wheel.definition,
@@ -224,7 +224,7 @@ impl Workspace {
             .as_ref()
             .and_then(|w| w.trial.as_ref())
             .is_some_and(|active| Rc::ptr_eq(&active.ticket, &trial.ticket));
-        if selected.is_none()
+        if selected == crate::radial_wheel::DragTarget::Cancel
             || !current
             || !self.trial_is_current(&trial.ticket)
             || !self.wheel_window.is_some_and(|window| {

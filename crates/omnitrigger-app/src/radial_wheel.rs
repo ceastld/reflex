@@ -276,21 +276,44 @@ pub fn drag_slot_for_definition(
     cancel_radius_px: u32,
     scale: f32,
 ) -> Option<usize> {
+    match drag_target(origin, position, definition, cancel_radius_px, scale) {
+        DragTarget::Slot(i) => Some(i),
+        DragTarget::Gap | DragTarget::Cancel => None,
+    }
+}
+
+/// 普通快拖落在空位不执行，试用则仍可点击。两者都以相同的物理起点判定取消。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DragTarget {
+    Cancel,
+    Gap,
+    Slot(usize),
+}
+
+pub(crate) fn drag_target(
+    origin: (i32, i32),
+    position: (i32, i32),
+    definition: &WheelDefinition,
+    cancel_radius_px: u32,
+    scale: f32,
+) -> DragTarget {
     if !layout_valid(definition) {
-        return None;
+        return DragTarget::Cancel;
     }
     if !explicit_layout(definition) {
-        return drag_slot(origin, position, definition.slots.len(), cancel_radius_px);
+        return drag_slot(origin, position, definition.slots.len(), cancel_radius_px)
+            .map_or(DragTarget::Cancel, DragTarget::Slot);
     }
     if !scale.is_finite() || scale <= 0. {
-        return None;
+        return DragTarget::Cancel;
     }
     let dx = (i64::from(position.0) - i64::from(origin.0)) as f64;
     let dy = (i64::from(position.1) - i64::from(origin.1)) as f64;
     if dx.hypot(dy) <= f64::from(cancel_radius_px) {
-        return None;
+        return DragTarget::Cancel;
     }
     sparse_vector_slot(dx / f64::from(scale), dy / f64::from(scale), definition)
+        .map_or(DragTarget::Gap, DragTarget::Slot)
 }
 
 fn definition_slot_position(
@@ -541,6 +564,9 @@ impl RadialWheel {
     /// 松开只保留最后指向的格子。之后必须重新点击或按键确认。
     pub(crate) fn finish_trial_drag(&mut self, cx: &mut Context<Self>) {
         if self.visible && self.trial.is_some() && self.drag_origin.take().is_some() {
+            if self.selected.is_none() {
+                self.error = Some("此处是空位，请点击可用格或按 Esc 取消。".into());
+            }
             self.drag_cancel_radius_px = 0;
             self.drag_scale = 1.;
             self.pointer_selecting = false;
@@ -760,7 +786,8 @@ impl RadialWheel {
                 definition,
             )
         });
-        if self.selected != selected || !self.pointer_selecting {
+        // 松开快拖后系统可能立即补一条移动。仍在空位时保留试用提示。
+        if self.selected != selected || (selected.is_some() && !self.pointer_selecting) {
             self.selected = selected;
             self.pointer_selecting = true;
             self.error = None;
@@ -2053,6 +2080,26 @@ mod tests {
         let (_, _, width, height) = definition_slot_position(&definition, 1).unwrap();
         let node_corner = (middle.0 + width / 2. - 0.1, middle.1 + height / 2. - 0.1);
         assert_eq!(definition_pointer_slot(node_corner, &definition), Some(1));
+    }
+
+    #[test]
+    fn trial_drag_separates_an_empty_direction_from_returning_to_the_origin() {
+        let definition = positioned_layout(&[(0, 0, 8, false), (1, 4, 16, false)]);
+        let origin = (-120, 45);
+        let classify = |point, scale| drag_target(origin, point, &definition, 9, scale);
+        assert_eq!(classify(origin, 1.), DragTarget::Cancel);
+        assert_eq!(classify((-111, 45), 1.), DragTarget::Cancel);
+        assert_eq!(classify((-110, 45), 1.), DragTarget::Gap);
+        assert_eq!(classify((-120, 35), 1.), DragTarget::Slot(0));
+        assert_eq!(classify((80, 45), 1.), DragTarget::Slot(1));
+        assert_eq!(classify((80, 45), 2.), DragTarget::Gap);
+        assert_eq!(classify((80, 45), f32::NAN), DragTarget::Cancel);
+        assert_eq!(classify((i32::MAX, 45), 1.), DragTarget::Gap);
+        // 日常盘在这些空位松手仍然不执行任何动作。
+        assert_eq!(
+            drag_slot_for_definition(origin, (-110, 45), &definition, 9, 1.),
+            None
+        );
     }
 
     #[test]
