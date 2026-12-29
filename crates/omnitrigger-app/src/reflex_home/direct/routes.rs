@@ -222,7 +222,7 @@ struct Candidate {
     index: Option<usize>,
 }
 
-fn distinct_position(slots: &[WheelSlot], index: usize, route: Route) -> bool {
+pub(super) fn distinct_position(slots: &[WheelSlot], index: usize, route: Route) -> bool {
     let slot = &slots[index];
     let Some(position) = slot.position else {
         return false;

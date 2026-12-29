@@ -254,7 +254,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn check_edited_layout(
+    pub(super) fn check_edited_layout(
         &self,
         before: &WheelDefinition,
         after: &WheelDefinition,

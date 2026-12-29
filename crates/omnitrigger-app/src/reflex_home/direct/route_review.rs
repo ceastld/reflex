@@ -7,6 +7,42 @@ use std::collections::BTreeSet;
 mod tests;
 
 impl Workspace {
+    fn current_route_selection(&self, change: &Rc<Change>, skipped: &Rc<BTreeSet<usize>>) -> bool {
+        Rc::ptr_eq(skipped, &self.home.route_skipped)
+            && self
+                .home
+                .draft
+                .as_ref()
+                .and_then(|d| d.routes.as_ref())
+                .is_some_and(|current| Rc::ptr_eq(current, change))
+    }
+
+    /// 仅在本次方案内选中同一布局的原始行。不会从轮盘另外补入候选。
+    pub(super) fn select_route_layout(
+        &mut self,
+        change: &Rc<Change>,
+        skipped: &Rc<BTreeSet<usize>>,
+        row: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = change.rows.get(row) else {
+            return;
+        };
+        if !self.current_route_selection(change, skipped) {
+            return;
+        }
+        self.home.route_skipped = Rc::new(
+            change
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, other)| (other.process != target.process).then_some(i))
+                .collect(),
+        );
+        self.home.notice = None;
+        cx.notify();
+    }
+
     pub(super) fn toggle_routes(
         &mut self,
         change: &Rc<Change>,
@@ -14,13 +50,7 @@ impl Workspace {
         indices: &[usize],
         cx: &mut Context<Self>,
     ) {
-        if !self
-            .home
-            .draft
-            .as_ref()
-            .and_then(|d| d.routes.as_ref())
-            .is_some_and(|current| Rc::ptr_eq(current, change))
-            || !Rc::ptr_eq(skipped, &self.home.route_skipped)
+        if !self.current_route_selection(change, skipped)
             || indices.is_empty()
             || indices.iter().any(|&i| i >= change.rows.len())
         {

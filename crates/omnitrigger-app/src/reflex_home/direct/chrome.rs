@@ -5,7 +5,7 @@ mod tests;
 mod ui;
 
 use super::{
-    direct, legacy_id,
+    direct, legacy_id, retire,
     routes::{ChromeRoute, Route},
     settings, ActionSpec, Review, Verb, WheelDefinition, Workspace,
 };
@@ -25,25 +25,41 @@ enum Group {
     Search,
     Copy,
     Settings,
+    EditWheel,
+}
+
+impl Group {
+    /// 确认页与最终格名共用目标名称，尤其要区分只读选区和发送 Ctrl+C。
+    fn replacement_label(self) -> Option<&'static str> {
+        match self {
+            Self::Copy => Some(Verb::CollectCopy.wheel_label()),
+            Self::Page => Some(Verb::SavePageLink.wheel_label()),
+            Self::Settings => Some(Verb::FileMenu.wheel_label()),
+            Self::EditWheel => Some(retire::EDIT_LABEL),
+            Self::Browser | Self::Search => None,
+        }
+    }
 }
 
 /// 沿用 Chrome 页的旧调用和目标去重检查，命令行只接受四种固定的浏览器动作。
 pub(super) fn browser_routes(wheel: &WheelDefinition) -> impl Iterator<Item = (usize, Route)> {
-    candidates::scan(wheel).into_iter().filter_map(|item| {
-        if item.group != Group::Browser {
-            return None;
-        }
-        [
-            ChromeRoute::OpenBlank,
-            ChromeRoute::CopyUrl,
-            ChromeRoute::CopyMarkdown,
-            ChromeRoute::CopyTitleUrl,
-        ]
+    candidates::scan_browser(wheel)
         .into_iter()
-        .map(Route::Chrome)
-        .find(|route| route.action().as_ref() == Some(&item.action))
-        .map(|route| (item.index, route))
-    })
+        .filter_map(|item| {
+            if item.group != Group::Browser {
+                return None;
+            }
+            [
+                ChromeRoute::OpenBlank,
+                ChromeRoute::CopyUrl,
+                ChromeRoute::CopyMarkdown,
+                ChromeRoute::CopyTitleUrl,
+            ]
+            .into_iter()
+            .map(Route::Chrome)
+            .find(|route| route.action().as_ref() == Some(&item.action))
+            .map(|route| (item.index, route))
+        })
 }
 
 #[derive(Clone)]
@@ -109,12 +125,11 @@ impl Choice {
         let mut replacements = 0;
         for item in self.chosen() {
             let slot = &mut slots[item.index];
+            if let Some(label) = item.group.replacement_label() {
+                slot.label = label.into();
+            }
             slot.action = match item.group {
                 Group::Search => ActionSpec::Selection(self.site.action()),
-                Group::Settings => {
-                    slot.label = "文件菜单".into();
-                    direct(Verb::FileMenu)
-                }
                 _ => item.action.clone(),
             };
             replacements += 1;
@@ -253,13 +268,12 @@ impl Workspace {
         }
         let preview = choice.preview();
         choice.check(&preview, |a| self.action_unavailable_reason(a))?;
-        let mut next = self.wheels.clone();
-        *next
-            .wheels
-            .iter_mut()
-            .find(|w| **w == *choice.source)
-            .ok_or(CHANGED)? = preview.wheel;
-        self.commit_direct_wheels(next, cx)?;
+        self.commit_history_change(
+            &choice.source,
+            &preview.wheel,
+            (preview.replacements, preview.added, 0),
+            cx,
+        )?;
         self.close_chrome_review(choice, cx);
         Ok(())
     }

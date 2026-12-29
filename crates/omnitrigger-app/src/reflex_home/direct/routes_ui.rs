@@ -115,8 +115,10 @@ impl Workspace {
             })
             .count();
         let mut list = div().flex().flex_col();
+        let multiple = layouts.len() > 1;
         for (index, (process, mut rows)) in layouts.into_iter().enumerate() {
             let name = routes::layout_name(process);
+            let first = rows[0].0;
             let line = div()
                 .flex()
                 .items_center()
@@ -127,11 +129,31 @@ impl Workspace {
                 .child(
                     detail_line(name.to_owned(), theme::TEXT)
                         .flex_none()
-                        .w(px(102.))
+                        .w(px(94.))
                         .truncate()
                         .id(("route-layout", index))
                         .tooltip(theme::text_tooltip(name.to_owned().into())),
-                );
+                )
+                .when(multiple, |el| {
+                    let draft = change.clone();
+                    let skipped = self.home.route_skipped.clone();
+                    let hint =
+                        format!("只勾选「{name}」的 {} 格，取消其他布局的勾选。", rows.len());
+                    el.child(
+                        detail_line("只选", theme::ACCENT)
+                            .id(("route-only", first))
+                            .flex_none()
+                            .px(px(4.))
+                            .py(px(3.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::rgb(theme::ACCENT_BG)))
+                            .tooltip(theme::text_tooltip(hint.into()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_route_layout(&draft, &skipped, first, cx)
+                            })),
+                    )
+                });
             rows.sort_by_key(|(_, row)| match row.route {
                 Route::SearchPrefix => 0,
                 Route::OpenLinks => 1,

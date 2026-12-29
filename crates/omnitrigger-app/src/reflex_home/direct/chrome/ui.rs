@@ -50,12 +50,14 @@ impl Choice {
             Group::Settings => {
                 "改作文件菜单，旧设置入口将被替换。在 Chrome 中不附加文件选区。".into()
             }
+            Group::EditWheel => {
+                "保留已有的文件菜单。选用后，原设置格会打开 Chrome 轮盘编辑页，不再显示旧设置列表。"
+                    .into()
+            }
         };
-        let name = match item.group {
-            Group::Settings => "设置菜单 → 文件菜单".into(),
-            Group::Copy => "选中收藏 → 复制选区收藏".into(),
-            Group::Page => "网页收藏 → 收藏网页链接".into(),
-            _ => slot.label.clone(),
+        let name = match item.group.replacement_label() {
+            Some(label) => format!("{} → {label}", slot.label),
+            None => slot.label.clone(),
         };
         (format!("{name}　{}", position(slot, item.index)), hint)
     }
@@ -72,6 +74,9 @@ impl Workspace {
         let changes = choice.items.len();
         let available = history_additions(wheel);
         let summary = match (changes, available.len()) {
+            (1, 0) if choice.items[0].group == Group::EditWheel => {
+                "可将 Chrome 的「设置菜单」改为「编辑轮盘」，保留已有的文件菜单。".into()
+            }
             (0, _) => format!(
                 "可补入{}。",
                 available
@@ -173,7 +178,7 @@ impl Workspace {
                 toggle,
                 title,
                 hint,
-                on && matches!(item.group, Group::Settings | Group::Copy),
+                on && matches!(item.group, Group::Settings | Group::EditWheel | Group::Copy),
             ));
             if item.group == Group::Search && on && !search {
                 search = true;
@@ -203,6 +208,7 @@ impl Workspace {
         }
         let problem = choice
             .check(&preview, |a| self.action_unavailable_reason(a))
+            .and_then(|()| self.check_edited_layout(&choice.source, &preview.wheel))
             .err();
         let ready = problem.is_none()
             && !self.recording
@@ -227,7 +233,13 @@ impl Workspace {
                     cx.notify();
                 }))
             });
-        body.when_some(problem, |el, error| {
+        body.when(self.home.wheel_undo.is_some(), |el| {
+            el.child(detail_line(
+                "保存后，之前的轮盘撤销记录将失效。",
+                theme::TEXT_SOFT,
+            ))
+        })
+        .when_some(problem, |el, error| {
             el.child(detail_line(error, theme::RECORD))
         })
         .child(

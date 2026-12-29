@@ -4,6 +4,8 @@ use crate::{
     wheels::{WheelPosition, Wheels},
 };
 
+mod remaining;
+
 fn fixture() -> WheelDefinition {
     let mut wheel = Wheels::default().wheels.remove(0);
     wheel.slots = vec![slot("保留", ActionSpec::Notification)];
@@ -74,7 +76,12 @@ fn chrome_defaults_keep_copy_search_and_settings_and_preserve_every_position() {
     let slots = &preview.wheel.app_overrides[1].slots;
     for (before, after) in source.app_overrides[1].slots.iter().zip(slots) {
         assert_eq!(before.position, after.position);
-        assert_eq!(before.label, after.label);
+        if before.label == "网页收藏" {
+            assert_eq!(after.label, Verb::SavePageLink.wheel_label());
+            assert_eq!(after.action, direct(Verb::SavePageLink));
+        } else {
+            assert_eq!(before.label, after.label);
+        }
         if matches!(
             before.label.as_str(),
             "搜索选中" | "设置菜单" | "选中收藏" | "保留"
@@ -133,6 +140,11 @@ fn full_chrome_switch_reuses_settings_position_once_and_can_fill_only_history_la
     );
     assert_eq!(slots[settings].action, direct(Verb::FileMenu));
     assert_eq!(slots[26].action, direct(Verb::ClipToggle));
+    for verb in [Verb::SavePageLink, Verb::CollectCopy] {
+        assert!(slots
+            .iter()
+            .any(|slot| slot.label == verb.wheel_label() && slot.action == direct(verb)));
+    }
     for action in [
         direct(Verb::ClipToggle),
         direct(Verb::FileMenu),
@@ -195,6 +207,7 @@ impl Workspace {
         let path = settings::path();
         let before = std::fs::read(&path).unwrap();
         let original_page = self.page;
+        let previous_cell = self.wheel_cell.take();
         self.page = crate::Page::Home;
         self.browser_connector_ui.simulate_installed(true);
         let mut initial = self.wheels.clone();
@@ -246,9 +259,14 @@ impl Workspace {
         let after = Wheels::load(&path).unwrap();
         assert_eq!(self.wheels, after);
         assert_eq!(after.wheels[0], current.preview().wheel);
+        let undo = self.home.wheel_undo.clone().unwrap();
+        self.undo_retirement(&undo, cx).unwrap();
+        assert_eq!(Wheels::load(&path).unwrap(), initial);
+        self.check_remaining_chrome(cx);
         assert_eq!(before, std::fs::read(&path).unwrap());
         assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
         self.browser_connector_ui.simulate_installed(false);
+        self.wheel_cell = previous_cell;
         self.page = original_page;
     }
 }

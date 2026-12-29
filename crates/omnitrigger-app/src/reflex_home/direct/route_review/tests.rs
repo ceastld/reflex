@@ -201,6 +201,7 @@ impl Workspace {
         assert!(partial.contains(&page));
 
         // 旧快照不能勾回、提交或放弃当前已可独立保存的十格。
+        self.select_route_layout(&change, &initial, page, cx);
         self.toggle_routes(&change, &initial, &[page], cx);
         self.finish_route_review(&change, &initial, true, cx);
         self.finish_route_review(&change, &initial, false, cx);
@@ -222,8 +223,32 @@ impl Workspace {
         assert!(reflex::pending(&path, false).unwrap().is_some());
         assert_eq!(Wheels::load(&path).unwrap(), before);
 
+        self.select_route_layout(&change, &none, page, cx);
+        let chrome = self.home.route_skipped.clone();
+        let picked = change.selected(&chrome);
+        assert_eq!(picked.len(), 2);
+        assert!(picked
+            .iter()
+            .all(|r| r.process.as_deref() == Some("Chrome.EXE")));
+        assert!(self
+            .check_route_review(&change)
+            .unwrap_err()
+            .contains("连接器"));
+        self.select_route_layout(&change, &chrome, all.len(), cx);
+        assert_eq!(self.home.route_skipped, chrome);
+        let common = change
+            .rows
+            .iter()
+            .position(|r| r.process.is_none())
+            .unwrap();
+        self.select_route_layout(&change, &chrome, common, cx);
+        let shared = self.home.route_skipped.clone();
+        assert!(change.selected(&shared).iter().all(|r| r.process.is_none()));
+        self.check_route_review(&change).unwrap();
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+
         let selected: Vec<_> = all.into_iter().filter(|&i| i != page).collect();
-        self.toggle_routes(&change, &none, &selected, cx);
+        self.toggle_routes(&change, &shared, &selected, cx);
         self.reload_home(cx);
         assert_eq!(self.home.route_skipped, partial);
         let loaded = self.home.draft.as_ref().unwrap();
