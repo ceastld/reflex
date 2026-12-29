@@ -27,6 +27,10 @@ impl Workspace {
         if self.wheel_generation != generation
             || self.wheel_active.as_deref() != Some(id)
             || self.drag_wheel_session.is_some()
+            || self
+                .active_wheel
+                .as_ref()
+                .is_some_and(ActiveWheel::is_trial)
         {
             return;
         }

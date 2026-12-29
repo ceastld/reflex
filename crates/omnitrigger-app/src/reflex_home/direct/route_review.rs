@@ -3,6 +3,8 @@ use super::*;
 use routes::{Change, Picks};
 
 mod cleanup;
+mod try_wheel;
+pub(crate) use try_wheel::WheelTrial;
 
 #[cfg(test)]
 mod tests;
@@ -14,6 +16,7 @@ impl Workspace {
 
     fn current_route_snapshot(&self, change: &Rc<Change>, picks: &Rc<Picks>) -> bool {
         self.home.settings_cleanup.is_none()
+            && self.home.wheel_trial.is_none()
             && Rc::ptr_eq(picks, &self.home.route_picks)
             && self
                 .active_routes()
@@ -335,6 +338,13 @@ impl Workspace {
     }
 
     fn checked_route_picks(&self, change: &Change) -> Result<Rc<Picks>, String> {
+        if self.home.wheel_trial.is_some() {
+            return Err("请先结束轮盘试用。".into());
+        }
+        self.review_route_picks(change, false)
+    }
+
+    fn review_route_picks(&self, change: &Change, trial: bool) -> Result<Rc<Picks>, String> {
         if self.test_data || self.legacy_close_requested || self.wheels_error.is_some() {
             return Err("请在可用的日常轮盘中核对这份方案。".into());
         }
@@ -364,6 +374,10 @@ impl Workspace {
         }
         if selected.len() > 32 {
             return Err("一次最多调整 32 格，请减少勾选。".into());
+        }
+        // 试用保留原方位。依赖不满足的格子在实际轮盘中单独禁用。
+        if trial {
+            return Ok(picks);
         }
         for row in selected {
             // 这些临时的编辑目标仅用于复核原格身份，最终不会写入编辑动作。

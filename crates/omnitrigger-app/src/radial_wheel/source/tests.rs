@@ -139,6 +139,65 @@ fn sample() -> WheelDefinition {
     wheel
 }
 
+fn check_trial(
+    view: &mut RadialWheel,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<RadialWheel>,
+    rx: &std::sync::mpsc::Receiver<WheelRequest>,
+) {
+    use omnitrigger_windows::PanelKey;
+
+    let mut wheel = sample();
+    wheel.slots[1] = slot(direct(Verb::Reopen));
+    view.present(wheel, 4, vec![None; 4], false, window, cx);
+    view.begin_trial(vec![true, true, false, true], cx);
+    // 即使主窗口刷新后报告全部就绪，旧外部动作、未勾选格和编辑器仍不能执行。
+    view.update_states(vec![None; 4], cx);
+    for i in [0, 2, 3] {
+        view.run(i, window);
+        assert!(view.error.is_some() && view.is_visible());
+        view.navigation_key(PanelKey::Digit((i + 1) as u8), window, cx);
+    }
+    view.navigation_key(PanelKey::Right, window, cx);
+    assert_eq!(view.selected, Some(1));
+    view.begin_drag((200, 200), 30, (200, 70), 1., cx);
+    view.update_drag((330, 200), cx);
+    view.navigation_key(PanelKey::Digit(2), window, cx);
+    view.navigation_key(PanelKey::Enter, window, cx);
+    drop(view.hub(260.));
+    view.finish_trial_drag(cx);
+    view.update_drag((200, 200), cx);
+    assert!(view.is_visible() && view.trial.is_some() && view.drag_origin.is_none());
+    assert_eq!(view.selected, Some(1));
+    assert!(rx.try_recv().is_err());
+    view.navigation_key(PanelKey::Enter, window, cx);
+    view.navigation_key(PanelKey::Digit(2), window, cx);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(WheelRequest::Run {
+            slot: 1,
+            generation: 4,
+            reopen_list: false,
+            ..
+        })
+    ));
+    assert!(!view.is_visible() && view.trial.is_none() && rx.try_recv().is_err());
+
+    view.present(sample(), 5, vec![None; 4], false, window, cx);
+    view.begin_trial(vec![false, true, true, false], cx);
+    view.begin_drag((200, 200), 30, (330, 200), 1., cx);
+    view.navigation_key(PanelKey::Escape, window, cx);
+    view.finish_trial_drag(cx);
+    assert!(matches!(rx.try_recv(), Ok(WheelRequest::Close)));
+    assert!(!view.is_visible() && view.trial.is_none());
+    view.present(sample(), 6, vec![None; 4], false, window, cx);
+    view.begin_trial(vec![false; 4], cx);
+    view.present(sample(), 7, vec![None; 4], false, window, cx);
+    view.navigation_key(PanelKey::Right, window, cx);
+    assert!(view.trial.is_none() && view.selected == Some(0));
+    assert!(rx.try_recv().is_err());
+}
+
 #[test]
 #[ignore = "独立隐藏轮盘，使用合成场景与请求队列，不运行实际动作"]
 fn isolated_hub() {
@@ -205,6 +264,7 @@ fn isolated_hub() {
                     view.navigation_key(PanelKey::Right, window, cx);
                     view.navigation_key(PanelKey::Right, window, cx);
                     assert_eq!(source(view), Some("本档历史"));
+                    check_trial(view, window, cx, &rx);
                 })
                 .unwrap();
             done.send(()).unwrap();

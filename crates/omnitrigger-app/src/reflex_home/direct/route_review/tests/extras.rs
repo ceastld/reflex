@@ -8,6 +8,7 @@ mod local;
 mod note_targets;
 mod purposes;
 mod settings_cleanup;
+mod wheel_trial;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
@@ -331,6 +332,7 @@ impl Workspace {
             self.reload_home(cx);
             if case == Case::Manual {
                 self.check_history_cells(&before, true, cx);
+                self.check_wheel_trial(cx);
                 assert_eq!(std::fs::read(&pending).unwrap(), bytes);
             }
             let change = self.home.draft.as_ref().unwrap().routes.clone().unwrap();

@@ -1592,6 +1592,7 @@ impl Workspace {
             self.diagnostic_section = None;
         }
         if page != Page::Home {
+            self.stop_wheel_trial(cx);
             self.finish_trial();
         }
         self.page = page;
@@ -1641,6 +1642,7 @@ impl Workspace {
             return;
         }
         self.restarting = true;
+        self.stop_wheel_trial(cx);
         self.hide_wheel(cx);
         self.ready = false;
         self.error = None;
@@ -1708,6 +1710,7 @@ impl Workspace {
                 self.sync_update_restart(cx);
             }
             if paused {
+                self.stop_wheel_trial(cx);
                 self.hide_wheel(cx);
             }
             self.status = if paused {
@@ -1761,6 +1764,7 @@ impl Workspace {
     }
 
     fn sync_bindings(&mut self) {
+        // 仅刷新扩展状态也会重新下发监听。不能让等候中的下一次快拖突然恢复旧动作。
         self.home.trial = None;
         if !self.mode.owns_input_engine() || !self.listen {
             self.bindings_need_sync = false;
@@ -4011,7 +4015,7 @@ impl Workspace {
                 }
             }
             ActionSpec::ShowWheel(reference) => {
-                self.open_wheel_for(&reference.wheel_id, target, cx)
+                self.open_bound_wheel(&reference.wheel_id, target, source, cx)
             }
             ActionSpec::EditWheel {} => {
                 // 只有轮盘格拥有布局和方位，普通动作派发不能猜测目标。
@@ -4470,6 +4474,7 @@ impl Workspace {
                 return;
             }
         };
+        self.stop_wheel_trial(cx);
         self.hide_wheel(cx);
         self.error = None;
         self.recording_for_panel = false;
@@ -7205,6 +7210,7 @@ fn main() {
                             if !view.legacy_close_requested
                                 && tray_window.is_some_and(omnitrigger_windows::hide_to_tray)
                             {
+                                view.stop_wheel_trial(cx);
                                 if view.recording {
                                     view.send(BackendCommand::CancelRecording);
                                 }

@@ -15,6 +15,7 @@ mod layout;
 mod local;
 mod retire;
 mod route_review;
+pub(crate) use route_review::WheelTrial;
 pub(crate) mod routes;
 mod routes_ui;
 mod running;

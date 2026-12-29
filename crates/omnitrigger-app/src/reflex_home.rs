@@ -5,6 +5,7 @@ use settings::reflex::{self, Preview, Request};
 mod author;
 mod direct;
 pub(crate) use direct::routes;
+pub(crate) use direct::WheelTrial;
 mod effects;
 mod paste;
 mod search_switch;
@@ -22,6 +23,7 @@ pub(super) struct Home {
     route_quick: Option<std::rc::Rc<routes::Picks>>,
     // 快选页的显示范围和临时取消项。切换应用后仍可回到之前的勾选。
     route_filter: routes::QuickFilter,
+    pub(super) wheel_trial: Option<std::rc::Rc<WheelTrial>>,
     // 清空旧设置入口只能由单独的核对页提交，不能跨刷新复用。
     settings_cleanup: Option<std::rc::Rc<routes::SettingsCleanup>>,
     route_extra_count: usize,
@@ -61,6 +63,7 @@ impl Home {
             route_previous: None,
             route_quick: None,
             route_filter: Default::default(),
+            wheel_trial: None,
             settings_cleanup: None,
             route_extra_count: 0,
             local_routes: Vec::new(),
@@ -125,7 +128,7 @@ fn sample(index: usize) -> Request {
 
 impl Workspace {
     pub(crate) fn reviewing_home_wheel(&self) -> bool {
-        self.home.wheel_batch.is_some()
+        self.home.wheel_batch.is_some() || self.home.wheel_trial.is_some()
     }
 
     fn home_idle(&self) -> bool {
@@ -156,6 +159,7 @@ impl Workspace {
     }
 
     pub(super) fn reload_home(&mut self, cx: &mut Context<Self>) {
+        self.stop_wheel_trial(cx);
         self.finish_trial();
         self.home.settings_cleanup = None;
         self.home.wheel_batch = None;

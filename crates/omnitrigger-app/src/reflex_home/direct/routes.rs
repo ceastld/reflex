@@ -22,6 +22,8 @@ mod quick;
 pub(in crate::reflex_home) use quick::QuickFilter;
 #[cfg(test)]
 pub(super) mod tests;
+mod trial;
+pub(crate) use trial::Trial;
 
 const MAX_BATCH: usize = 32;
 

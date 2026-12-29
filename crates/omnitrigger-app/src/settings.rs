@@ -1506,7 +1506,7 @@ fn save_binding_document(
     save_editor_file(destination, original, text)
 }
 
-fn same_bindings(left: &[Binding], right: &[Binding]) -> bool {
+pub(crate) fn same_bindings(left: &[Binding], right: &[Binding]) -> bool {
     left.len() == right.len()
         && left.iter().zip(right).all(|(a, b)| {
             // 比较合成后的范围与持久化的引用原文，忽略读取时留下的展开快照。

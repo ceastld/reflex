@@ -11,6 +11,7 @@ pub(super) mod layout_copy;
 mod legacy_feedback;
 pub(crate) mod reopen;
 pub(super) mod replacements;
+mod trial;
 
 use crate::{
     radial_wheel::RingGeometry,
@@ -127,6 +128,7 @@ fn remap_wheel_runtime_ids(old: &Wheels, new: &Wheels, ids: &mut HashMap<WheelSl
 
 #[derive(Clone)]
 pub(super) struct ActiveWheel {
+    trial: Option<trial::TrialView>,
     definition: WheelDefinition,
     application: Option<String>,
     runtime_ids: Vec<u64>,
@@ -181,6 +183,7 @@ impl ActiveWheel {
             .is_some_and(|p| p.eq_ignore_ascii_case("explorer.exe"))
             && chrome_links::file_layout(process, context.role);
         Ok(Self {
+            trial: None,
             definition,
             application,
             runtime_ids,
@@ -200,6 +203,9 @@ impl ActiveWheel {
     fn selection(&self, index: usize) -> Result<(u64, String, WheelSlot), &'static str> {
         let missing = "这个轮盘格子已不存在。";
         let slot = self.definition.slots.get(index).ok_or(missing)?;
+        if let Some(reason) = self.trial_blocked(index, slot) {
+            return Err(reason);
+        }
         // 快拖结束可能早于首帧绘制，不能只依赖浮窗的禁用状态。
         if let Some(reason) = self.target_error(slot) {
             return Err(reason);
@@ -995,6 +1001,7 @@ impl Workspace {
     }
 
     pub(super) fn replace_wheels(&mut self, wheels: Wheels, cx: &mut Context<Self>) {
+        self.clear_wheel_trial();
         let changed = self.wheels != wheels;
         if changed {
             self.forget_wheel_undo();
@@ -1830,6 +1837,13 @@ impl Workspace {
     }
 
     pub(super) fn hide_wheel(&mut self, cx: &mut Context<Self>) {
+        if self
+            .active_wheel
+            .as_ref()
+            .is_some_and(ActiveWheel::is_trial)
+        {
+            self.clear_wheel_trial();
+        }
         if let Some(drag) = self.drag_wheel_session.take() {
             self.send(BackendCommand::CancelDrag {
                 session: drag.session,
@@ -1910,7 +1924,11 @@ impl Workspace {
             .slots
             .iter()
             .zip(&wheel.runtime_ids)
-            .map(|(slot, runtime_id)| {
+            .enumerate()
+            .map(|(index, (slot, runtime_id))| {
+                if let Some(reason) = wheel.trial_blocked(index, slot) {
+                    return Some(reason.into());
+                }
                 if self.paused || !self.ready {
                     return Some("监听尚未就绪或已暂停。".into());
                 }
@@ -1940,14 +1958,15 @@ impl Workspace {
         original: Option<omnitrigger_windows::ShortcutTarget>,
         cx: &mut Context<Self>,
     ) {
-        self.open_wheel_placed(id, None, original, cx);
+        self.open_wheel_placed(id, None, original, false, cx);
     }
 
-    fn open_wheel_placed(
+    fn present_wheel(
         &mut self,
         id: &str,
         placement: Option<DragPlacement>,
         original: Option<omnitrigger_windows::ShortcutTarget>,
+        ticket: Option<std::rc::Rc<crate::reflex_home::WheelTrial>>,
         cx: &mut Context<Self>,
     ) {
         if self.recording {
@@ -2016,14 +2035,15 @@ impl Workspace {
                 (None, omnitrigger_core::WindowRole::Unknown),
                 |(process, role)| (Some(process), role),
             );
-        let wheel = match ActiveWheel::for_target(
+        let context = crate::wheel_scenes::TargetContext {
+            process: scene_process.as_deref(),
+            role,
+        };
+        let mut wheel = match ActiveWheel::for_target(
             &definition,
             &self.wheel_scenes,
             process.as_deref(),
-            crate::wheel_scenes::TargetContext {
-                process: scene_process.as_deref(),
-                role,
-            },
+            context,
             &mut self.wheel_runtime_ids,
             &mut self.triggers,
         ) {
@@ -2034,6 +2054,19 @@ impl Workspace {
                 return;
             }
         };
+        if let Some(ticket) = ticket {
+            if let Err(reason) = wheel.apply_trial(
+                ticket,
+                &definition,
+                &self.wheel_scenes,
+                process.as_deref(),
+                context,
+            ) {
+                self.show_toast(Vec::new(), reason, HitSource::Wheel, cx);
+                return;
+            }
+        }
+        let allowed = wheel.trial.as_ref().map(|t| t.enabled.clone());
         let wheel_size = crate::radial_wheel::wheel_size(&wheel.definition);
         let window = match self.prepare_wheel(cx) {
             Ok(window) => window,
@@ -2050,6 +2083,9 @@ impl Workspace {
         self.active_wheel = Some(wheel);
         let result = window.update(cx, |view, window, cx| {
             view.present(definition, generation, states, self.test_data, window, cx);
+            if let Some(mask) = allowed {
+                view.begin_trial(mask, cx);
+            }
             if let Some(drag) = placement {
                 view.begin_drag(
                     drag.origin,
@@ -2117,7 +2153,13 @@ impl Workspace {
                         {
                             this.wheel_registered = Some(handle);
                             this.send(BackendCommand::SetPanelWindow(Some(handle)));
-                            this.status = if placement.is_some() {
+                            this.status = if this
+                                .active_wheel
+                                .as_ref()
+                                .is_some_and(ActiveWheel::is_trial)
+                            {
+                                "直连试用 · 快拖松手不会执行，请点击试用格确认。"
+                            } else if placement.is_some() {
                                 "快速拖拽已认领：按住移动选择，松开鼠标键执行，回到起点取消。"
                             } else {
                                 "轨道轮盘已打开：移动选择后点击，或用数字键执行。"
@@ -2218,7 +2260,13 @@ impl Workspace {
                     return;
                 };
                 let previous_generation = self.wheel_generation;
-                self.open_wheel_placed(&reference.wheel_id, Some(placement), Some(target), cx);
+                self.open_wheel_placed(
+                    &reference.wheel_id,
+                    Some(placement),
+                    Some(target),
+                    true,
+                    cx,
+                );
                 // 早期失败也不能沿用刚才已经打开的同名轮盘。
                 if self.wheel_generation == previous_generation
                     || self.wheel_active.as_deref() != Some(reference.wheel_id.as_str())
@@ -2291,8 +2339,6 @@ impl Workspace {
                         .update(cx, |view, _, _| view.is_visible())
                         .unwrap_or(false)
                 });
-                // Ended 即刻按最终位置决策；即便快速甩动先于首帧显示，也不丢失完整会话。
-                self.hide_wheel(cx);
                 if event.phase == DragPhase::Cancelled
                     || !still_visible
                     || self.paused
@@ -2300,10 +2346,17 @@ impl Workspace {
                     || !self.ready
                     || !target_unchanged
                 {
+                    self.hide_wheel(cx);
                     self.status = "拖拽轮盘已取消。".into();
                     cx.notify();
                     return;
                 }
+                if drag.wheel.is_trial() {
+                    self.release_trial_drag(&drag, event.position, cx);
+                    return;
+                }
+                // 普通轮盘快速甩动先于首帧显示时，仍按松手时的最终位置执行。
+                self.hide_wheel(cx);
                 let selected = crate::radial_wheel::drag_slot_for_definition(
                     drag.origin,
                     event.position,
@@ -2382,6 +2435,20 @@ impl Workspace {
 
     pub(super) fn poll_wheel(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        if self
+            .home
+            .wheel_trial
+            .as_ref()
+            .is_some_and(|ticket| !self.trial_is_current(ticket))
+            || self
+                .active_wheel
+                .as_ref()
+                .and_then(|w| w.trial.as_ref())
+                .is_some_and(|t| !self.trial_is_current(&t.ticket))
+        {
+            self.stop_wheel_trial(cx);
+            changed = true;
+        }
         for _ in 0..8 {
             let Ok(request) = self.wheel_requests.try_recv() else {
                 break;
@@ -2402,11 +2469,14 @@ impl Workspace {
                     let target = self.wheel_target;
                     let target_unchanged = target.is_some()
                         && omnitrigger_windows::capture_shortcut_target().ok() == target;
-                    let selected = self.active_wheel.as_ref().map(|wheel| {
-                        wheel.selection(slot).and_then(|(id, name, entry)| {
-                            reopen::clicked(entry, reopen_list).map(|entry| (id, name, entry))
-                        })
-                    });
+                    let selected = self
+                        .active_wheel
+                        .as_ref()
+                        .map(|wheel| wheel.click_selection(self, target, slot, reopen_list));
+                    let trial = self
+                        .active_wheel
+                        .as_ref()
+                        .is_some_and(ActiveWheel::is_trial);
                     self.hide_wheel(cx);
                     if self.paused || self.recording || !self.ready || !target_unchanged {
                         self.status = "轮盘已取消：前台、监听或录制状态已变化。".into();
@@ -2416,6 +2486,9 @@ impl Workspace {
                         match selected {
                             Ok((id, name, entry)) => {
                                 self.execute_wheel_entry(id, name, entry, target, cx)
+                            }
+                            Err(reason) if trial => {
+                                self.show_toast(Vec::new(), reason.into(), HitSource::Wheel, cx)
                             }
                             Err(reason) => self.error = Some(reason.into()),
                         }

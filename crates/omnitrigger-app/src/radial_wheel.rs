@@ -21,6 +21,9 @@ use crate::{
 };
 
 mod source;
+mod trial;
+
+use trial::Trial;
 
 pub const WHEEL_SIZE: f32 = 520.;
 const CENTER: f32 = WHEEL_SIZE / 2.;
@@ -435,6 +438,7 @@ pub struct RadialWheel {
     test_data: bool,
     generation: u64,
     states: Vec<Option<String>>,
+    trial: Option<Trial>,
     requests: SyncSender<WheelRequest>,
     wake: UiWake,
     focus: FocusHandle,
@@ -464,6 +468,7 @@ impl RadialWheel {
             test_data: false,
             generation: 0,
             states: Vec::new(),
+            trial: None,
             requests,
             wake,
             focus: cx.focus_handle(),
@@ -493,6 +498,7 @@ impl RadialWheel {
         self.test_data = test_data;
         self.generation = generation;
         self.states = states;
+        self.trial = None;
         self.selected = None;
         self.pointer_selecting = false;
         self.drag_origin = None;
@@ -506,6 +512,7 @@ impl RadialWheel {
 
     pub fn hide(&mut self, window: &mut Window) {
         self.visible = false;
+        self.trial = None;
         self.selected = None;
         self.pointer_selecting = false;
         self.drag_origin = None;
@@ -519,6 +526,26 @@ impl RadialWheel {
 
     pub fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    pub(crate) fn begin_trial(&mut self, enabled: Vec<bool>, cx: &mut Context<Self>) {
+        let Some(definition) = self.definition.as_ref().filter(|_| self.visible) else {
+            return;
+        };
+        let trial = Trial::new(definition, enabled);
+        trial.restrict(&mut self.states);
+        self.trial = Some(trial);
+        cx.notify();
+    }
+
+    /// 松开只保留最后指向的格子。之后必须重新点击或按键确认。
+    pub(crate) fn finish_trial_drag(&mut self, cx: &mut Context<Self>) {
+        if self.visible && self.trial.is_some() && self.drag_origin.take().is_some() {
+            self.drag_cancel_radius_px = 0;
+            self.drag_scale = 1.;
+            self.pointer_selecting = false;
+            cx.notify();
+        }
     }
 
     /// 原按压被核心认领后进入拖拽模式，初始方向仍以原物理按下点为准。
@@ -575,7 +602,10 @@ impl RadialWheel {
         }
     }
 
-    pub fn update_states(&mut self, states: Vec<Option<String>>, cx: &mut Context<Self>) {
+    pub fn update_states(&mut self, mut states: Vec<Option<String>>, cx: &mut Context<Self>) {
+        if let Some(trial) = &self.trial {
+            trial.restrict(&mut states);
+        }
         if self.states != states {
             self.states = states;
             cx.notify();
@@ -687,10 +717,11 @@ impl RadialWheel {
                 wheel_id: definition.id.clone(),
                 slot,
                 generation: self.generation,
-                reopen_list: crate::wheel_workspace::reopen::list_requested(
-                    &definition.slots[slot],
-                    omnitrigger_windows::left_control_down,
-                ),
+                reopen_list: self.trial.is_none()
+                    && crate::wheel_workspace::reopen::list_requested(
+                        &definition.slots[slot],
+                        omnitrigger_windows::left_control_down,
+                    ),
             },
             window,
         );
@@ -870,21 +901,20 @@ impl RadialWheel {
         let slot = selected.map(|(slot, _)| slot);
         let tone = slot.map_or(self.color(), |slot| self.tone(slot));
         let dragging = self.drag_origin.is_some();
-        let (caption, title, hint) = match selected {
+        let (caption, title) = match selected {
             Some((slot, entry)) => (
                 format!(
                     "{:02} · {}",
                     slot + 1,
-                    source::label(&entry.action, self.test_data)
+                    if self.trial.is_some()
+                        && matches!(entry.action, crate::ActionSpec::Notification)
+                    {
+                        "不可试用"
+                    } else {
+                        source::label(&entry.action, self.test_data)
+                    }
                 ),
                 entry.label.clone(),
-                if self.unavailable(slot).is_some() {
-                    "暂不可用"
-                } else if dragging {
-                    "松开鼠标键执行"
-                } else {
-                    "点击执行"
-                },
             ),
             None => (
                 "ORBIT".into(),
@@ -892,12 +922,19 @@ impl RadialWheel {
                     .as_ref()
                     .map(|definition| definition.name.clone())
                     .unwrap_or_else(|| "自定义轮盘".into()),
-                if dragging {
-                    "回到起点取消"
-                } else {
-                    "点击中央取消"
-                },
             ),
+        };
+        let trial = self.trial.is_some();
+        let hint = match (trial, dragging, slot) {
+            (true, true, _) => "试用 · 松手不执行",
+            (true, false, None) => "试用 · 点中央取消",
+            (true, false, Some(i)) if self.unavailable(i).is_some() => "试用 · 不可用",
+            (true, false, Some(_)) => "点击试用一次",
+            (false, true, None) => "回到起点取消",
+            (false, false, None) => "点击中央取消",
+            (false, _, Some(i)) if self.unavailable(i).is_some() => "暂不可用",
+            (false, true, Some(_)) => "松开鼠标键执行",
+            (false, false, Some(_)) => "点击执行",
         };
         div()
             .absolute()
@@ -946,12 +983,29 @@ impl RadialWheel {
             .child(
                 div()
                     .text_size(px(10.5))
-                    .text_color(rgb(theme::TEXT_SOFT))
+                    .text_color(rgb(if trial {
+                        theme::RECORD
+                    } else {
+                        theme::TEXT_SOFT
+                    }))
                     .child(hint),
             )
     }
 
     fn configure_tool(&self) -> Stateful<Div> {
+        if self.trial.is_some() {
+            return div()
+                .id("wheel-trial")
+                .size(px(32.))
+                .rounded_full()
+                .bg(rgb(theme::RECORD_BG))
+                .text_color(rgb(theme::RECORD))
+                .text_size(px(11.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child("试用");
+        }
         let color = self.color();
         div()
             .id("wheel-configure")
@@ -1693,16 +1747,18 @@ impl Render for RadialWheel {
             .error
             .clone()
             .or_else(|| self.selected.and_then(|slot| self.unavailable(slot)));
-        let hint = status.clone().unwrap_or_else(|| {
-            if self.drag_origin.is_some() {
-                format!(
-                    "松开鼠标键执行 · 回到起点取消（{}px 内）",
-                    self.drag_cancel_radius_px
-                )
-            } else {
-                "指向后点击 · 1–8 直达 · 方向键 + Enter · Esc / 右键取消".into()
-            }
-        });
+        let hint = if self.trial.is_some() {
+            trial::hint(self.drag_origin.is_some(), status.as_deref())
+        } else if let Some(reason) = &status {
+            reason.clone()
+        } else if self.drag_origin.is_some() {
+            format!(
+                "松开鼠标键执行 · 回到起点取消（{}px 内）",
+                self.drag_cancel_radius_px
+            )
+        } else {
+            "指向后点击 · 1–8 直达 · 方向键 + Enter · Esc / 右键取消".into()
+        };
         div()
             .id("radial-wheel")
             .track_focus(&self.focus)
@@ -1763,7 +1819,7 @@ impl Render for RadialWheel {
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
-                            if this.drag_origin.is_none() {
+                            if this.drag_origin.is_none() && this.trial.is_none() {
                                 if let Some(definition) = &this.definition {
                                     this.request(
                                         WheelRequest::Configure {
@@ -1808,7 +1864,7 @@ impl Render for RadialWheel {
                             .rounded(px(13.))
                             .bg(theme::hsla(0x0b0f17, 0.94))
                             .border_1()
-                            .border_color(if status.is_some() {
+                            .border_color(if status.is_some() || self.trial.is_some() {
                                 theme::hsla(theme::RECORD, 0.42)
                             } else {
                                 theme::hsla(0x9fb2d6, 0.12)
@@ -1825,7 +1881,7 @@ impl Render for RadialWheel {
                                     .text_center()
                                     .line_clamp(2)
                                     .text_ellipsis()
-                                    .text_color(rgb(if status.is_some() {
+                                    .text_color(rgb(if status.is_some() || self.trial.is_some() {
                                         theme::RECORD_TEXT
                                     } else {
                                         theme::TEXT_DIM
