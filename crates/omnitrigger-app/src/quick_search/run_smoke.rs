@@ -131,6 +131,54 @@ fn check_late_search_events(
     }
 }
 
+fn check_eaclip_cache(
+    search: &mut QuickSearch,
+    window: &mut Window,
+    cx: &mut Context<QuickSearch>,
+) {
+    use crate::eaclip::Verb;
+    let workspace = search.workspace.upgrade().unwrap();
+    search.index = workspace.update(cx, |v, _| {
+        assert!(v.test_data && !v.plugins.eaclip_enabled());
+        v.plugin_settings_error = Some(r"D:\private\plugins.json".into());
+        v.eaclip_changing = true;
+        assert!(EaClipShortcuts::from_workspace(v)
+            .protected_query("jtb")
+            .is_none());
+        v.test_data = false;
+        v.eaclip_changing = false;
+        let broken = SearchIndex::from_workspace(v);
+        for query in ["JtB", "wjcd", "DKJTB", "xzsc"] {
+            assert!(matches!(broken.results(query), Results::Destinations(items)
+                if matches!(items.first(), Some(Destination::EaClipUnavailable { reason, .. })
+                    if reason.contains("插件设置") && !reason.contains("private"))));
+        }
+        v.plugin_settings_error = None;
+        let disabled = SearchIndex::from_workspace(v);
+        assert!(disabled.eaclip_shortcuts.protected_query("wjcd").is_none());
+        disabled
+    });
+    search.application_refresh = ApplicationRefresh::Loading;
+    search.fill_query("WjCd", window, cx);
+    search.sync_input(window, cx);
+    // 用不会触发动作的占位项模拟旧结果。首次启用时，即使查询未变，确认也只会刷新。
+    let old = Destination::EaClipUnavailable {
+        verb: Verb::ClipToggle,
+        reason: "旧结果",
+    };
+    search.results = Results::Destinations(vec![old.clone()]);
+    workspace.update(cx, |v, _| v.eaclip_changing = true);
+    search.click_destination(search.input_revision, 0, &old, window, cx);
+    assert!(matches!(&search.results, Results::Destinations(items)
+        if matches!(items.first(), Some(Destination::EaClipUnavailable { verb: Verb::FileMenu, .. }))));
+    workspace.update(cx, |v, _| v.eaclip_changing = false);
+    search.confirm(window, cx);
+    assert!(matches!(&search.results, Results::Destinations(items)
+        if matches!(items.first(), Some(Destination::EaClipUnavailable { reason, .. })
+            if reason.contains("未启用"))));
+    workspace.update(cx, |v, _| v.test_data = true);
+}
+
 #[test]
 #[ignore = "独立隐藏 GPUI 窗口，不安装 Hook 或访问日常 EaClip"]
 fn isolated_eaclip_search() {
@@ -288,6 +336,7 @@ fn isolated_eaclip_search() {
                 }).unwrap();
                 search.update(cx, |v, _, _| assert_eq!(v.selected, 0)).unwrap();
             }
+            search.update(cx, check_eaclip_cache).unwrap();
             main.update(cx, |v, _, _| {
                 assert!(v.hits.is_empty());
                 assert!(v.search_invocations.is_empty());

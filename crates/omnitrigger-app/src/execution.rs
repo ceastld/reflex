@@ -484,7 +484,7 @@ impl CommandExecutor {
         )
     }
 
-    pub fn submit_external(&self, id: u64, action: ExternalAction) -> Result<(), String> {
+    pub fn submit_external(&self, id: u64, action: ExternalAction) -> Result<u64, String> {
         let target = omnitrigger_windows::capture_shortcut_target()?;
         self.submit_external_to(id, action, target)
     }
@@ -494,15 +494,16 @@ impl CommandExecutor {
         id: u64,
         action: ExternalAction,
         target: omnitrigger_windows::ShortcutTarget,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         action.validate()?;
         if let Some(reason) = action.unavailable_reason() {
             return Err(reason);
         }
-        self.submit_request(
+        self.submit_request_tracked(
             id,
             ExecutableAction::GuardedCommand(action.command, target),
             Some(format!("external:{}", action.provider.to_lowercase())),
+            None,
         )
     }
 

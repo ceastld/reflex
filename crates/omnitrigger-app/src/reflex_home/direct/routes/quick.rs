@@ -19,6 +19,61 @@ pub(in crate::reflex_home) struct QuickFilter {
 }
 
 impl QuickFilter {
+    /// 从触发记录定位原格。保留整批预选，切回全部布局也不勾回其他格。
+    pub(in crate::reflex_home) fn focus_cell(
+        change: &Change,
+        all: &Picks,
+        process: Option<&str>,
+        slot: &WheelSlot,
+    ) -> Option<Self> {
+        let position = slot.position?;
+        if slot.scene.is_some() || !all.valid_notes(change) {
+            return None;
+        }
+        let mut deferred: BTreeSet<_> = (0..change.rows.len())
+            .filter(|i| !all.skipped.contains(i))
+            .map(Deferred::Original)
+            .collect();
+        if let Some(extra) = &all.extra {
+            deferred.extend(extra.selected.iter().copied().map(Deferred::Extra));
+        }
+        let mut focused = None;
+        for &key in &deferred {
+            let row = match key {
+                Deferred::Original(i) => &change.rows[i],
+                Deferred::Extra(i) => all.extra.as_ref()?.rows.get(i)?,
+            };
+            if row.process.as_deref() != process || row.position != position {
+                continue;
+            }
+            if focused.is_some() || row.label != slot.label {
+                return None;
+            }
+            // 原调用必须完全相等；选中收藏只能沿用预选中已核对的免复制方式。
+            let row = all.note_row(row);
+            let (source, target) = row.quick_replacement(&change.before)?;
+            let selected = match key {
+                Deferred::Original(i) => all
+                    .alternatives
+                    .get(&i)
+                    .copied()
+                    .map_or(row.route, Route::EaClip),
+                Deferred::Extra(_) if change.extra_position(row) => row.route,
+                Deferred::Extra(_) => return None,
+            };
+            if source != &slot.action || selected != target {
+                return None;
+            }
+            focused = Some(key);
+        }
+        deferred.remove(&focused?);
+        Some(Self {
+            layout: Some(process.map(str::to_owned)),
+            deferred,
+            notes: all.notes.clone(),
+        })
+    }
+
     pub(in crate::reflex_home) fn layout(&self) -> Option<Option<&str>> {
         self.layout.as_ref().map(Option::as_deref)
     }

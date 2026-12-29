@@ -32,6 +32,88 @@ fn fixture() -> (Change, Picks, [settings::Binding; 1]) {
 }
 
 #[test]
+fn focus_cell_keeps_only_the_recorded_position_across_layouts_and_extras() {
+    let (change, all, bindings) = fixture();
+    let mut filter = QuickFilter::default();
+    assert!(filter.set_note_target(&change, &all, Verb::OpenFavorites, Verb::NewNote));
+    let all = filter.picked(&change, &all).unwrap();
+    let effective = change.effective_rows(&all);
+    let rows = all.all_selected(&effective);
+    assert_eq!(rows.len(), 22);
+    for row in rows {
+        let process = row.process.as_deref();
+        let slots = change
+            .before
+            .override_for_process(process)
+            .map_or(&change.before.slots, |app| &app.slots);
+        let slot = slots
+            .iter()
+            .find(|s| s.position == Some(row.position))
+            .unwrap();
+        let mut focus = QuickFilter::focus_cell(&change, &all, process, slot).unwrap();
+        assert_eq!(focus.layout(), Some(process));
+        assert_eq!(focus.full(&change, &all).unwrap(), all);
+        let picked = focus.picked(&change, &all).unwrap();
+        assert_eq!(picked.alternatives, all.alternatives);
+        assert_eq!(picked.all_selected(&effective), [row]);
+        assert!(focus.select(&change, &all, None));
+        assert_eq!(focus.picked(&change, &all).unwrap(), picked);
+        let plan = change
+            .picked(&picked, &bindings, &ExcludedApplications::default())
+            .unwrap();
+        assert_eq!(plan.rows.as_slice(), std::slice::from_ref(row));
+    }
+}
+
+#[test]
+fn focus_cell_rejects_stale_hidden_and_ambiguous_sources() {
+    let (mut change, all, _) = fixture();
+    let slot = change.before.app_overrides[0].slots[4].clone();
+    let chrome = Some("Chrome.EXE");
+    let focus = |c: &Change, s: &WheelSlot| QuickFilter::focus_cell(c, &all, chrome, s);
+    assert!(focus(&change, &slot).is_some());
+    assert!(QuickFilter::focus_cell(&change, &all, Some("chrome.exe"), &slot).is_none());
+    let mut stale = slot.clone();
+    stale.position.as_mut().unwrap().half_step = false;
+    assert!(focus(&change, &stale).is_none());
+    stale.position = None;
+    assert!(focus(&change, &stale).is_none());
+    let mut stale = slot.clone();
+    stale.action = change.before.slots[0].action.clone();
+    assert!(focus(&change, &stale).is_none());
+    let mut hidden = slot.clone();
+    hidden.scene = Some("work".into());
+    assert!(focus(&change, &hidden).is_none());
+    change.before.app_overrides[0].slots.push(hidden);
+    assert!(focus(&change, &slot).is_none());
+    change.before.app_overrides[0].slots.pop();
+    let i = change
+        .rows
+        .iter()
+        .position(|row| Some(row.position) == slot.position && row.process.as_deref() == chrome)
+        .unwrap();
+    let mut skipped = all.clone();
+    skipped.skipped.insert(i);
+    assert!(QuickFilter::focus_cell(&change, &skipped, chrome, &slot).is_none());
+    change.rows.push(change.rows[i].clone());
+    assert!(focus(&change, &slot).is_none());
+}
+
+#[test]
+fn focus_cell_refuses_disabled_calls_and_missing_copy_alternatives() {
+    let (mut change, mut all, _) = fixture();
+    let slot = &change.before.slots[0];
+    assert!(QuickFilter::focus_cell(&change, &all, None, slot).is_some());
+    all.alternatives.clear();
+    assert!(QuickFilter::focus_cell(&change, &all, None, slot).is_none());
+    let ActionSpec::External(call) = &mut change.before.slots[4].action else {
+        panic!("设置菜单应为外部动作");
+    };
+    call.disabled_reason = Some("已停用".into());
+    assert!(QuickFilter::focus_cell(&change, &all, None, &change.before.slots[4]).is_none());
+}
+
+#[test]
 fn quick_filter_saves_twelve_then_continues_only_the_ten_deferred_cells() {
     let (change, all, bindings) = fixture();
     let none = ExcludedApplications::default();

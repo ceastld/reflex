@@ -106,10 +106,14 @@ impl Workspace {
             .submit_panel_direct(id, action, original)
             .map_err(|_| REJECTED)?;
         self.direct_feedback.panel_accepted(id, invocation, action);
-        self.record_hit(
+        let mut route = crate::hit_route::Route::panel(action.verb());
+        route.submitted(id, invocation);
+        self.record_action_hit(
             Vec::new(),
             format!("EaClip · {}", action.label()),
             HitSource::Panel,
+            route,
+            None,
         );
         Ok(())
     }

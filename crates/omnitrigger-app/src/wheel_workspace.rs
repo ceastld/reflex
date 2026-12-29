@@ -2334,7 +2334,10 @@ impl Workspace {
         target: omnitrigger_windows::ShortcutTarget,
         cx: &mut Context<Self>,
     ) {
+        let cell = self.history_cell(id, &wheel_name, &entry);
+        let label = format!("{wheel_name} · {}", entry.label);
         if let Some(reason) = self.action_unavailable_reason(&entry.action) {
+            self.record_unsubmitted_cell(&entry, label, cell);
             if let Some(hint) = legacy_feedback::unavailable(&entry, self.test_data) {
                 self.error = Some(hint.into());
                 self.show_toast(Vec::new(), hint.into(), HitSource::Wheel, cx);
@@ -2349,6 +2352,7 @@ impl Workspace {
             return;
         }
         if self.action_busy(id, &entry.action) {
+            self.record_unsubmitted_cell(&entry, label, cell);
             if let Some(notice) =
                 crate::direct_feedback::Issue::Busy.notice(&entry.action, HitSource::Wheel)
             {
@@ -2361,12 +2365,10 @@ impl Workspace {
             self.edit_invoking_layout(id, &wheel_name, &entry, cx);
             return;
         }
-        let label = format!("{wheel_name} · {}", entry.label);
         if matches!(entry.action, ActionSpec::Notification) {
             self.show_message(Vec::new(), label, HitSource::Wheel, cx);
         } else {
-            self.record_hit(Vec::new(), label, HitSource::Wheel);
-            self.dispatch_action_context(
+            let route = self.dispatch_action_context(
                 id,
                 entry.action,
                 Some(target),
@@ -2374,6 +2376,7 @@ impl Workspace {
                 HitSource::Wheel,
                 cx,
             );
+            self.record_action_hit(Vec::new(), label, HitSource::Wheel, route, cell);
         }
     }
 

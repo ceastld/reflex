@@ -57,7 +57,8 @@ impl Workspace {
         target: Option<omnitrigger_windows::ShortcutTarget>,
         source: crate::HitSource,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<u64> {
+        let mut receipt = None;
         let result = self.eaclip_verb(reference).and_then(|verb| {
             if self.test_data {
                 match verb {
@@ -76,6 +77,7 @@ impl Workspace {
             if let Some(session) = review {
                 self.link_review = Some((invocation, source, session));
             } else {
+                receipt = Some(invocation);
                 self.direct_feedback
                     .host_accepted(id, invocation, verb, source);
             }
@@ -96,6 +98,7 @@ impl Workspace {
             self.record_action_status(id, error);
         }
         cx.notify();
+        receipt
     }
 
     pub(crate) fn run_eaclip(&mut self, reference: PluginActionRef, cx: &mut Context<Self>) {
@@ -555,16 +558,20 @@ fn isolated_extension_ui() {
                     for verb in super::WHEEL_VERBS {
                         let reference = PluginActionRef::eaclip(verb);
                         assert!(v.eaclip_verb(&reference).is_err());
-                        v.dispatch_eaclip(700, &reference, None, crate::HitSource::Preview, cx);
+                        assert!(v
+                            .dispatch_eaclip(700, &reference, None, crate::HitSource::Preview, cx)
+                            .is_none());
                         assert!(!v.executor.is_plugin_running(ID));
                     }
-                    v.dispatch_eaclip(
-                        701,
-                        &PluginActionRef::eaclip(Verb::FileMenu),
-                        None,
-                        crate::HitSource::Search,
-                        cx,
-                    );
+                    assert!(v
+                        .dispatch_eaclip(
+                            701,
+                            &PluginActionRef::eaclip(Verb::FileMenu),
+                            None,
+                            crate::HitSource::Search,
+                            cx,
+                        )
+                        .is_none());
                     assert!(v.action_error.as_ref().is_some_and(|(id, _)| *id == 701));
                     assert!(!v.executor.is_plugin_running(ID));
                     v.run_eaclip(action.clone(), cx);

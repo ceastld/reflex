@@ -48,6 +48,8 @@ mod explorer_context_helper;
 mod external_action;
 mod gesture_choice;
 mod gesture_editor;
+mod hit_history;
+mod hit_route;
 mod legacy_load_gate;
 mod legacy_local_source;
 mod legacy_plugin_ui;
@@ -267,6 +269,7 @@ enum HistoryFilter {
     All,
     Real,
     Manual,
+    Quicker,
     Preview,
 }
 
@@ -322,6 +325,8 @@ struct Hit {
     caps: Vec<Cap>,
     message: String,
     source: HitSource,
+    route: hit_route::Route,
+    cell: Option<std::rc::Rc<hit_history::WheelCell>>,
 }
 
 impl Hit {
@@ -335,6 +340,18 @@ impl Hit {
             .map(|cap| cap.label.to_lowercase())
             .collect();
         let mut text = self.message.to_lowercase();
+        for part in [
+            self.route.label(),
+            self.route.action_label(),
+            self.route.status(),
+            self.cell.as_deref().map(hit_history::WheelCell::layout),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            text.push(' ');
+            text.push_str(&part.to_lowercase());
+        }
         for key in &chord {
             text.push(' ');
             text.push_str(key);
@@ -1584,6 +1601,9 @@ impl Workspace {
         if page == Page::Home {
             self.reload_home(cx);
         }
+        if page == Page::History && !self.reviewing_home_wheel() {
+            self.refresh_local_routes();
+        }
         if page == Page::TextHistory {
             self.text_history.activate();
         }
@@ -2121,6 +2141,7 @@ impl Workspace {
                 from_shortcut_executor,
                 &event,
             );
+            hit_history::finish(&mut self.hits, from_shortcut_executor, &event);
             if !from_shortcut_executor && self.finish_panel_direct(&event, cx) {
                 continue;
             }
@@ -2315,10 +2336,16 @@ impl Workspace {
                 } => match omnitrigger_windows::capture_matching_shortcut_target(foreground) {
                     Ok(target) => self.fire_at(id, HitSource::Input, pointer, Some(target), cx),
                     Err(error) => {
-                        if let Some((caps, message)) = self
+                        if let Some((caps, message, route)) = self
                             .binding(id)
                             .filter(|binding| binding.enabled && !self.recording)
-                            .map(|binding| (caps_for(&binding.spec), binding.message.clone()))
+                            .map(|binding| {
+                                (
+                                    caps_for(&binding.spec),
+                                    binding.message.clone(),
+                                    hit_route::Route::for_action(&binding.action, self.test_data),
+                                )
+                            })
                         {
                             if let Some(notice) = self.binding(id).and_then(|b| {
                                 direct_feedback::Issue::Changed.notice(&b.action, HitSource::Input)
@@ -2326,7 +2353,7 @@ impl Workspace {
                                 self.direct_notice(notice, cx);
                             }
                             self.triggers.record_hit(id, clock());
-                            self.record_hit(caps, message, HitSource::Input);
+                            self.record_action_hit(caps, message, HitSource::Input, route, None);
                             self.action_error = Some((id, error.clone()));
                             self.record_action_status(id, error);
                         }
@@ -2989,7 +3016,7 @@ impl Workspace {
         action: ActionSpec,
         target: Option<omnitrigger_windows::ScriptTarget>,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<hit_route::Route, String> {
         if let Some(reason) = self.action_unavailable_reason(&action) {
             if matches!(&action, ActionSpec::Plugin(reference)
                 if eaclip::Verb::is_local_shortcut(reference))
@@ -3014,7 +3041,8 @@ impl Workspace {
             matches!(&action, ActionSpec::Plugin(reference) if reference.plugin_id == eaclip::ID);
         let foreground_browser =
             matches!(&action, ActionSpec::Browser(browser) if browser.command.needs_target());
-        self.dispatch_action_context(id, action, Some(target), None, HitSource::Search, cx);
+        let route =
+            self.dispatch_action_context(id, action, Some(target), None, HitSource::Search, cx);
         if let Some((_, message)) = self
             .action_error
             .as_ref()
@@ -3028,7 +3056,7 @@ impl Workspace {
         {
             self.search_invocations.insert(id);
         }
-        Ok(())
+        Ok(route)
     }
 
     fn open_quick_search_destination(
@@ -3094,13 +3122,31 @@ impl Workspace {
                 if self.legacy_close_requested {
                     return;
                 }
+                let requested = hit_route::Route::for_action(&action, self.test_data);
                 let result = self.run_search_action(*action, target, cx);
                 match result {
-                    Ok(()) => self.record_hit(
+                    Ok(route) => self.record_action_hit(
                         Vec::new(),
                         format!("{provider} · {title}"),
                         HitSource::Search,
+                        route,
+                        None,
                     ),
+                    Err(reason) if requested.status().is_some() => {
+                        self.record_action_hit(
+                            Vec::new(),
+                            format!("{provider} · {title}"),
+                            HitSource::Search,
+                            requested,
+                            None,
+                        );
+                        self.show_toast(
+                            Vec::new(),
+                            format!("{title} · {reason}"),
+                            HitSource::Search,
+                            cx,
+                        );
+                    }
                     Err(reason) => self.show_message(
                         Vec::new(),
                         format!("{title} · {reason}"),
@@ -3539,8 +3585,8 @@ impl Workspace {
                 self.open_panel(panel_behavior, timing, target, pointer, cx);
             } else if !matches!(action, ActionSpec::Notification) {
                 // 截图等动作可能立即采集屏幕，执行前不弹出自己的提示浮层。
-                self.record_hit(caps, message, source);
-                self.dispatch_action_context(id, action, target, pointer, source, cx);
+                let route = self.dispatch_action_context(id, action, target, pointer, source, cx);
+                self.record_action_hit(caps, message, source, route, None);
             } else {
                 self.show_message(caps, message, source, cx);
             }
@@ -3822,9 +3868,10 @@ impl Workspace {
         pointer: Option<(i32, i32)>,
         source: HitSource,
         cx: &mut Context<Self>,
-    ) {
+    ) -> hit_route::Route {
+        let mut route = hit_route::Route::for_action(&action, self.test_data);
         if self.legacy_close_requested {
-            return;
+            return route;
         }
         match action {
             ActionSpec::Selection(action) => {
@@ -3851,19 +3898,22 @@ impl Workspace {
                 cx.notify();
             }
             ActionSpec::Invoke(call) => {
-                let route = action_packages::clipboard_route(
+                let clipboard = action_packages::clipboard_route(
                     self.test_data,
                     &call,
                     self.action_service.catalog(),
                 );
-                if matches!(route, Ok(action_packages::ClipboardRoute::WorkspaceHistory)) {
+                if matches!(
+                    clipboard,
+                    Ok(action_packages::ClipboardRoute::WorkspaceHistory)
+                ) {
                     let snapshot = target.and_then(|target| {
                         desktop_host::DesktopHost::capture(Some(target)).choice_target()
                     });
                     script_ui::toggle_workspace_history(id, snapshot, cx);
-                    return;
+                    return route;
                 }
-                let submission = if let Err(error) = route {
+                let submission = if let Err(error) = clipboard {
                     Err(error)
                 } else if let Some(reason) = self.legacy_unavailable_reason(&call) {
                     let mut error =
@@ -3947,7 +3997,7 @@ impl Workspace {
                         .update(cx, |_, window, _| window.remove_window())
                         .is_ok()
                 }) {
-                    return;
+                    return route;
                 }
                 let target = target.or_else(|| omnitrigger_windows::capture_shortcut_target().ok());
                 match self.show_quick_search(None, target, cx) {
@@ -4019,7 +4069,8 @@ impl Workspace {
                         None => self.executor.submit_external(id, action),
                     });
                 match result {
-                    Ok(()) => {
+                    Ok(invocation) => {
+                        route.submitted(id, invocation);
                         self.action_error = None;
                         self.record_action_status(id, format!("等待调用 {provider} 外部动作"));
                     }
@@ -4048,7 +4099,9 @@ impl Workspace {
                 cx.notify();
             }
             ActionSpec::Plugin(reference) if reference.plugin_id == eaclip::ID => {
-                self.dispatch_eaclip(id, &reference, target, source, cx);
+                if let Some(invocation) = self.dispatch_eaclip(id, &reference, target, source, cx) {
+                    route.submitted(id, invocation);
+                }
             }
             ActionSpec::Plugin(reference) => {
                 let result = if let Some(error) = &self.plugin_settings_error {
@@ -4081,6 +4134,7 @@ impl Workspace {
             }
             _ => {}
         }
+        route
     }
 
     fn draft_command(&self, cx: &App) -> Result<Option<CommandAction>, String> {
@@ -4177,6 +4231,17 @@ impl Workspace {
     }
 
     fn record_hit(&mut self, caps: Vec<Cap>, message: String, source: HitSource) {
+        self.record_action_hit(caps, message, source, Default::default(), None);
+    }
+
+    fn record_action_hit(
+        &mut self,
+        caps: Vec<Cap>,
+        message: String,
+        source: HitSource,
+        route: hit_route::Route,
+        cell: Option<std::rc::Rc<hit_history::WheelCell>>,
+    ) {
         match source {
             HitSource::Input => self.trigger_count += 1,
             HitSource::Panel | HitSource::Wheel | HitSource::Search => self.manual_run_count += 1,
@@ -4187,6 +4252,8 @@ impl Workspace {
             caps,
             message,
             source,
+            route,
+            cell,
         });
         self.hits.truncate(30);
     }
@@ -5814,6 +5881,7 @@ impl Workspace {
             let source_matches = match filter {
                 HistoryFilter::All => true,
                 HistoryFilter::Real => hit.source == HitSource::Input,
+                HistoryFilter::Quicker => hit.route.label() == Some("Quicker"),
                 HistoryFilter::Manual => matches!(
                     hit.source,
                     HitSource::Panel | HitSource::Wheel | HitSource::Search
@@ -5850,32 +5918,7 @@ impl Workspace {
                             .child(hit.time.clone()),
                     )
                     .child(div().w(px(48.)).flex_none().child(pill(tag, color)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_x(px(14.))
-                            .gap_y(px(6.))
-                            .child(div().flex_1().flex_basis(px(300.)).min_w_0().child(
-                                if hit.caps.is_empty() {
-                                    caption("界面测试")
-                                } else {
-                                    theme::combo_with_joined_separators(&hit.caps, CapSize::Small)
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex_basis(px(160.))
-                                    .min_w_0()
-                                    .text_size(px(13.))
-                                    .text_color(rgb(theme::TEXT_SOFT))
-                                    .child(hit.message.clone()),
-                            ),
-                    ),
+                    .child(self.hit_details(hit, cx)),
             );
         }
         if shown == 0 {
@@ -5922,6 +5965,20 @@ impl Workspace {
                             .child(tab("filter-all", "全部", HistoryFilter::All))
                             .child(tab("filter-real", "组合", HistoryFilter::Real))
                             .child(tab("filter-panel", "手动运行", HistoryFilter::Manual))
+                            .when(
+                                filter == HistoryFilter::Quicker
+                                    || self
+                                        .hits
+                                        .iter()
+                                        .any(|hit| hit.route.label() == Some("Quicker")),
+                                |bar| {
+                                    bar.child(tab(
+                                        "filter-quicker",
+                                        "Quicker",
+                                        HistoryFilter::Quicker,
+                                    ))
+                                },
+                            )
                             .child(tab("filter-preview", "测试", HistoryFilter::Preview)),
                     ),
             )
@@ -7210,6 +7267,8 @@ mod tests {
             caps: super::caps_for(&binding.spec),
             message: "打开窗口".into(),
             source: HitSource::Input,
+            route: Default::default(),
+            cell: None,
         };
         for query in ["", "打开", "CAPS＋W", "CapsLock + W 窗口"] {
             assert!(

@@ -8,6 +8,7 @@ use gpui::{div, prelude::*, px, Context, Div};
 
 mod chrome;
 mod common;
+mod from_history;
 mod history;
 mod history_sources;
 mod layout;

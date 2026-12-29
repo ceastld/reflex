@@ -9,7 +9,7 @@ use crate::{
 
 use super::{title_rank, Destination};
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub(super) struct EaClipShortcuts {
     unavailable_reason: Option<&'static str>,
     clipboard: bool,
@@ -28,16 +28,31 @@ pub(super) struct EaClipShortcuts {
 }
 
 impl EaClipShortcuts {
-    pub(super) fn new(
-        daily_enabled: bool,
+    pub(super) fn from_workspace(workspace: &crate::Workspace) -> Self {
+        if workspace.test_data {
+            return Self::default();
+        }
+        if workspace.plugin_settings_error.is_some() {
+            return Self::blocked("无法读取插件设置，请在扩展页检查 EaClip。");
+        }
+        Self::new(
+            workspace.plugins.eaclip_enabled(),
+            workspace.eaclip_changing,
+            |reference| workspace.eaclip_verb(reference).ok(),
+        )
+    }
+
+    fn new(
+        enabled: bool,
         changing: bool,
         resolve: impl Fn(&PluginActionRef) -> Option<Verb>,
     ) -> Self {
-        if !daily_enabled {
-            return Self::default();
-        }
+        // 首次启用完成前，配置里仍是未启用。
         if changing {
             return Self::blocked("EaClip 正在准备中，请稍后重新打开快搜。");
+        }
+        if !enabled {
+            return Self::default();
         }
         let available = |verb| resolve(&PluginActionRef::eaclip(verb)) == Some(verb);
         Self {
@@ -71,9 +86,31 @@ impl EaClipShortcuts {
         }
     }
 
+    pub(super) fn direct_query(query: &str) -> Option<Verb> {
+        Verb::panel_query(query).or_else(|| Verb::collection_query(query))
+    }
+
     pub(super) fn protected_query(&self, query: &str) -> Option<Verb> {
         self.unavailable_reason?;
-        Verb::panel_query(query).or_else(|| Verb::collection_query(query))
+        Self::direct_query(query)
+    }
+
+    pub(super) fn refresh(&mut self, workspace: &crate::Workspace, has_target: bool) -> bool {
+        if workspace.test_data {
+            return false;
+        }
+        let mut next = Self::from_workspace(workspace);
+        // 打开快搜后才停用时，本次查询不能突然变成同名旧动作。
+        if self.unavailable_reason.is_some() && next.unavailable_reason.is_none() {
+            next = Self::blocked("EaClip 未启用，请重新打开快搜。");
+        } else if !has_target {
+            next.missing_target();
+        }
+        if *self == next {
+            return false;
+        }
+        *self = next;
+        true
     }
 
     pub(super) fn lookup<'a>(
@@ -84,7 +121,7 @@ impl EaClipShortcuts {
         if let Some(action) = self.find(actions, query) {
             return Some(Shortcut::Run(action));
         }
-        // 日常档已启用时，精确直连词即使暂时不可用也保留首位，防止回车运行同名程序。
+        // 日常档的直连在准备中、配置异常或暂不可用时仍保留首位。
         Some(Shortcut::Unavailable(
             self.protected_query(query)?,
             self.unavailable_reason?,
@@ -873,6 +910,40 @@ mod tests {
             for query in ["jhss", "wysc", "xzlj", "xjbj", "sssc", "dksc"] {
                 assert!(matches!(index.results(query), Results::ApplicationsLoading));
             }
+        }
+    }
+
+    #[test]
+    fn first_enable_protects_only_exact_direct_queries_before_settings_are_saved() {
+        for (term, expected) in [
+            (" WjCd ", Verb::FileMenu),
+            ("JtB", Verb::ClipToggle),
+            ("DkJtB", Verb::ClipShow),
+            ("XzSc", Verb::CollectSelection),
+        ] {
+            let mut entry = package("examples.n10-rust", term.trim());
+            entry.definition.id = "toggle".into();
+            entry.definition.version = 1;
+            let mut index = SearchIndex {
+                actions: vec![SearchAction::from_package(&entry)],
+                ..Default::default()
+            };
+            let disabled = destinations(&index, term);
+            assert!(
+                matches!(disabled.as_slice(), [Destination::RunAction { action, .. }]
+                if matches!(action.as_ref(), ActionSpec::Invoke(_)))
+            );
+            let scoped = format!("动作：{}", term.trim());
+            let partial = &term.trim()[..term.trim().len() - 1];
+            let scoped_before = destinations(&index, &scoped);
+            let partial_before = destinations(&index, partial);
+            index.eaclip_shortcuts = EaClipShortcuts::new(false, true, |_| unreachable!());
+            assert!(matches!(destinations(&index, term).as_slice(),
+                [Destination::EaClipUnavailable { verb, reason },
+                 Destination::RunAction { provider, .. }]
+                if *verb == expected && reason.contains("准备") && provider.contains("旧动作包")));
+            assert_eq!(destinations(&index, &scoped), scoped_before);
+            assert_eq!(destinations(&index, partial), partial_before);
         }
     }
 

@@ -2,6 +2,8 @@ use super::*;
 use routes::Route;
 use std::collections::BTreeSet;
 
+#[cfg(test)]
+mod history_cell;
 mod local;
 mod note_targets;
 mod purposes;
@@ -313,6 +315,8 @@ impl Workspace {
                 .collect(),
         };
         assert_eq!(request.changes.len(), 11);
+        self.check_history_cells(&before, false, cx);
+        assert!(!path.with_file_name("bindings.json.reflex-review").exists());
         for case in [
             Case::Manual,
             Case::ClearPage,
@@ -325,6 +329,10 @@ impl Workspace {
             let pending = path.with_file_name("bindings.json.reflex-review");
             let bytes = std::fs::read(&pending).unwrap();
             self.reload_home(cx);
+            if case == Case::Manual {
+                self.check_history_cells(&before, true, cx);
+                assert_eq!(std::fs::read(&pending).unwrap(), bytes);
+            }
             let change = self.home.draft.as_ref().unwrap().routes.clone().unwrap();
             assert_eq!(change.rows.len(), 11);
             match case {

@@ -543,11 +543,7 @@ impl SearchIndex {
             wheels,
             wheel_slots: None,
             actions,
-            eaclip_shortcuts: EaClipShortcuts::new(
-                !workspace.test_data && workspace.plugins.eaclip_enabled(),
-                workspace.eaclip_changing,
-                |reference| workspace.eaclip_verb(reference).ok(),
-            ),
+            eaclip_shortcuts: EaClipShortcuts::from_workspace(workspace),
             settings: SettingsSection::ALL
                 .into_iter()
                 .filter(|section| section.available(standard_config, workspace.test_data))
@@ -3201,6 +3197,17 @@ impl QuickSearch {
         cx.notify();
     }
 
+    fn refresh_eaclip_shortcuts(&mut self, cx: &App) -> bool {
+        if EaClipShortcuts::direct_query(self.input.read(cx).text_ref()).is_none() {
+            return false;
+        }
+        self.workspace.upgrade().is_some_and(|workspace| {
+            self.index
+                .eaclip_shortcuts
+                .refresh(workspace.read(cx), self.action_target.is_some())
+        })
+    }
+
     fn sync_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.input.read(cx);
         let revision = input.edit_revision();
@@ -3232,6 +3239,7 @@ impl QuickSearch {
         }
         self.bookmark_limit_reached = false;
         self.bookmark_save_error = None;
+        self.refresh_eaclip_shortcuts(cx);
         self.refresh_results(&query, window, cx);
         // 改写别名可能得到完全相同的结果，不能沿用上次手选的同名项。
         if self
@@ -3557,6 +3565,13 @@ impl QuickSearch {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 索引建立后插件状态可能已改变。旧点击或回车只能刷新结果，不能执行新旧任一项。
+        if self.refresh_eaclip_shortcuts(cx) {
+            let query = self.input.read(cx).text();
+            self.refresh_results(&query, window, cx);
+            self.selected = 0;
+            return;
+        }
         if matches!(destination, Destination::EaClipUnavailable { .. }) {
             self.selected = 0;
             cx.notify();

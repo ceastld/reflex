@@ -285,7 +285,7 @@ fn browser_hint(code: &str, effect: Option<&str>) -> &'static str {
 }
 
 // 只认提交前的固定本地错误。未知消息和宿主失败仍走可用性复核。
-fn local_failure_hint(error: &str) -> Option<&'static str> {
+pub(crate) fn local_failure_hint(error: &str) -> Option<&'static str> {
     use crate::selection_actions::{
         DESKTOP_UNCONFIRMED, FILES_REQUIRED, FOLDER_AMBIGUOUS, FOLDER_UNCONFIRMED,
         MENU_TARGET_CHANGED, MENU_TIMEOUT, SELECTION_CHANGED, TOO_MANY_FILES,
