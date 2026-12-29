@@ -15,6 +15,8 @@ title 是 1 至 80 个字符的单行名称，快捷键方案的 changes 为 1 �
 
 日常轮盘的直连方案与快捷键方案分别提交。在 get 中核对启用的 show_wheel 动作，取 wheel_id 运行 --reflex wheel-routes <轮盘标识>。只将该次返回的 items 中需要的整项原样放进 changes（1 至 32 格），顶层使用该次返回的 base 和自拟的 title。wheel_route 支持 EaClip 的 file-menu、clip-toggle、bookmarks，以及内置的 search-google-hk-128、open-links。前者搜索时只发送选区开头最多 128 个 UTF-16 单元到 www.google.com.hk，遇到单个受支持的本地文档则按完整路径打开。后者打开选中的网址，多个网址先勾选。两项选区操作不模拟复制。process 为 null 表示通用布局，@desktop 表示桌面，其他值为应用进程名。replace 替换原格，add 在已有 Chrome 布局补空位。Chrome 专属布局可选 chrome-open-blank、chrome-copy-url、chrome-copy-markdown、chrome-copy-title-url。说明连接器与扩展要求、剪贴板覆盖和保留完整网址的影响。桌面布局的同一旧重开格可能有 reopen 和 reopen-list 两项候选，只能按需选一项。reopen 遵循日常 EaClip 偏好，reopen-list 将对应格改为“重开列表”，一个布局最多增加一个列表格。不要改写方位、混入绑定或默认全选。按同一配置运行 check 和 propose，核对 items。待用户在「我的操作」确认后，重新运行 wheel-routes 和 --check-eaclip 检查结果。轮盘撤销只在本次运行期间、下次修改轮盘前有效。
 
+「我的操作」允许用户按动作或单格调整待确认的轮盘方案。保存后只有勾选的格子会改变，未选的格子保持原样，整份方案随即结束。提交后不要根据草稿消失推断所有格子已保存，请重新核对实际结果。
+
 收藏候选要先说明用途变化。collect-copy 将「选中收藏」改成「复制选区收藏」，触发时由 EaClip 发送 Ctrl+C 覆盖剪贴板，用户在 EaClip 保存草稿。save-page-link 将 Chrome 布局的「网页收藏」改成「收藏网页链接」，需要连接器和扩展，取前台普通网页。save-selected-link 将通用或其他普通应用的「网页收藏」改成「收藏选中网址」，只读取原窗口中选中的一个 HTTP(S) 网址，不复制，不读取后台网页。两种链接都要用户核对后另行保存。桌面不代选网址。
 
 edit-wheel 可把旧「设置菜单」改成「编辑轮盘」，只定位到呼出时的布局和原格，不保留旧设置列表。单独选择此项不需要 EaClip。旧「云笔记」每格最多选一个 EaClip 用途。open-favorites 打开日常收藏页，search-favorites 打开搜索收藏，new-note 新建空白草稿。先说明这些入口都不会读取、迁移或同步原笔记。不要将打开原笔记库解释为新建笔记。

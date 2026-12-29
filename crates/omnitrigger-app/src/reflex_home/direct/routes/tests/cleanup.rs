@@ -76,6 +76,58 @@ fn explicit_cleanup_keeps_original_coordinates_for_mixed_replacements_and_additi
 }
 
 #[test]
+fn subset_preserves_skipped_slots_and_keeps_the_second_addition_in_place() {
+    let mut source = fixture();
+    source
+        .copy_layout_to_application(None, "Chrome.EXE")
+        .unwrap();
+    let bindings = trigger(&source);
+    let none = ExcludedApplications::default();
+    let mut request = clear_entries(&source, &bindings, &none);
+    request.extend(list(&source, &bindings, &none).into_iter().filter(|entry| {
+        matches!(
+            entry["wheel_route"]["action"].as_str(),
+            Some("edit-wheel" | "new-note" | "file-menu" | "clip-toggle")
+        )
+    }));
+    let full = plan(&source, &bindings, &none, &request).unwrap();
+    assert_eq!(full.counts(), (2, 2, 2));
+    assert_eq!(
+        full.subset(&BTreeSet::new(), &bindings, &none).unwrap(),
+        full
+    );
+    let mut skipped = BTreeSet::new();
+    for (i, row) in full.rows.iter().enumerate() {
+        if row.route != Route::EaClip(Verb::ClipToggle) {
+            skipped.insert(i);
+        }
+    }
+    let mut expected = source.clone();
+    let second = full.after.app_overrides[1].slots.last().unwrap();
+    assert_eq!(second.action, plugin(Verb::ClipToggle));
+    expected.app_overrides[1].slots.push(second.clone());
+    let only_second = full.subset(&skipped, &bindings, &none).unwrap();
+    assert_eq!(only_second.counts(), (0, 1, 0));
+    assert_eq!(only_second.after, expected);
+
+    skipped.retain(|&i| {
+        !matches!(
+            full.rows[i].route,
+            Route::ClearDesktopPage | Route::EaClip(Verb::NewNote)
+        )
+    });
+    let partial = full.subset(&skipped, &bindings, &none).unwrap();
+    assert_eq!(Row::counts(full.selected(&skipped)), (1, 1, 1));
+    assert_eq!(partial.counts(), (1, 1, 1));
+    let slots = &mut expected.app_overrides[0].slots;
+    slots[3].label = "新建笔记".into();
+    slots[3].action = plugin(Verb::NewNote);
+    slots.remove(0);
+    assert_eq!(partial.before, source);
+    assert_eq!(partial.after, expected);
+}
+
+#[test]
 fn a_scene_cannot_be_the_last_slot_and_a_duplicate_cannot_clear_twice() {
     let mut source = fixture();
     let bindings = trigger(&source);

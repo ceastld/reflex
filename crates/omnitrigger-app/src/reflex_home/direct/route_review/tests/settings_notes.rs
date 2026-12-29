@@ -9,7 +9,7 @@ fn note_for(process: Option<&str>) -> Option<Verb> {
     }
 }
 
-fn expected(before: &Wheels, with_notes: bool) -> Wheels {
+fn expected(before: &Wheels, with_notes: bool, keep_page: bool) -> Wheels {
     let mut saved = before.clone();
     let wheel = &mut saved.wheels[0];
     for (process, slots) in std::iter::once((None, &mut wheel.slots)).chain(
@@ -25,7 +25,8 @@ fn expected(before: &Wheels, with_notes: bool) -> Wheels {
             slots[1].label = verb.wheel_label().into();
         }
         if with_notes && process == Some("@desktop") {
-            slots.retain(|slot| !matches!(slot.label.as_str(), "贴边隐藏" | "网页收藏"));
+            slots
+                .retain(|slot| slot.label != "贴边隐藏" && (keep_page || slot.label != "网页收藏"));
         }
     }
     saved
@@ -64,7 +65,7 @@ impl Workspace {
         self.replace_wheels(before.clone(), cx);
         self.select_wheel(id.clone(), cx);
 
-        for with_notes in [false, true] {
+        for (with_notes, keep_page) in [(false, false), (true, true), (true, false)] {
             let catalog = reflex::wheel_routes::list(&path, &id).unwrap();
             let items = catalog["items"].as_array().unwrap();
             assert_eq!(items.len(), 18);
@@ -104,6 +105,17 @@ impl Workspace {
                 if with_notes { (10, 0, 2) } else { (6, 0, 0) }
             );
             drop(self.home_review(loaded, cx));
+            if keep_page {
+                // 只清空已停用格，保留其后的网页格及原方位。
+                let page = change
+                    .rows
+                    .iter()
+                    .position(|row| row.route == routes::Route::ClearDesktopPage)
+                    .unwrap();
+                let skipped = self.home.route_skipped.clone();
+                self.toggle_routes(&change, &skipped, &[page], cx);
+                assert!(self.home.route_skipped.contains(&page));
+            }
             if with_notes {
                 assert!(self
                     .close_route_review(&change, true, cx)
@@ -116,7 +128,10 @@ impl Workspace {
             // 只替换设置菜单时，已有的文件菜单和剪贴板不应导致检查插件。
             self.close_route_review(&change, true, cx).unwrap();
             self.plugin_settings_error = previous;
-            assert_eq!(Wheels::load(&path).unwrap(), expected(&before, with_notes));
+            assert_eq!(
+                Wheels::load(&path).unwrap(),
+                expected(&before, with_notes, keep_page)
+            );
             assert!(self.home.draft.is_none());
             assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
             if with_notes {

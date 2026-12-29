@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn subset_uses_review_order_for_identical_labels_and_rechecks_selected_rows() {
+    let source = application_routes();
+    let mut bindings = trigger(&source);
+    let desktop = ExcludedApplications::new(vec!["chrome".into()]).unwrap();
+    let entries = list(&source, &bindings, &desktop);
+    let reversed = [entries[3].clone(), entries[0].clone()];
+    let mut change = plan(&source, &bindings, &desktop, &reversed).unwrap();
+    assert_eq!(change.rows[0].label, change.rows[1].label);
+    assert_eq!(change.rows[1].route, Route::EaClip(Verb::ReopenList));
+    let skip_first = BTreeSet::from([0]);
+    assert_eq!(
+        change.subset(&skip_first, &bindings, &desktop).unwrap(),
+        plan(&source, &bindings, &desktop, &reversed[..1]).unwrap()
+    );
+    for skipped in [BTreeSet::from([0, 1]), BTreeSet::from([2])] {
+        assert!(change.subset(&skipped, &bindings, &desktop).is_err());
+    }
+    bindings[0].enabled = false;
+    assert!(change.subset(&skip_first, &bindings, &desktop).is_err());
+    bindings[0].enabled = true;
+    change.rows[1].label = "其他名称".into();
+    assert!(change.subset(&skip_first, &bindings, &desktop).is_err());
+}
+
+#[test]
 fn six_edit_cells_and_four_note_cells_allow_independent_in_place_choices() {
     let source = settings_and_notes();
     let bindings = trigger(&source);

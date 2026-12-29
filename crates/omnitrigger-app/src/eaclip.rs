@@ -1,5 +1,7 @@
 //! EaClip 只通过宿主的本机接口接收动作。启动宿主和提交动作是两件事。
 pub(crate) mod collect_copy;
+#[cfg(test)]
+mod connection_tests;
 mod file_menu;
 mod link_review;
 mod package;
@@ -474,29 +476,65 @@ fn launch(dir: &Path) -> Result<(), String> {
 }
 
 fn connect(dir: &Path) -> Result<Host, String> {
-    let mut pending = listener(dir, true)?;
-    // 已有宿主可能还在初始化或使用了其它端口。只允许在确实没有实例时冷启动。
-    if pending.is_none() && !running()? {
-        package::verify_installed(dir)?;
-        if owner(dir)?.is_none() && !running()? {
-            launch(dir)?;
-        }
-    }
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Some(peer) = pending.take() {
-            let host = Host::new(dir, peer);
-            if host.ready()? {
-                return Ok(host);
-            }
-            pending = Some(host.peer);
-        }
+    connect_host(dir, true)
+}
+
+fn connect_installed(dir: &Path) -> Result<Host, String> {
+    connect_host(dir, false)
+}
+
+fn connect_host(dir: &Path, allow_registered: bool) -> Result<Host, String> {
+    let mut deadline = None;
+    let mut pause = || -> Result<(), String> {
+        let deadline = *deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(15));
         if Instant::now() >= deadline {
             return Err("EaClip 未及时就绪，请确认本机接口可用，或检查启动授权。".into());
         }
         std::thread::sleep(Duration::from_millis(150));
-        if pending.is_none() {
-            pending = owner(dir)?;
+        Ok(())
+    };
+    let peer = wait_for_listener(
+        allow_registered,
+        |allow| listener(dir, allow),
+        running,
+        || package::verify_installed(dir).map(drop),
+        || launch(dir),
+        &mut pause,
+    )?;
+    // 一旦找到监听方，后续只等该实例的窗口就绪。身份或登记发生变化立即失败。
+    let host = Host::new(dir, peer);
+    while !host.ready()? {
+        pause()?;
+    }
+    Ok(host)
+}
+
+fn wait_for_listener(
+    mut allow_registered: bool,
+    mut lookup: impl FnMut(bool) -> Result<Option<Peer>, String>,
+    mut is_running: impl FnMut() -> Result<bool, String>,
+    verify: impl FnOnce() -> Result<(), String>,
+    start: impl FnOnce() -> Result<(), String>,
+    mut pause: impl FnMut() -> Result<(), String>,
+) -> Result<Peer, String> {
+    if let Some(peer) = lookup(allow_registered)? {
+        return Ok(peer);
+    }
+    if !is_running()? {
+        verify()?;
+        if let Some(peer) = lookup(allow_registered)? {
+            return Ok(peer);
+        }
+        if !is_running()? {
+            start()?;
+            allow_registered = false;
+        }
+    }
+    // 外部宿主可能先出现进程、后开放端口。只有自行启动或验收安装时才限定发行版。
+    loop {
+        pause()?;
+        if let Some(peer) = lookup(allow_registered)? {
+            return Ok(peer);
         }
     }
 }
@@ -824,6 +862,8 @@ mod tests {
             ),
             (Verb::NewNote, "collect text", 200, r#"{"ok":false}"#, false),
             (Verb::NewNote, "collect text", 400, "{}", false),
+            (Verb::ClipToggle, "clip toggle --tab clip", 200, "{}", false),
+            (Verb::FileMenu, "menu file", 503, "{}", false),
             (Verb::ClipToggle, "clip toggle --tab clip", 403, "{}", false),
             (Verb::NewNote, "collect text", 307, "{}", false),
         ] {

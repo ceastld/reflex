@@ -131,17 +131,20 @@ pub(crate) struct ReviewGuard {
 }
 
 impl Preview {
+    pub(crate) fn same_route_proposal(&self, other: &Self) -> bool {
+        self.routes.is_some() && self.record == other.record && self.routes == other.routes
+    }
+
     pub(crate) fn lock_routes(
         &self,
         config: &Path,
         live: &[Binding],
     ) -> Result<ReviewGuard, String> {
         self.verify(live)?;
-        let expected = self.routes.as_ref().ok_or(STALE)?;
         let path = path_for(config, false)?;
         let lock = lock_config(&path, "定制方案")?;
         let current = pending(config, false)?.ok_or(STALE)?;
-        if current.record != self.record || current.routes.as_ref() != Some(expected) {
+        if !self.same_route_proposal(&current) {
             return Err(STALE.into());
         }
         Ok(ReviewGuard { _lock: lock, path })

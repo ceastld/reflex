@@ -57,7 +57,7 @@ impl Workspace {
         drop(self.home_review(loaded, cx));
         assert!(self.try_home().is_err());
         assert!(self.confirm_home(cx).is_err());
-        self.finish_route_review(&change, false, cx);
+        self.finish_route_review(&change, &self.home.route_skipped.clone(), false, cx);
         assert!(reflex::pending(&path, false).unwrap().is_none());
         assert_eq!(Wheels::load(&path).unwrap(), before);
         stage();
@@ -125,8 +125,10 @@ impl Workspace {
         self.check_route_review(&current).unwrap();
         self.close_route_review(&current, false, cx).unwrap();
 
+        self.check_partial_collection(request.clone(), &current.after, cx);
         reflex::stage_checked(&path, request, true, |_| panic!()).unwrap();
         self.reload_home(cx);
+        assert!(self.home.route_skipped.is_empty());
         let loaded = self.home.draft.as_ref().unwrap();
         let change = loaded.routes.clone().unwrap();
         drop(self.home_review(loaded, cx));
@@ -167,6 +169,78 @@ impl Workspace {
             .unwrap();
         self.replace_wheels(original, cx);
         self.select_wheel(id, cx);
+    }
+
+    fn check_partial_collection(
+        &mut self,
+        mut request: Request,
+        expected: &WheelDefinition,
+        cx: &mut Context<Self>,
+    ) {
+        let path = settings::path();
+        let before = self.wheels.clone();
+        // 提交顺序与核对页原始下标不同，不能按请求中的序号取消另一格。
+        request.changes.rotate_left(1);
+        reflex::stage_checked(&path, request, true, |_| panic!()).unwrap();
+        self.reload_home(cx);
+        let change = self.home.draft.as_ref().unwrap().routes.clone().unwrap();
+        let page = change
+            .rows
+            .iter()
+            .position(|row| row.route == routes::Route::EaClip(Verb::SavePageLink))
+            .unwrap();
+        let reason = self.check_route_review(&change).unwrap_err();
+        assert!(reason.contains("Chrome.EXE") && reason.contains("收藏网页链接"));
+        let all: Vec<_> = (0..change.rows.len()).collect();
+        let initial = self.home.route_skipped.clone();
+        assert_eq!(all.len(), 11);
+        assert!(initial.is_empty());
+        self.toggle_routes(&change, &initial, &[page], cx);
+        let partial = self.home.route_skipped.clone();
+        assert_eq!(partial.len(), 1);
+        assert!(partial.contains(&page));
+
+        // 旧快照不能勾回、提交或放弃当前已可独立保存的十格。
+        self.toggle_routes(&change, &initial, &[page], cx);
+        self.finish_route_review(&change, &initial, true, cx);
+        self.finish_route_review(&change, &initial, false, cx);
+        assert_eq!(self.home.route_skipped, partial);
+        assert!(reflex::pending(&path, false).unwrap().is_some());
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+
+        self.toggle_routes(&change, &partial, &all, cx);
+        let full = self.home.route_skipped.clone();
+        assert!(full.is_empty());
+        self.toggle_routes(&change, &full, &all, cx);
+        let none = self.home.route_skipped.clone();
+        assert_eq!(none.len(), all.len());
+        drop(self.home_review(self.home.draft.as_ref().unwrap(), cx));
+        self.browser_connector_ui.simulate_installed(true);
+        assert!(self.close_route_review(&change, true, cx).is_err());
+        self.browser_connector_ui.simulate_installed(false);
+        assert_eq!(self.home.route_skipped, none);
+        assert!(reflex::pending(&path, false).unwrap().is_some());
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+
+        let selected: Vec<_> = all.into_iter().filter(|&i| i != page).collect();
+        self.toggle_routes(&change, &none, &selected, cx);
+        self.reload_home(cx);
+        assert_eq!(self.home.route_skipped, partial);
+        let loaded = self.home.draft.as_ref().unwrap();
+        let refreshed = loaded.routes.clone().unwrap();
+        drop(self.home_review(loaded, cx));
+        let skipped = self.home.route_skipped.clone();
+        self.finish_route_review(&refreshed, &skipped, true, cx);
+        let mut wanted = before.clone();
+        wanted.wheels[0].clone_from(expected);
+        assert_eq!(Wheels::load(&path).unwrap(), wanted);
+        assert_eq!(self.wheels, wanted);
+        assert!(self.home.route_skipped.is_empty());
+        assert!(self.home.draft.is_none());
+        assert!(reflex::pending(&path, false).unwrap().is_none());
+        let last = self.home.wheel_undo.clone().unwrap();
+        self.undo_retirement(&last, cx).unwrap();
+        assert_eq!(Wheels::load(&path).unwrap(), before);
     }
 
     fn check_chrome_desktop_proposal(&mut self, cx: &mut Context<Self>) {

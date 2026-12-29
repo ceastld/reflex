@@ -10,7 +10,12 @@ use crate::{
 use gpui::FontWeight;
 use std::collections::BTreeMap;
 
+mod picker;
+
 fn confirmation((replaced, added, cleared): (usize, usize, usize)) -> (String, Tone) {
+    if replaced + added + cleared == 0 {
+        return ("保存所选".into(), Tone::Primary);
+    }
     let label = [("替换", replaced), ("新增", added), ("清空", cleared)]
         .into_iter()
         .filter(|(_, count)| *count > 0)
@@ -84,7 +89,7 @@ impl routes::Row {
         };
         div()
             .flex_none()
-            .w(px(130.))
+            .w(px(119.))
             .flex()
             .flex_col()
             .child(detail_line(name, color))
@@ -93,20 +98,25 @@ impl routes::Row {
     }
 }
 
-impl routes::Change {
-    fn layout_rows(&self) -> (usize, Div) {
+impl Workspace {
+    fn layout_rows(&self, change: &Rc<routes::Change>, cx: &mut Context<Self>) -> (usize, Div) {
         let mut layouts: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for row in &self.rows {
-            layouts.entry(row.process.as_deref()).or_default().push(row);
+        for (i, row) in change.rows.iter().enumerate() {
+            layouts
+                .entry(row.process.as_deref())
+                .or_default()
+                .push((i, row));
         }
-        let count = layouts.len();
+        let count = layouts
+            .values()
+            .filter(|rows| {
+                rows.iter()
+                    .any(|(i, _)| !self.home.route_skipped.contains(i))
+            })
+            .count();
         let mut list = div().flex().flex_col();
         for (index, (process, mut rows)) in layouts.into_iter().enumerate() {
-            let name = match process {
-                None => "通用",
-                Some(name) if name.eq_ignore_ascii_case("@desktop") => "桌面",
-                Some(name) => name,
-            };
+            let name = routes::layout_name(process);
             let line = div()
                 .flex()
                 .items_center()
@@ -117,12 +127,12 @@ impl routes::Change {
                 .child(
                     detail_line(name.to_owned(), theme::TEXT)
                         .flex_none()
-                        .w(px(124.))
+                        .w(px(102.))
                         .truncate()
                         .id(("route-layout", index))
                         .tooltip(theme::text_tooltip(name.to_owned().into())),
                 );
-            rows.sort_by_key(|row| match row.route {
+            rows.sort_by_key(|(_, row)| match row.route {
                 Route::SearchPrefix => 0,
                 Route::OpenLinks => 1,
                 Route::EaClip(Verb::Bookmarks) => 2,
@@ -136,17 +146,15 @@ impl routes::Change {
                 Route::ClearDisabledHide => 10,
                 Route::Chrome(_) => 11,
             });
-            let split = rows.partition_point(|row| !matches!(row.route, Route::Chrome(_)));
+            let split = rows.partition_point(|(_, row)| !matches!(row.route, Route::Chrome(_)));
             let mut cells = div().flex_1().min_w_0().flex().flex_col().gap(px(6.));
             for group in [&rows[..split], &rows[split..]] {
                 if !group.is_empty() {
-                    cells = cells.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(6.))
-                            .children(group.iter().map(|row| row.route_cell())),
-                    );
+                    cells = cells.child(div().flex().flex_wrap().gap(px(6.)).children(
+                        group.iter().map(|(i, row)| {
+                            self.route_choice(change, vec![*i], row.route_cell(), false, cx)
+                        }),
+                    ));
                 }
             }
             list = list.child(line.child(cells));
@@ -154,12 +162,15 @@ impl routes::Change {
         (count, list)
     }
 
-    fn route_details(&self, added: usize) -> (&'static str, Div) {
-        let has = |route| self.rows.iter().any(|row| row.route == route);
+    fn route_details(rows: &[&routes::Row], added: usize) -> (&'static str, Div) {
+        if rows.is_empty() {
+            return ("未选中", div());
+        }
+        let has = |route| rows.iter().any(|row| row.route == route);
         let edit = has(Route::EditWheel);
         let selection = has(Route::SearchPrefix) || has(Route::OpenLinks);
         let blank = has(Route::Chrome(ChromeRoute::OpenBlank));
-        let copy_page = self.rows.iter().any(|row| {
+        let copy_page = rows.iter().any(|row| {
             matches!(
                 row.route,
                 Route::Chrome(
@@ -167,10 +178,7 @@ impl routes::Change {
                 )
             )
         });
-        let eaclip = self
-            .rows
-            .iter()
-            .any(|row| matches!(row.route, Route::EaClip(_)));
+        let eaclip = rows.iter().any(|row| matches!(row.route, Route::EaClip(_)));
         let target = match (edit || selection || blank || copy_page, eaclip) {
             (true, true) => "Reflex 内置动作和日常 EaClip",
             (true, false) => "Reflex 内置动作",
@@ -206,10 +214,7 @@ impl routes::Change {
         if has(Route::EaClip(Verb::CollectCopy)) {
             hints = hints.child(
                 detail_line(
-                    format!(
-                        "选中收藏 → 复制选区收藏 · {}",
-                        chrome_links::COLLECT_COPY_HINT
-                    ),
+                    format!("复制选区收藏 · {}", chrome_links::COLLECT_COPY_HINT),
                     theme::RECORD,
                 )
                 .font_weight(FontWeight::SEMIBOLD),
@@ -272,7 +277,7 @@ impl routes::Change {
                 theme::TEXT_SOFT,
             ));
             for route in [Route::SearchPrefix, Route::OpenLinks] {
-                let Some(row) = self.rows.iter().find(|row| row.route == route) else {
+                let Some(row) = rows.iter().find(|row| row.route == route) else {
                     continue;
                 };
                 if let Some(ActionSpec::Selection(action)) = route.action() {
@@ -295,8 +300,7 @@ impl routes::Change {
                 theme::TEXT_SOFT,
             ));
         }
-        if self
-            .rows
+        if rows
             .iter()
             .any(|row| !row.added && row.route == Route::EaClip(Verb::ClipToggle))
         {
@@ -322,22 +326,26 @@ impl Workspace {
         change: &Rc<routes::Change>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let counts @ (_, added, cleared) = change.counts();
-        let (count, list) = change.layout_rows();
-        let (target, hints) = change.route_details(added);
+        let selected = change.selected(&self.home.route_skipped);
+        let counts @ (_, added, cleared) = routes::Row::counts(selected.iter().copied());
+        let (count, list) = self.layout_rows(change, cx);
+        let (target, hints) = Self::route_details(&selected, added);
         let (label, tone) = confirmation(counts);
         let problem = self.check_route_review(change).err();
-        let enabled = problem.is_none() && !change.rows.is_empty();
+        let enabled = problem.is_none();
+        let skipped = self.home.route_skipped.clone();
         let draft = change.clone();
         let save = button("routes-save", label, tone, enabled).when(enabled, |el| {
             el.on_click(cx.listener(move |this, _, _, cx| {
-                this.finish_route_review(&draft, true, cx);
+                this.finish_route_review(&draft, &skipped, true, cx);
             }))
         });
+        let skipped = self.home.route_skipped.clone();
         let draft = change.clone();
-        let cancel = button("routes-discard", "放弃方案", Tone::Ghost, true).on_click(
-            cx.listener(move |this, _, _, cx| this.finish_route_review(&draft, false, cx)),
-        );
+        let cancel =
+            button("routes-discard", "放弃方案", Tone::Ghost, true).on_click(cx.listener(
+                move |this, _, _, cx| this.finish_route_review(&draft, &skipped, false, cx),
+            ));
         div()
             .flex_none()
             .flex()
@@ -362,13 +370,18 @@ impl Workspace {
             )
             .child(detail_line(
                 format!(
-                    "轮盘「{}」将更改 {count} 个布局，共 {} 格。呼出方式、快捷键和其他格子不变。",
+                    "轮盘「{}」 · 已选 {}/{} 格，涉及 {count} 个布局。呼出方式和快捷键不变。",
                     change.before.name,
+                    selected.len(),
                     change.rows.len()
                 ),
                 theme::TEXT_SOFT,
             ))
+            .when(change.rows.len() > 1, |el| el.child(self.route_groups(change, cx)))
             .child(list)
+            .when(!selected.is_empty() && selected.len() < change.rows.len(), |el| {
+                el.child(detail_line("未选的格子保持原样。保存后本次方案结束。", theme::TEXT_SOFT))
+            })
             .when(cleared > 0, |el| {
                 el.child(
                     detail_line(
@@ -406,6 +419,7 @@ mod tests {
     #[test]
     fn confirmation_lists_only_requested_operations_and_marks_clearing() {
         for (counts, label) in [
+            ((0, 0, 0), "保存所选"),
             ((3, 0, 0), "替换 3 格"),
             ((0, 2, 0), "新增 2 格"),
             ((3, 2, 0), "替换 3 格，新增 2 格"),

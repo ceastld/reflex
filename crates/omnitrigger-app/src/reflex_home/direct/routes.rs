@@ -10,7 +10,7 @@ use crate::{
 };
 use omnitrigger_core::{canonical_process_name, ExcludedApplications};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -25,9 +25,41 @@ pub(crate) struct Change {
 impl Change {
     /// 确认、保存和撤销共用替换、新增、清空的数量。
     pub(super) fn counts(&self) -> (usize, usize, usize) {
-        let added = self.rows.iter().filter(|row| row.added).count();
-        let cleared = self.rows.iter().filter(|row| row.route.clears()).count();
-        (self.rows.len() - added - cleared, added, cleared)
+        Row::counts(&self.rows)
+    }
+
+    pub(super) fn selected(&self, skipped: &BTreeSet<usize>) -> Vec<&Row> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| (!skipped.contains(&i)).then_some(row))
+            .collect()
+    }
+
+    /// 按原核对行筛选，不能按提案提交顺序或显示名称重新对应格子。
+    pub(super) fn subset(
+        &self,
+        skipped: &BTreeSet<usize>,
+        bindings: &[settings::Binding],
+        excluded: &ExcludedApplications,
+    ) -> Result<Change, String> {
+        let changed = "轮盘入口已变化，请重新核对。";
+        if skipped
+            .last()
+            .is_some_and(|&index| index >= self.rows.len())
+        {
+            return Err(changed.into());
+        }
+        let selected = self.selected(skipped);
+        let entries: Vec<_> = selected
+            .iter()
+            .map(|row| row.entry(&self.before.id))
+            .collect();
+        let change = plan(&self.before, bindings, excluded, &entries)?;
+        if change.rows.iter().ne(selected) {
+            return Err(changed.into());
+        }
+        Ok(change)
     }
 }
 
@@ -38,6 +70,44 @@ pub(crate) struct Row {
     pub position: WheelPosition,
     pub added: bool,
     pub route: Route,
+}
+
+pub(super) fn layout_name(process: Option<&str>) -> &str {
+    match process {
+        None => "通用布局",
+        Some(name) if name.eq_ignore_ascii_case("@desktop") => "桌面",
+        Some(name) => name,
+    }
+}
+
+impl Row {
+    pub(super) fn counts<'a>(rows: impl IntoIterator<Item = &'a Row>) -> (usize, usize, usize) {
+        let (mut replaced, mut added, mut cleared) = (0, 0, 0);
+        for row in rows {
+            if row.added {
+                added += 1;
+            } else if row.route.clears() {
+                cleared += 1;
+            } else {
+                replaced += 1;
+            }
+        }
+        (replaced, added, cleared)
+    }
+
+    fn entry(&self, wheel: &str) -> Value {
+        let operation = if self.route.clears() {
+            "clear"
+        } else if self.added {
+            "add"
+        } else {
+            "replace"
+        };
+        json!({"wheel_route": {
+            "wheel": wheel, "process": self.process, "operation": operation,
+            "action": self.route.id(), "position": self.position,
+        }})
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,27 +277,16 @@ fn candidates(
         let process = layout
             .checked_sub(1)
             .map(|i| wheel.app_overrides[i].process.clone());
-        let added = index.is_none();
-        let operation = if route.clears() {
-            "clear"
-        } else if added {
-            "add"
-        } else {
-            "replace"
+        let row = Row {
+            process,
+            label: slot.label.clone(),
+            position,
+            added: index.is_none(),
+            route,
         };
-        let entry = json!({"wheel_route": {
-            "wheel": wheel.id, "process": process, "operation": operation,
-            "action": route.id(), "position": position,
-        }});
         found.push(Candidate {
-            entry,
-            row: Row {
-                process,
-                label: slot.label.clone(),
-                position,
-                added,
-                route,
-            },
+            entry: row.entry(&wheel.id),
+            row,
             layout,
             index,
         });
@@ -325,13 +384,13 @@ pub(crate) fn plan(
     excluded: &ExcludedApplications,
     changes: &[Value],
 ) -> Result<Change, String> {
+    if changes.is_empty() {
+        return Err("请选择至少一个轮盘入口。".into());
+    }
     let candidates = candidates(wheel, bindings, excluded);
     let mut selected = vec![false; candidates.len()];
     let mut positions = HashSet::new();
     let mut list_layouts = HashSet::new();
-    if changes.is_empty() {
-        return Err("请选择至少一个轮盘入口。".into());
-    }
     for change in changes {
         let index = candidates
             .iter()

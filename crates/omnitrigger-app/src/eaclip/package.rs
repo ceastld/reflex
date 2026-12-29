@@ -1,5 +1,5 @@
 //! 使用 EaClip 官方版本源和原始便携包，仅管理标准程序目录，不读写用户数据库。
-use super::{connect, root, running, stop_for_update, EXE};
+use super::{connect, connect_installed, root, running, stop_for_update, EXE};
 use alinko_updater::{desktop, transaction, Manifest, Product};
 use semver::Version;
 use serde::Deserialize;
@@ -383,7 +383,7 @@ pub(crate) fn prepare(operation: Operation, progress: impl Fn(String)) -> Result
             &old_files,
             &new,
             restart,
-            || connect(&dir).map(drop),
+            || connect_installed(&dir).map(drop),
             running,
         )?;
     } else {
@@ -392,7 +392,7 @@ pub(crate) fn prepare(operation: Operation, progress: impl Fn(String)) -> Result
         }
         plain(&dir)?;
         fs::rename(payload, &dir).map_err(|e| format!("安装 EaClip 失败：{e}"))?;
-        connect(&dir)?;
+        connect_installed(&dir)?;
     }
     Ok(Prepared::Ready(latest))
 }

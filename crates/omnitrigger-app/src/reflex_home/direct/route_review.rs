@@ -1,11 +1,44 @@
 //! 待确认轮盘方案不注册临时触发器，沿用轮盘直连的保存检查和撤销记录。
 use super::*;
 use routes::Change;
+use std::collections::BTreeSet;
 
 #[cfg(test)]
 mod tests;
 
 impl Workspace {
+    pub(super) fn toggle_routes(
+        &mut self,
+        change: &Rc<Change>,
+        skipped: &Rc<BTreeSet<usize>>,
+        indices: &[usize],
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .home
+            .draft
+            .as_ref()
+            .and_then(|d| d.routes.as_ref())
+            .is_some_and(|current| Rc::ptr_eq(current, change))
+            || !Rc::ptr_eq(skipped, &self.home.route_skipped)
+            || indices.is_empty()
+            || indices.iter().any(|&i| i >= change.rows.len())
+        {
+            return;
+        }
+        let select = indices.iter().any(|i| skipped.contains(i));
+        let next = Rc::make_mut(&mut self.home.route_skipped);
+        for i in indices {
+            if select {
+                next.remove(i);
+            } else {
+                next.insert(*i);
+            }
+        }
+        self.home.notice = None;
+        cx.notify();
+    }
+
     pub(super) fn check_route_review(&self, change: &Change) -> Result<(), String> {
         if self.test_data || self.legacy_close_requested || self.wheels_error.is_some() {
             return Err("请在可用的日常轮盘中核对这份方案。".into());
@@ -23,13 +56,21 @@ impl Workspace {
         if !self.wheels.wheels.contains(&change.before) || !self.uses_wheel(&change.before) {
             return Err("当前轮盘或呼出组合已变化，请重新载入。".into());
         }
-        for row in &change.rows {
+        let selected = change.selected(&self.home.route_skipped);
+        if selected.is_empty() {
+            return Err("请至少选择一格。".into());
+        }
+        for row in selected {
             if let Some(reason) = row
                 .route
                 .action()
                 .and_then(|action| self.action_unavailable_reason(&action))
             {
-                return Err(format!("「{}」不可用。{reason}", row.label));
+                let name = row.route.replacement_label().unwrap_or(&row.label);
+                return Err(format!(
+                    "{} 的「{name}」不可用。{reason}",
+                    routes::layout_name(row.process.as_deref())
+                ));
             }
         }
         Ok(())
@@ -63,6 +104,18 @@ impl Workspace {
             return Err("请先完成或取消未保存的轮盘编辑。".into());
         }
         let locked = draft.lock_routes(&path, self.triggers.bindings())?;
+        // 原方案负责版本检查。只按勾选的原行重新生成轮盘，不能反向修改整份预览。
+        let subset;
+        let change = if self.home.route_skipped.is_empty() {
+            change.as_ref()
+        } else {
+            subset = change.subset(
+                &self.home.route_skipped,
+                self.triggers.bindings(),
+                self.excluded_applications.saved(),
+            )?;
+            &subset
+        };
         let counts = change.counts();
         self.commit_history_change(&change.before, &change.after, counts, cx)?;
         let warning = locked.finish();
@@ -88,9 +141,13 @@ impl Workspace {
     pub(super) fn finish_route_review(
         &mut self,
         change: &Rc<Change>,
+        skipped: &Rc<BTreeSet<usize>>,
         save: bool,
         cx: &mut Context<Self>,
     ) {
+        if !Rc::ptr_eq(skipped, &self.home.route_skipped) {
+            return;
+        }
         if let Err(reason) = self.close_route_review(change, save, cx) {
             self.home.notice = Some(reason);
         }

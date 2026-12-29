@@ -14,6 +14,8 @@ mod tests;
 pub(super) struct Home {
     input: Entity<MessageInput>,
     draft: Option<Preview>,
+    // 下标指向原方案的行，和页面上的分组、排序无关。勾选仅在本窗口内有效。
+    route_skipped: std::rc::Rc<std::collections::BTreeSet<usize>>,
     wheel_batch: Option<direct::Review>,
     wheel_undo: Option<std::rc::Rc<direct::Undo>>,
     invalid: Option<String>,
@@ -43,6 +45,7 @@ impl Home {
         Self {
             input,
             draft: None,
+            route_skipped: Default::default(),
             wheel_batch: None,
             wheel_undo: None,
             invalid: None,
@@ -141,13 +144,23 @@ impl Workspace {
         self.home.invalid = None;
         self.home.notice = None;
         self.home.has_undo = reflex::has_undo(&settings::path());
-        self.home.draft = match reflex::pending(&settings::path(), false) {
+        let next = match reflex::pending(&settings::path(), false) {
             Ok(value) => value,
             Err(e) => {
                 self.home.invalid = Some(e);
                 None
             }
         };
+        if !self
+            .home
+            .draft
+            .as_ref()
+            .zip(next.as_ref())
+            .is_some_and(|(old, new)| old.same_route_proposal(new))
+        {
+            self.home.route_skipped = Default::default();
+        }
+        self.home.draft = next;
         cx.notify();
     }
 
