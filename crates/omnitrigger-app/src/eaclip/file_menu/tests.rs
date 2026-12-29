@@ -12,6 +12,47 @@ fn folder(paths: &[&str]) -> Option<MenuSelection> {
 }
 
 #[test]
+fn reflex_only_opens_a_plain_menu_from_quick_search_or_the_fixed_panel_button() {
+    use crate::HitSource;
+    for source in [HitSource::Search.into(), InvocationSource::PanelButton] {
+        with_selection(
+            42,
+            || read_selection(true, source, || panic!("不读取 Reflex 选区")),
+            || Ok(()),
+            |_, body| {
+                assert_eq!(body["line"], "menu file");
+                assert_eq!(body["context"]["targetWindowHandle"], 42);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let mut reads = [Ok(folder(&[FIRST])), Err(MENU_TIMEOUT.into())].into_iter();
+        let result = with_selection(
+            42,
+            || read_selection(false, source, || reads.next().unwrap()),
+            || Ok(()),
+            |_, _| panic!("资源管理器复核失败不可降级到普通菜单"),
+        );
+        assert_eq!(result.unwrap_err(), MENU_TIMEOUT);
+        assert_eq!(reads.len(), 0);
+    }
+    for source in [
+        HitSource::Panel,
+        HitSource::Wheel,
+        HitSource::Input,
+        HitSource::Preview,
+    ] {
+        let result = with_selection(
+            42,
+            || read_selection(true, source.into(), || panic!("不读取 Reflex 选区")),
+            || -> Result<(), String> { panic!("普通绑定不能从 Reflex 启动宿主") },
+            |_, _| panic!("不可提交"),
+        );
+        assert_eq!(result.unwrap_err(), MENU_WRONG_WINDOW);
+    }
+}
+
+#[test]
 fn selection_is_captured_before_connect_and_checked_again_just_before_one_send() {
     let steps = RefCell::new(Vec::new());
     with_selection(

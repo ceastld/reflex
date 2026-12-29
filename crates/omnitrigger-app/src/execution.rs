@@ -282,15 +282,19 @@ impl CommandExecutor {
         self.submit_request(id, ExecutableAction::Command(command), group)
     }
 
-    pub fn submit_eaclip(
+    pub(crate) fn submit_eaclip(
         &self,
         id: u64,
         verb: crate::eaclip::Verb,
         target: Option<omnitrigger_windows::ShortcutTarget>,
+        source: crate::HitSource,
     ) -> Result<(u64, Option<crate::eaclip::page_link::Session>), String> {
+        // 动作库的试运行没有外部目标。其余入口切换剪贴板时不得补抓另一个窗口。
+        let needs_origin = verb.needs_target()
+            || (verb == crate::eaclip::Verb::ClipToggle && source != crate::HitSource::Preview);
         let target = match target {
             Some(target) => target,
-            None if verb.needs_target() => {
+            None if needs_origin => {
                 return Err("无法确认原窗口，请在目标应用中重新触发。".into());
             }
             None => omnitrigger_windows::capture_shortcut_target()?,
@@ -307,7 +311,7 @@ impl CommandExecutor {
             )?;
             return Ok((invocation, Some(session)));
         }
-        self.submit_eaclip_window(id, verb, original, false)
+        self.submit_eaclip_window(id, verb, original, source.into())
             .map(|invocation| (invocation, None))
     }
 
@@ -317,7 +321,12 @@ impl CommandExecutor {
         action: crate::trigger_panel::PanelDirect,
         original: omnitrigger_windows::ScriptTarget,
     ) -> Result<u64, String> {
-        self.submit_eaclip_window(id, action.verb(), original, true)
+        self.submit_eaclip_window(
+            id,
+            action.verb(),
+            original,
+            crate::eaclip::InvocationSource::PanelButton,
+        )
     }
 
     fn submit_eaclip_window(
@@ -325,14 +334,14 @@ impl CommandExecutor {
         id: u64,
         verb: crate::eaclip::Verb,
         original: omnitrigger_windows::ScriptTarget,
-        from_panel_button: bool,
+        source: crate::eaclip::InvocationSource,
     ) -> Result<u64, String> {
         self.submit_request_tracked(
             id,
             ExecutableAction::Host(
                 "EaClip",
                 Box::new(move || {
-                    crate::eaclip::invoke(verb, original, from_panel_button).map(|()| {
+                    crate::eaclip::invoke(verb, original, source).map(|()| {
                         if verb == crate::eaclip::Verb::CollectCopy {
                             "EaClip 已接收复制请求。请核对草稿或宿主提示，尚未确认保存。"
                         } else if matches!(
@@ -834,7 +843,7 @@ mod tests {
 
     #[test]
     fn eaclip_capture_never_falls_back_to_the_current_foreground() {
-        use crate::eaclip::Verb;
+        use crate::{eaclip::Verb, HitSource};
         let executor = CommandExecutor::new();
         for verb in [
             Verb::FileMenu,
@@ -844,9 +853,27 @@ mod tests {
             Verb::SaveSelectedLink,
             Verb::CollectCopy,
         ] {
-            let error = executor.submit_eaclip(42, verb, None).err().unwrap();
+            let error = executor
+                .submit_eaclip(42, verb, None, HitSource::Preview)
+                .err()
+                .unwrap();
             assert!(error.contains("原窗口"));
             assert!(!executor.is_running(42));
+        }
+        for source in [
+            HitSource::Search,
+            HitSource::Panel,
+            HitSource::Wheel,
+            HitSource::Input,
+        ] {
+            for verb in [Verb::FileMenu, Verb::ClipToggle] {
+                let error = executor
+                    .submit_eaclip(42, verb, None, source)
+                    .err()
+                    .unwrap();
+                assert!(error.contains("原窗口"));
+                assert!(!executor.is_running(42));
+            }
         }
     }
 

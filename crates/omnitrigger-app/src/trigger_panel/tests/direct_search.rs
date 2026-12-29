@@ -1,4 +1,73 @@
 use super::*;
+use crate::{
+    eaclip::Verb, execution::CommandAction, external_action::ExternalAction,
+    plugins::PluginActionRef, settings::ActionSpec,
+};
+
+pub(super) fn legacy_card(id: u64, action: PanelDirect) -> PanelItem {
+    let mut tile = item(id, action.label(), "", PanelState::Ready);
+    tile.binding.action = match action {
+        PanelDirect::FileMenu => ActionSpec::External(ExternalAction {
+            provider: "Quicker".into(),
+            command: CommandAction {
+                program: if cfg!(windows) {
+                    r"C:\Synthetic\QuickerStarter.exe"
+                } else {
+                    "/synthetic/QuickerStarter.exe"
+                }
+                .into(),
+                args: vec!["PRIVATE".into()],
+                working_directory: None,
+            },
+            disabled_reason: None,
+        }),
+        PanelDirect::Clipboard => ActionSpec::Invoke(omnitrigger_actions::ActionCall {
+            package_id: "examples.n10-rust".into(),
+            action_id: "toggle".into(),
+            action_version: 1,
+            input: serde_json::json!({"dataRoot":"PRIVATE"}),
+        }),
+    };
+    tile.detail = crate::action_detail(&tile.binding.action);
+    tile
+}
+
+#[test]
+fn source_labels_distinguish_same_named_bindings_without_exposing_arguments() {
+    let context = direct_context();
+    let mut menu = legacy_card(41, PanelDirect::FileMenu);
+    let direct = context.exact(Group::All, "wjcd");
+    assert_eq!(menu.source_label(direct), Some("Quicker"));
+    assert_eq!(menu.source_hint("Quicker"), "点击运行 Quicker");
+    assert_eq!(menu.source_label(context.exact(Group::All, "文件")), None);
+    assert_eq!(
+        menu.source_label(context.exact(Group::Scoped, "文件菜单")),
+        None
+    );
+    let ActionSpec::External(external) = &mut menu.binding.action else {
+        panic!()
+    };
+    external.command.program = "other.exe".into();
+    assert_eq!(menu.source_label(direct), Some("外部动作"));
+    assert!(!menu.source_hint("外部动作").contains("Quicker"));
+    menu.binding.action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::FileMenu));
+    assert!(menu.source_label(direct).is_none());
+
+    let mut clips = legacy_card(42, PanelDirect::Clipboard);
+    let direct = context.exact(Group::All, "剪贴板历史");
+    assert_eq!(clips.source_label(direct), Some("旧动作包"));
+    assert_eq!(
+        clips.source_hint("旧动作包"),
+        "点击运行 旧动作包 · examples.n10-rust"
+    );
+    let ActionSpec::Invoke(call) = &mut clips.binding.action else {
+        panic!()
+    };
+    call.package_id = "other".into();
+    clips.state = PanelState::Unavailable;
+    assert_eq!(clips.source_label(direct), Some("动作包"));
+    assert_eq!(clips.source_hint("动作包"), "未就绪 动作包 · other");
+}
 
 #[test]
 fn daily_aliases_require_the_all_group_and_never_generate_a_binding_request() {
@@ -63,8 +132,8 @@ fn isolated_direct_search() {
         crate::message_input::init(cx);
         let (requests, rx) = std::sync::mpsc::sync_channel(8);
         let items = vec![
-            item(41, "文件菜单", "旧动作", PanelState::Ready),
-            item(42, "剪贴板", "旧动作", PanelState::Ready),
+            legacy_card(41, PanelDirect::FileMenu),
+            legacy_card(42, PanelDirect::Clipboard),
         ];
         let handle = cx.open_window(WindowOptions { show: false, focus: false, ..Default::default() }, |window, cx| {
             cx.new(|cx| TriggerPanel::new(items.clone(), direct_context(), requests, UiWake::new(), window, cx))
@@ -86,6 +155,8 @@ fn isolated_direct_search() {
             for (term, verb) in [("文件菜单", PanelDirect::FileMenu), (" JTB ", PanelDirect::Clipboard), ("剪贴板", PanelDirect::Clipboard)] {
                 panel.present(window, cx);
                 type_query(panel, term, cx);
+                // 悬停旧卡只提示点击来源，不能把默认回车从直连切到旧绑定。
+                panel.hovered = panel.visible_items.first().map(|&i| panel.items[i].id);
                 assert_eq!(panel.chosen_direct(), Some(verb));
                 assert_eq!(panel.selected, None);
                 drop(panel.body(cx));

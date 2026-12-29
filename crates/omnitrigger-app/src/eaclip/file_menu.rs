@@ -1,5 +1,5 @@
 //! 在工作线程分别核对连接前后的选区。不得把启动期间的新选择交给旧请求。
-use super::{connect, file_menu_request, root, Host, MENU_WRONG_WINDOW};
+use super::{connect, file_menu_request, root, Host, InvocationSource, MENU_WRONG_WINDOW};
 use crate::selection_actions::{
     file_menu_selection, MenuSelection, MENU_TARGET_CHANGED, SELECTION_CHANGED,
 };
@@ -32,7 +32,21 @@ fn with_selection<T>(
     submit(host, request)
 }
 
-pub(super) fn run(target: ScriptTarget, from_panel_button: bool) -> Result<(), String> {
+fn read_selection(
+    own: bool,
+    source: InvocationSource,
+    read: impl FnOnce() -> Result<Option<MenuSelection>, String>,
+) -> Result<Option<MenuSelection>, String> {
+    if !own {
+        return read();
+    }
+    match source {
+        InvocationSource::QuickSearch | InvocationSource::PanelButton => Ok(None),
+        InvocationSource::Action => Err(MENU_WRONG_WINDOW.into()),
+    }
+}
+
+pub(super) fn run(target: ScriptTarget, source: InvocationSource) -> Result<(), String> {
     let check = || {
         target
             .ensure_foreground()
@@ -41,20 +55,12 @@ pub(super) fn run(target: ScriptTarget, from_panel_button: bool) -> Result<(), S
     check()?;
     let snapshot = target.snapshot().map_err(|_| MENU_TARGET_CHANGED)?;
     let own = snapshot.process_id == std::process::id();
-    if own && !from_panel_button {
-        return Err(MENU_WRONG_WINDOW.into());
-    }
     let token = CancellationToken::new();
     with_selection(
         snapshot.window_handle,
         || {
             check()?;
-            if own {
-                // 从 Reflex 主窗口呼出的面板只能打开普通菜单。
-                Ok(None)
-            } else {
-                file_menu_selection(&target, &token)
-            }
+            read_selection(own, source, || file_menu_selection(&target, &token))
         },
         || {
             let host = connect(&root()?)?;

@@ -311,6 +311,7 @@ impl RecentDestinations {
             | Destination::WindowsSetting { .. }
             | Destination::LocalFile { .. }
             | Destination::OpenWindow(_)
+            | Destination::EaClipUnavailable { .. }
             | Destination::RunAction { .. } => return,
             Destination::TextHistoryQuery(_) => Destination::Page(Page::TextHistory),
             Destination::TriggerHistoryQuery(_) => Destination::Page(Page::History),

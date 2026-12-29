@@ -1138,6 +1138,7 @@ impl TriggerPanel {
 
     fn tile(&self, slot: usize, item: &PanelItem, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = item.id;
+        let source = item.source_label(self.exact_direct());
         let generation = self.context.generation;
         let ready = item.state == PanelState::Ready;
         let selected = self.selected == Some(slot);
@@ -1248,8 +1249,14 @@ impl TriggerPanel {
                         this.selected = None;
                     }
                     cx.notify();
+                } else if !*hovered && this.hovered == Some(id) && this.exact_direct().is_some() {
+                    this.hovered = None;
+                    cx.notify();
                 }
             }))
+            .when_some(source, |el, label| {
+                el.tooltip(theme::text_tooltip(item.source_hint(label).into()))
+            })
             .when(ready, |el| {
                 el.cursor_pointer()
                     .hover(|style| {
@@ -1283,7 +1290,7 @@ impl TriggerPanel {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .child(badge)
+                    .child(source.map_or(badge, direct_search::source_badge))
                     .when_some(item.scope.clone(), |row, label| {
                         row.child(
                             div()
@@ -1331,7 +1338,7 @@ impl TriggerPanel {
             return base.child("原动作已变化，请用方向键重新选择或修改筛选。");
         }
         if let Some(action) = self.chosen_direct() {
-            return self.direct_footer(base, action);
+            return self.direct_footer(base, action, window_hovered);
         }
         if let Some(item) = self.active_item(window_hovered) {
             let ready = item.state == PanelState::Ready;
@@ -1388,8 +1395,11 @@ impl TriggerPanel {
                         .gap(px(6.))
                         // Enter 只运行键盘选中项；悬停时提示点击。
                         .when(ready && self.selected.is_some(), |el| {
-                            el.child(hint_icon(Icon::Enter))
-                                .child(div().mr(px(6.)).child("运行"))
+                            el.child(hint_icon(Icon::Enter)).child(
+                                div().mr(px(6.)).child(
+                                    item.source_label(self.exact_direct()).unwrap_or("运行"),
+                                ),
+                            )
                         })
                         .when(ready && self.selected.is_none(), |el| {
                             el.child(div().mr(px(6.)).child("点击运行"))
@@ -1717,48 +1727,104 @@ mod tests {
     fn isolated_direct_button_click() {
         use gpui::{size, Application, Bounds, WindowBounds, WindowOptions};
         use std::{sync::mpsc, time::Duration};
-        let expected = match std::env::var("REFLEX_PANEL_CLICK").as_deref() {
-            Ok("files") => PanelDirect::FileMenu,
-            Ok("clips") => PanelDirect::Clipboard,
-            _ => panic!("请指定 files 或 clips 并在测试窗口点击对应按钮。"),
+        let (expected, card) = match std::env::var("REFLEX_PANEL_CLICK").as_deref() {
+            Ok("files") => (PanelDirect::FileMenu, false),
+            Ok("clips") => (PanelDirect::Clipboard, false),
+            Ok("files-card") => (PanelDirect::FileMenu, true),
+            Ok("clips-card") => (PanelDirect::Clipboard, true),
+            _ => {
+                panic!("请指定 files 或 clips 并点击页眉按钮，或追加 -card 并点击第一张同名卡片。")
+            }
         };
         let (done, result) = mpsc::channel();
-        Application::new().with_assets(crate::Assets).run(move |cx| {
-            crate::message_input::init(cx);
-            let (requests, rx) = mpsc::sync_channel(4);
-            let items = vec![
-                item(1,"新建标签","合成动作",PanelState::Ready),
-                item(2,"关闭标签","合成动作",PanelState::Ready),
-                item(3,"显示桌面","合成动作",PanelState::Ready),
-            ];
-            let (width,height) = panel_size(items.len());
-            let bounds = Bounds::centered(None,size(px(width),px(height)),cx);
-            let handle = cx.open_window(WindowOptions{
-                window_bounds:Some(WindowBounds::Windowed(bounds)),
-                titlebar:None,
-                focus:false,
-                is_resizable:false,
-                ..Default::default()
-            }, |window,cx| {
-                window.set_window_title("Reflex · 面板隔离测试");
-                cx.new(|cx|TriggerPanel::new(items,direct_context(),requests,UiWake::new(),window,cx))
-            }).unwrap();
-            handle.update(cx,|panel,window,cx|panel.present(window,cx)).unwrap();
-            cx.spawn(async move |cx| {
-                let mut matched = false;
-                for _ in 0..600 {
-                    cx.background_executor().timer(Duration::from_millis(100)).await;
-                    if let Ok(request) = rx.try_recv() {
-                        matched = matches!(request,PanelRequest::Direct(action,target,7)
-                            if action == expected && target.foreground.process.as_deref()==Some("explorer.exe"));
-                        break;
+        Application::new()
+            .with_assets(crate::Assets)
+            .run(move |cx| {
+                crate::message_input::init(cx);
+                let (requests, rx) = mpsc::sync_channel(4);
+                let mut items = vec![
+                    item(1, "新建标签", "合成动作", PanelState::Ready),
+                    item(2, "关闭标签", "合成动作", PanelState::Ready),
+                    item(3, "显示桌面", "合成动作", PanelState::Ready),
+                ];
+                let expected_card = card.then(|| {
+                    items[0] = direct_search::legacy_card(1, expected);
+                    items[0].scope = Some("当前应用".into());
+                    items[1] = item(2, expected.label(), "仅提示", PanelState::Ready);
+                    items[2] = direct_search::legacy_card(3, expected);
+                    items[2].state = PanelState::Unavailable;
+                    items[0].binding.clone()
+                });
+                let (width, height) = panel_size(items.len());
+                let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+                let handle = cx
+                    .open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(bounds)),
+                            titlebar: None,
+                            focus: false,
+                            is_resizable: false,
+                            ..Default::default()
+                        },
+                        |window, cx| {
+                            window.set_window_title("Reflex · 面板隔离测试");
+                            cx.new(|cx| {
+                                TriggerPanel::new(
+                                    items,
+                                    direct_context(),
+                                    requests,
+                                    UiWake::new(),
+                                    window,
+                                    cx,
+                                )
+                            })
+                        },
+                    )
+                    .unwrap();
+                handle
+                    .update(cx, |panel, window, cx| {
+                        panel.present(window, cx);
+                        if card {
+                            panel
+                                .search
+                                .update(cx, |input, cx| input.set_text(expected.label(), cx));
+                            panel.set_query(expected.label().into());
+                            assert_eq!(panel.chosen_direct(), Some(expected));
+                        }
+                    })
+                    .unwrap();
+                cx.spawn(async move |cx| {
+                    let mut matched = false;
+                    for _ in 0..600 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(100))
+                            .await;
+                        if let Ok(request) = rx.try_recv() {
+                            matched = match (request, expected_card.as_ref()) {
+                                (PanelRequest::Direct(action, target, 7), None) => {
+                                    action == expected
+                                        && target.foreground.process.as_deref()
+                                            == Some("explorer.exe")
+                                }
+                                (PanelRequest::Run(binding, target, 7), Some(original)) => {
+                                    binding.as_ref() == original
+                                        && target.foreground.process.as_deref()
+                                            == Some("explorer.exe")
+                                }
+                                _ => false,
+                            };
+                            break;
+                        }
                     }
-                }
-                let hidden = handle.update(cx,|panel,_,_|!panel.is_visible()).unwrap_or(false);
-                done.send(matched && hidden && rx.try_recv().is_err()).unwrap();
-                cx.update(|cx|cx.quit()).unwrap();
-            }).detach();
-        });
+                    let hidden = handle
+                        .update(cx, |panel, _, _| !panel.is_visible())
+                        .unwrap_or(false);
+                    done.send(matched && hidden && rx.try_recv().is_err())
+                        .unwrap();
+                    cx.update(|cx| cx.quit()).unwrap();
+                })
+                .detach();
+            });
         assert!(result.recv().unwrap());
     }
 

@@ -433,6 +433,10 @@ pub(super) enum Destination {
     TextHistoryQuery(String),
     TriggerHistoryQuery(String),
     ActionLibraryQuery(String),
+    EaClipUnavailable {
+        verb: crate::eaclip::Verb,
+        reason: &'static str,
+    },
     RunAction {
         title: String,
         provider: String,
@@ -539,9 +543,11 @@ impl SearchIndex {
             wheels,
             wheel_slots: None,
             actions,
-            eaclip_shortcuts: EaClipShortcuts::new(workspace.test_data, |reference| {
-                workspace.eaclip_verb(reference).ok()
-            }),
+            eaclip_shortcuts: EaClipShortcuts::new(
+                !workspace.test_data && workspace.plugins.eaclip_enabled(),
+                workspace.eaclip_changing,
+                |reference| workspace.eaclip_verb(reference).ok(),
+            ),
             settings: SettingsSection::ALL
                 .into_iter()
                 .filter(|section| section.available(standard_config, workspace.test_data))
@@ -1640,7 +1646,7 @@ impl Results {
                 .into_iter()
                 .map(Destination::SettingsSection),
         );
-        let shortcut = eaclip_shortcuts.find(actions, &query);
+        let shortcut = eaclip_shortcuts.lookup(actions, &query);
         if destinations.is_empty() {
             if is_date {
                 return Self::date_value(&query);
@@ -1661,8 +1667,8 @@ impl Results {
                 }
             }
         }
-        if let Some(action) = shortcut {
-            action.promote(&mut destinations);
+        if let Some(shortcut) = shortcut {
+            shortcut.promote(&mut destinations);
         }
         Self::Destinations(destinations)
     }
@@ -2767,7 +2773,7 @@ impl QuickSearch {
         // 在搜索框取得焦点前记住原窗口和进程身份，不能在按下回车后重新猜目标。
         let action_target = target.and_then(|target| ScriptTarget::capture(target).ok());
         if action_target.is_none() {
-            index.eaclip_shortcuts = EaClipShortcuts::default();
+            index.eaclip_shortcuts.missing_target();
         }
         let results = index.results("");
         let bounds = Bounds::centered(
@@ -2850,6 +2856,12 @@ impl QuickSearch {
             this.bookmark_limit_reached = false;
             this.bookmark_save_error = None;
             this.refresh_results(&query, window, cx);
+            // 改写别名可能得到完全相同的结果，不能沿用上次手选的同名项。
+            if matches!(&this.results, Results::Destinations(items)
+                if matches!(items.first(), Some(Destination::EaClipUnavailable { .. })))
+            {
+                this.selected = 0;
+            }
             this.remember_search_input(query, selection);
         });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
@@ -3372,7 +3384,8 @@ impl QuickSearch {
                 || matches!(self.results, Results::ApplicationsLoading)
                 || matches!(&self.results, Results::Destinations(items)
                     if is_application_name_query(query)
-                        && items.iter().all(|item| matches!(item, Destination::InstalledApp(_)))))
+                        && items.iter().all(|item| matches!(item,
+                            Destination::InstalledApp(_) | Destination::EaClipUnavailable { .. }))))
             && self
                 .index
                 .applications
@@ -3509,6 +3522,11 @@ impl QuickSearch {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(destination, Destination::EaClipUnavailable { .. }) {
+            self.selected = 0;
+            cx.notify();
+            return;
+        }
         if let (
             Some((Scope::DirectFilePreview | Scope::RecentFilePreviews, _)),
             Destination::LocalFile { path, .. },
@@ -7325,6 +7343,11 @@ impl QuickSearch {
                                     };
                                     (Page::Actions.icon(), title.to_owned(), None)
                                 }
+                                Destination::EaClipUnavailable { verb, reason } => (
+                                    Icon::Alert,
+                                    format!("EaClip · {}", verb.wheel_label()),
+                                    Some((*reason).to_owned()),
+                                ),
                                 Destination::RunAction {
                                     title, provider, ..
                                 } => (Icon::Play, title.clone(), Some(provider.clone())),
@@ -7365,6 +7388,7 @@ impl QuickSearch {
                                     .when(selected, |row| {
                                         let hint = match &destination {
                                             Destination::TextHistoryQuery(_) => "Enter 查找",
+                                            Destination::EaClipUnavailable { .. } => "暂不可用",
                                             Destination::RunAction { .. } => "Enter 运行",
                                             Destination::KnownFolder(_) => "Tab 查找 · Enter 打开",
                                             Destination::OpenWindow(_) => "Enter 切换",
@@ -7443,7 +7467,11 @@ impl QuickSearch {
                                         )
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_destination(destination.clone(), window, cx)
+                                        if matches!(&this.results, Results::Destinations(items)
+                                            if items.get(index) == Some(&destination))
+                                        {
+                                            this.open_destination(destination.clone(), window, cx);
+                                        }
                                     })),
                             )
                         }),

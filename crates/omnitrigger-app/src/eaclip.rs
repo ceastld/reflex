@@ -3,6 +3,7 @@ pub(crate) mod collect_copy;
 #[cfg(test)]
 mod connection_tests;
 mod file_menu;
+mod health;
 mod link_review;
 mod package;
 pub(crate) mod page_link;
@@ -33,6 +34,7 @@ pub(crate) const PATH_DELIMITER: &str =
     "路径包含分号或末尾空白，无法准确传递，已取消整个文件菜单请求。";
 pub(crate) const ACCESS_DENIED: &str = "EaClip 拒绝本机访问，请检查用户和权限设置。";
 pub(crate) const INCOMPATIBLE: &str = "EaClip 未接受该动作，请检查版本。";
+pub(crate) const HOST_BUSY: &str = "EaClip 仍在忙，本次未提交。请稍后重试。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -337,20 +339,6 @@ fn same_program(actual: &Path, expected: &Path) -> bool {
         .eq(expected.components().map(folded))
 }
 
-fn validate_health(data: &Value, pid: u32, debug: bool) -> Result<bool, String> {
-    if data["ok"] != true
-        || data["service"] != "intellitools-cliphost-tauri"
-        || data["apiPort"] != PORT
-        || data["processId"] != pid
-        || data["isDebugConfiguration"] != debug
-    {
-        return Err("本机服务与预期的 EaClip 实例不匹配，已取消连接。".into());
-    }
-    data["windowRuntimeReady"]
-        .as_bool()
-        .ok_or_else(|| "EaClip 未返回窗口状态，请更新。".into())
-}
-
 struct Host {
     client: ureq::Agent,
     peer: Peer,
@@ -391,15 +379,36 @@ impl Host {
             .map_err(|_| "EaClip 的状态回执无效。".into())
     }
 
-    fn ready(&self) -> Result<bool, String> {
+    fn health(&self) -> Result<health::State, String> {
         let data = self.get("health")?;
-        let ready = validate_health(&data, self.peer.pid, self.peer.registration.is_some())?;
+        let state = health::validate(&data, self.peer.pid, self.peer.registration.is_some())?;
         self.check_owner()?;
-        if let Some(entry) = self.peer.registration.as_ref().filter(|_| ready) {
+        if let Some(entry) = self
+            .peer
+            .registration
+            .as_ref()
+            .filter(|_| state == health::State::Ready)
+        {
             entry.check_paths(self.get("health/data-paths")?)?;
             self.check_owner()?;
         }
-        Ok(ready)
+        Ok(state)
+    }
+
+    fn ready(&self) -> Result<bool, String> {
+        // 已连接后的二次检查和诊断只给锁竞争留一个短窗口，不重新等待启动。
+        let mut retries = 2;
+        health::when_free(
+            || self.health(),
+            || {
+                if retries == 0 {
+                    return Err(HOST_BUSY.into());
+                }
+                retries -= 1;
+                std::thread::sleep(Duration::from_millis(50));
+                Ok(())
+            },
+        )
     }
 
     fn send(&self, route: &str, body: Value) -> Result<(), String> {
@@ -503,7 +512,7 @@ fn connect_host(dir: &Path, allow_registered: bool) -> Result<Host, String> {
     )?;
     // 一旦找到监听方，后续只等该实例的窗口就绪。身份或登记发生变化立即失败。
     let host = Host::new(dir, peer);
-    while !host.ready()? {
+    while !health::when_free(|| host.health(), &mut pause)? {
         pause()?;
     }
     Ok(host)
@@ -574,33 +583,62 @@ fn stop_for_update(dir: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-pub(crate) fn invoke(
-    verb: Verb,
-    target: ScriptTarget,
-    from_panel_button: bool,
-) -> Result<(), String> {
-    let check_target = || {
-        target.ensure_foreground().map_err(|error| {
-            if from_panel_button {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InvocationSource {
+    Action,
+    QuickSearch,
+    PanelButton,
+}
+
+impl From<crate::HitSource> for InvocationSource {
+    fn from(source: crate::HitSource) -> Self {
+        // 面板普通卡片沿用绑定权限。只有固定按钮会单独提交 PanelButton。
+        match source {
+            crate::HitSource::Search => Self::QuickSearch,
+            _ => Self::Action,
+        }
+    }
+}
+
+impl InvocationSource {
+    fn check_target(
+        self,
+        verb: Verb,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        // 剪贴板会使用原窗口作为粘贴目标，但不需要抓取选区。
+        if !verb.needs_target() && verb != Verb::ClipToggle && self != Self::PanelButton {
+            return Ok(());
+        }
+        check().map_err(|error| {
+            if self == Self::PanelButton {
                 crate::panel_direct::TARGET_CHANGED.to_owned()
+            } else if verb == Verb::ClipToggle {
+                crate::selection_actions::MENU_TARGET_CHANGED.to_owned()
             } else {
                 error
             }
         })
-    };
+    }
+}
+
+pub(crate) fn invoke(
+    verb: Verb,
+    target: ScriptTarget,
+    source: InvocationSource,
+) -> Result<(), String> {
     if verb == Verb::CollectCopy {
         return collect_copy::run(target);
     }
     if verb == Verb::FileMenu {
-        return file_menu::run(target, from_panel_button);
+        return file_menu::run(target, source);
     }
     if verb.reviews_link() {
         return Err("请先在 Reflex 核对链接。".into());
     }
     let capture = verb.needs_target();
-    if capture || from_panel_button {
-        check_target()?;
-    }
+    let check_target = || source.check_target(verb, || target.ensure_foreground());
+    check_target()?;
     if capture && target.snapshot()?.process_id == std::process::id() {
         return Err("请在目标应用中用组合或轮盘触发此动作。".into());
     }
@@ -642,12 +680,7 @@ pub(crate) fn invoke(
             return Err("EaClip 窗口尚未就绪，未发送命令。".into());
         }
     }
-    host.send_checked("host/verb", request, || {
-        if capture || from_panel_button {
-            check_target()?;
-        }
-        Ok(())
-    })
+    host.send_checked("host/verb", request, check_target)
 }
 
 #[cfg(test)]
@@ -698,15 +731,16 @@ mod tests {
     }
     #[test]
     fn health_requires_matching_release_listener_and_window_state() {
+        use health::{validate as validate_health, State};
         let mut msg = json!({"ok":true,"service":"intellitools-cliphost-tauri","apiPort":PORT,"processId":42,"isDebugConfiguration":false,"processElevated":true,"windowRuntimeReady":true});
-        assert!(validate_health(&msg, 42, false).unwrap());
+        assert_eq!(validate_health(&msg, 42, false).unwrap(), State::Ready);
         assert!(validate_health(&msg, 43, false).is_err());
         assert!(validate_health(&msg, 42, true).is_err());
         msg["isDebugConfiguration"] = true.into();
-        assert!(validate_health(&msg, 42, true).unwrap());
+        assert_eq!(validate_health(&msg, 42, true).unwrap(), State::Ready);
         assert!(validate_health(&msg, 42, false).is_err());
         msg["windowRuntimeReady"] = false.into();
-        assert!(!validate_health(&msg, 42, true).unwrap());
+        assert_eq!(validate_health(&msg, 42, true).unwrap(), State::Starting);
         msg["service"] = "other".into();
         assert!(validate_health(&msg, 42, true).is_err());
     }

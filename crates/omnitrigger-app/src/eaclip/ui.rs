@@ -72,7 +72,7 @@ impl Workspace {
                 }
                 return Ok(());
             }
-            let (invocation, review) = self.executor.submit_eaclip(id, verb, target)?;
+            let (invocation, review) = self.executor.submit_eaclip(id, verb, target, source)?;
             if let Some(session) = review {
                 self.link_review = Some((invocation, source, session));
             } else {
@@ -410,6 +410,32 @@ impl Workspace {
 
 #[cfg(test)]
 #[test]
+fn clipboard_rechecks_foreground_without_reading_selection() {
+    use super::InvocationSource;
+    assert!(!Verb::ClipToggle.needs_target());
+    for source in [
+        InvocationSource::QuickSearch,
+        InvocationSource::PanelButton,
+        InvocationSource::Action,
+    ] {
+        let mut checks = [Ok(()), Err("私有窗口信息".to_owned())].into_iter();
+        let mut guard = || source.check_target(Verb::ClipToggle, || checks.next().unwrap());
+        guard().unwrap();
+        let error = guard().unwrap_err();
+        let expected = if source == InvocationSource::PanelButton {
+            crate::panel_direct::TARGET_CHANGED
+        } else {
+            crate::selection_actions::MENU_TARGET_CHANGED
+        };
+        assert_eq!(error, expected);
+    }
+    InvocationSource::Action
+        .check_target(Verb::SearchToggle, || panic!("不扩大其他动词的限制"))
+        .unwrap();
+}
+
+#[cfg(test)]
+#[test]
 fn inline_setup_distinguishes_missing_disabled_and_ready_hosts() {
     let version = semver::Version::new(1, 0, 0);
     assert_eq!(setup(false, false, None, false), Some(Setup::Enable));
@@ -530,6 +556,15 @@ fn isolated_extension_ui() {
                         v.dispatch_eaclip(700, &reference, None, crate::HitSource::Preview, cx);
                         assert!(!v.executor.is_plugin_running(ID));
                     }
+                    v.dispatch_eaclip(
+                        701,
+                        &PluginActionRef::eaclip(Verb::FileMenu),
+                        None,
+                        crate::HitSource::Search,
+                        cx,
+                    );
+                    assert!(v.action_error.as_ref().is_some_and(|(id, _)| *id == 701));
+                    assert!(!v.executor.is_plugin_running(ID));
                     v.run_eaclip(action.clone(), cx);
                     assert!(v.page == crate::Page::TextHistory);
                     assert!(!v.executor.is_plugin_running(ID));

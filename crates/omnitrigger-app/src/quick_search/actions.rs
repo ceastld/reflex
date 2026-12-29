@@ -11,6 +11,7 @@ use super::{title_rank, Destination};
 
 #[derive(Default)]
 pub(super) struct EaClipShortcuts {
+    panel_notice: Option<&'static str>,
     clipboard: bool,
     search_toggle: bool,
     files: bool,
@@ -23,9 +24,20 @@ pub(super) struct EaClipShortcuts {
 }
 
 impl EaClipShortcuts {
-    pub(super) fn new(test_data: bool, resolve: impl Fn(&PluginActionRef) -> Option<Verb>) -> Self {
-        let available = |verb| !test_data && resolve(&PluginActionRef::eaclip(verb)) == Some(verb);
+    pub(super) fn new(
+        daily_enabled: bool,
+        changing: bool,
+        resolve: impl Fn(&PluginActionRef) -> Option<Verb>,
+    ) -> Self {
+        if !daily_enabled {
+            return Self::default();
+        }
+        if changing {
+            return Self::blocked("EaClip 正在准备中，请稍后重新打开快搜。");
+        }
+        let available = |verb| resolve(&PluginActionRef::eaclip(verb)) == Some(verb);
         Self {
+            panel_notice: Some("EaClip 暂不可用，请在扩展页检查。"),
             clipboard: available(Verb::ClipToggle),
             search_toggle: available(Verb::SearchToggle),
             files: available(Verb::FileMenu),
@@ -38,12 +50,36 @@ impl EaClipShortcuts {
         }
     }
 
-    // 普通搜索才识别这些精确别名。按清单引用找到原动作，不把别名写入模糊关键词。
-    pub(super) fn find<'a>(
+    fn blocked(reason: &'static str) -> Self {
+        Self {
+            panel_notice: Some(reason),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn missing_target(&mut self) {
+        if self.panel_notice.is_some() {
+            *self = Self::blocked("未能识别原窗口，请回到目标窗口重新打开快搜。");
+        }
+    }
+
+    pub(super) fn lookup<'a>(
         &self,
         actions: &'a [SearchAction],
         query: &str,
-    ) -> Option<&'a SearchAction> {
+    ) -> Option<Shortcut<'a>> {
+        if let Some(action) = self.find(actions, query) {
+            return Some(Shortcut::Run(action));
+        }
+        // 日常档已启用时，精确直连词即使暂时不可用也保留首位，防止回车运行同名程序。
+        Some(Shortcut::Unavailable(
+            Verb::panel_query(query)?,
+            self.panel_notice?,
+        ))
+    }
+
+    // 普通搜索才识别这些精确别名。按清单引用找到原动作，不把别名写入模糊关键词。
+    fn find<'a>(&self, actions: &'a [SearchAction], query: &str) -> Option<&'a SearchAction> {
         let verb = match query {
             "聚合搜索" | "切换聚合搜索" | "jhss" if self.search_toggle => {
                 Verb::SearchToggle
@@ -65,6 +101,27 @@ impl EaClipShortcuts {
     }
 }
 
+pub(super) enum Shortcut<'a> {
+    Run(&'a SearchAction),
+    Unavailable(Verb, &'static str),
+}
+
+impl Shortcut<'_> {
+    pub(super) fn promote(self, items: &mut Vec<Destination>) {
+        match self {
+            Self::Run(action) => action.promote(items),
+            Self::Unavailable(verb, reason) => {
+                let unavailable = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+                items.retain(|item| {
+                    !matches!(item, Destination::RunAction { action, .. }
+                    if action.as_ref() == &unavailable)
+                });
+                items.insert(0, Destination::EaClipUnavailable { verb, reason });
+            }
+        }
+    }
+}
+
 pub(super) struct SearchAction {
     title: String,
     provider: String,
@@ -74,7 +131,7 @@ pub(super) struct SearchAction {
 }
 
 impl SearchAction {
-    pub(super) fn promote(&self, items: &mut Vec<Destination>) {
+    fn promote(&self, items: &mut Vec<Destination>) {
         let mut first = None;
         items.retain(|item| {
             if matches!(item, Destination::RunAction { action, .. } if action.as_ref() == &self.action) {
@@ -314,9 +371,11 @@ mod tests {
                 .iter()
                 .map(SearchAction::from_plugin)
                 .collect(),
-            eaclip_shortcuts: EaClipShortcuts::new(test_data, |reference| {
-                plugins.eaclip_verb(reference, test_data).ok()
-            }),
+            eaclip_shortcuts: EaClipShortcuts::new(
+                !test_data && plugins.eaclip_enabled(),
+                false,
+                |reference| plugins.eaclip_verb(reference, test_data).ok(),
+            ),
             ..Default::default()
         }
     }
@@ -457,7 +516,7 @@ mod tests {
             (Verb::ClipToggle, "jtb", "wjcd"),
             (Verb::FileMenu, "wjcd", "jtb"),
         ] {
-            let shortcuts = EaClipShortcuts::new(false, |reference| {
+            let shortcuts = EaClipShortcuts::new(true, false, |reference| {
                 Verb::from_reference(reference).filter(|verb| *verb == allowed)
             });
             assert!(shortcuts.find(&index.actions, enabled).is_some());
@@ -549,24 +608,99 @@ mod tests {
         plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
         let test_profile = shortcut_index(&plugins, true);
         let mut wrong = shortcut_index(&plugins, false);
-        wrong.eaclip_shortcuts = EaClipShortcuts::new(false, |_| Some(Verb::Reopen));
-        for index in [&disabled, &missing, &test_profile, &wrong] {
+        wrong.eaclip_shortcuts = EaClipShortcuts::new(true, false, |_| Some(Verb::Reopen));
+        for index in [&disabled, &test_profile] {
             assert_eq!(
                 destinations(index, "剪贴板")[0],
                 Destination::Page(Page::TextHistory)
             );
-            for query in [
-                "jtb", "wjcd", "jhss", "wysc", "xzlj", "fzsc", "xjbj", "sssc", "dksc",
-            ] {
+            for query in ["jtb", "wjcd"] {
+                assert!(matches!(index.results(query), Results::ApplicationsLoading));
+            }
+        }
+        for index in [&missing, &wrong] {
+            assert!(matches!(
+                destinations(index, "剪贴板").as_slice(),
+                [
+                    Destination::EaClipUnavailable {
+                        verb: Verb::ClipToggle,
+                        ..
+                    },
+                    Destination::Page(Page::TextHistory),
+                    ..
+                ]
+            ));
+            for query in ["jtb", "wjcd"] {
+                assert!(matches!(destinations(index, query).as_slice(),
+                    [Destination::EaClipUnavailable { reason, .. }] if reason.contains("扩展页")));
+            }
+        }
+        for index in [&disabled, &missing, &test_profile, &wrong] {
+            for query in ["jhss", "wysc", "xzlj", "fzsc", "xjbj", "sssc", "dksc"] {
                 assert!(matches!(index.results(query), Results::ApplicationsLoading));
             }
         }
     }
 
     #[test]
+    fn unavailable_panel_queries_keep_namesakes_but_never_default_to_them() {
+        let mut plugins = Plugins::default();
+        plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 9)));
+        let mut index = shortcut_index(&plugins, false);
+        let mut original = shortcut_index(&plugins, true);
+        for (query, verb) in [
+            ("文件菜单", Verb::FileMenu),
+            (" WjCd ", Verb::FileMenu),
+            ("剪贴板", Verb::ClipToggle),
+            ("剪贴板历史", Verb::ClipToggle),
+            ("切换剪贴板历史", Verb::ClipToggle),
+            ("JtB", Verb::ClipToggle),
+        ] {
+            for catalog in [&mut index, &mut original] {
+                catalog
+                    .actions
+                    .insert(0, SearchAction::from_package(&package("legacy", query)));
+            }
+            let mut loading = shortcut_index(&plugins, false);
+            loading.eaclip_shortcuts =
+                EaClipShortcuts::new(true, true, |_| panic!("更新中不应解析动作"));
+            assert!(matches!(&destinations(&loading, query)[0],
+                Destination::EaClipUnavailable { reason, .. } if reason.contains("准备")));
+            index.eaclip_shortcuts.missing_target();
+            let items = destinations(&index, query);
+            assert!(
+                matches!(&items[0], Destination::EaClipUnavailable { verb: found, reason }
+                if *found == verb && reason.contains("原窗口"))
+            );
+            assert!(items
+                .iter()
+                .any(|item| matches!(item, Destination::RunAction { action, .. }
+                if matches!(action.as_ref(), ActionSpec::Invoke(_)))));
+            assert!(!items
+                .iter()
+                .any(|item| matches!(item, Destination::RunAction { action, .. }
+                if **action == ActionSpec::Plugin(PluginActionRef::eaclip(verb)))));
+            let before = destinations(&index, "");
+            index.recent.destinations.record(&items[0]);
+            assert_eq!(destinations(&index, ""), before);
+        }
+        for query in [
+            "文件",
+            "wjc",
+            "jtbx",
+            "动作：文件菜单",
+            "剪贴板:",
+            "应用: jtb",
+            "jhss",
+        ] {
+            assert!(index.results(query) == original.results(query), "{query}");
+        }
+    }
+
+    #[test]
     fn note_shortcuts_require_the_exact_manifest_reference_and_individual_availability() {
         let mut index = shortcut_index(&Plugins::default(), false);
-        index.eaclip_shortcuts = EaClipShortcuts::new(false, |reference| {
+        index.eaclip_shortcuts = EaClipShortcuts::new(true, false, |reference| {
             Verb::from_reference(reference).filter(|verb| *verb != Verb::SearchFavorites)
         });
         let find = |query| index.eaclip_shortcuts.find(&index.actions, query);

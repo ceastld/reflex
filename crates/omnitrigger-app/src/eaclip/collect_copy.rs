@@ -105,7 +105,7 @@ fn wait_release(
 }
 
 // 核对实际运行版本，安装清单不一定与已登记的开发宿主相同。
-// 独立桌面版只接受入站请求，文字预处理由宿主本地处理。不读取用户配置或表达式。
+// 只把宿主自报的连接字段作为兼容性约束，不据此推断其他动作的执行来源。
 fn check_host(data: &Value, debug: bool) -> Result<(), &'static str> {
     let host = &data["clipHost"];
     let version = host["fileVersion"]

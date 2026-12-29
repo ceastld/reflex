@@ -138,6 +138,14 @@ fn panel_failures_use_fixed_hints_and_require_an_exact_target_change_code() {
         ),
         (HostReply(Err(eaclip::UNCONFIRMED.into())), "未重复提交"),
         (
+            HostReply(Err(eaclip::HOST_BUSY.into())),
+            "仍在忙，本次未提交",
+        ),
+        (
+            HostReply(Err(format!("{}{PRIVATE}", eaclip::HOST_BUSY))),
+            "请检查原窗口",
+        ),
+        (
             ExecutionOutcome::Failed {
                 message: PRIVATE.into(),
             },

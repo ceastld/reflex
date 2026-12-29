@@ -3058,7 +3058,8 @@ impl Workspace {
         self.quick_search_recent.destinations.record(&destination);
         match destination {
             quick_search::Destination::Page(page) => self.open_page(page, cx),
-            quick_search::Destination::OpenWindow(_) => return,
+            quick_search::Destination::OpenWindow(_)
+            | quick_search::Destination::EaClipUnavailable { .. } => return,
             quick_search::Destination::LocalFile { path, .. } => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(path));
                 return;

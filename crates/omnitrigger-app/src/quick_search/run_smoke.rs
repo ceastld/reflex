@@ -89,11 +89,12 @@ fn isolated_eaclip_search() {
             crate::message_input::init(cx);
             let hidden = || WindowOptions { show: false, focus: false, ..Default::default() };
             let main = open_test_workspace(cx, hidden());
-            let (workspace, theme, index) = main.update(cx, |v, _, cx| {
+            let (workspace, theme, index, missing, updating) = main.update(cx, |v, _, cx| {
                 // 仅在建立索引时模拟日常插件。输入搜索词不会执行任何动作。
                 let original_plugins = v.plugins.clone();
                 v.test_data = false;
                 v.plugins.simulate_eaclip_install(Err(r"D:\private\example.exe".into()));
+                let missing = SearchIndex::from_workspace(v);
                 for verb in [
                     Verb::FileMenu, Verb::ClipToggle, Verb::SearchToggle, Verb::NewNote,
                     Verb::OpenFavorites, Verb::SearchFavorites, Verb::SaveSelectedLink,
@@ -104,11 +105,14 @@ fn isolated_eaclip_search() {
                 }
                 v.browser_connector_ui.simulate_installed(true);
                 v.plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 9)));
+                v.eaclip_changing = true;
+                let updating = SearchIndex::from_workspace(v);
+                v.eaclip_changing = false;
                 let index = SearchIndex::from_workspace(v);
                 v.test_data = true;
                 v.browser_connector_ui.simulate_installed(false);
                 v.plugins = original_plugins;
-                (cx.weak_entity(), v.theme_mode, index)
+                (cx.weak_entity(), v.theme_mode, index, missing, updating)
             }).unwrap();
             let search = cx.open_window(hidden(), |window, cx| {
                 let initial = index.results("");
@@ -141,6 +145,54 @@ fn isolated_eaclip_search() {
                         if matches!(items.first(), Some(Destination::RunAction {action, ..}) if **action == expected)),
                         "未将 {term} 的直连动作排在第一项");
                 }).unwrap();
+            }
+            let mut no_target = search.update(cx, |v, _, _| {
+                std::mem::take(&mut v.index)
+            }).unwrap();
+            no_target.eaclip_shortcuts.missing_target();
+            for (index, term, hint) in [
+                (missing, "WjCd", "扩展页"),
+                (updating, "文件菜单", "准备"),
+                (no_target, "JTB", "原窗口"),
+            ] {
+                search.update(cx, |v, w, cx| {
+                    v.index = index;
+                    // 合成索引刷新，整个测试不查询 Windows 应用目录。
+                    v.application_refresh = ApplicationRefresh::Loading;
+                    v.fill_query(term.to_owned(), w, cx);
+                }).unwrap();
+                search.update(cx, |v, w, cx| {
+                    let query = v.input.read(cx).text();
+                    assert_eq!(query, term);
+                    assert!(matches!(&v.results, Results::Destinations(items)
+                        if matches!(items.first(), Some(Destination::EaClipUnavailable { reason, .. })
+                            if reason.contains(hint) && !reason.contains("private"))));
+                    let mut binding = settings::defaults().remove(0);
+                    binding.message = term.into();
+                    v.index.triggers.push(SearchTrigger::from_binding(&binding));
+                    v.index.applications = ApplicationIndex::Ready {
+                        apps: Vec::new().into(),
+                        loaded_at: std::time::Instant::now(),
+                    };
+                    v.application_refresh = ApplicationRefresh::Finished;
+                    v.refresh_results(&query, w, cx);
+                    let Results::Destinations(items) = &v.results else { panic!("{term}") };
+                    assert!(matches!(items.first(), Some(Destination::EaClipUnavailable { .. })));
+                    assert!(items.contains(&Destination::Trigger(binding.spec.id)));
+                    let notice = items[0].clone();
+                    assert_eq!(v.selected, 0);
+                    v.key_down(&KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                        is_held: false,
+                    }, w, cx);
+                    v.selected = 1;
+                    v.open_destination(notice, w, cx);
+                    assert_eq!(v.selected, 0);
+                    assert_eq!(v.input.read(cx).text_ref(), term);
+                    v.selected = 1;
+                    v.fill_query(format!(" {term} "), w, cx);
+                }).unwrap();
+                search.update(cx, |v, _, _| assert_eq!(v.selected, 0)).unwrap();
             }
             main.update(cx, |v, _, _| {
                 assert!(v.hits.is_empty());

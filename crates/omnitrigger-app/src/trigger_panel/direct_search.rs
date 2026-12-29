@@ -1,6 +1,77 @@
 //! 精确匹配选中页眉按钮，保留普通卡片的顺序和 1–9 编号。
 use super::*;
-use crate::{eaclip::Verb, settings::Binding};
+use crate::{
+    eaclip::Verb,
+    settings::{ActionSpec, Binding},
+};
+
+impl PanelItem {
+    /// 只在同屏有直连结果时区分旧入口。卡片名称、搜索词和动作参数都不能证明来源。
+    pub(super) fn source_label(&self, direct: Option<PanelDirect>) -> Option<&'static str> {
+        direct?;
+        match &self.binding.action {
+            ActionSpec::External(action) => {
+                let program = std::path::Path::new(&action.command.program);
+                let quicker = action.provider.trim().eq_ignore_ascii_case("Quicker")
+                    && program.is_absolute()
+                    && program.file_name().is_some_and(|name| {
+                        name.eq_ignore_ascii_case(std::ffi::OsStr::new("QuickerStarter.exe"))
+                    });
+                Some(if quicker { "Quicker" } else { "外部动作" })
+            }
+            ActionSpec::Invoke(_) if crate::legacy_wheel::product_clip(&self.binding.action) => {
+                Some("旧动作包")
+            }
+            ActionSpec::Invoke(_) => Some("动作包"),
+            _ => None,
+        }
+    }
+
+    pub(super) fn source_hint(&self, label: &str) -> String {
+        let verb = match self.state {
+            PanelState::Ready => "点击运行",
+            PanelState::Running => "执行中",
+            PanelState::Disabled => "已停用",
+            PanelState::Unavailable => "未就绪",
+        };
+        let mut hint = format!("{verb} {label}");
+        let name = match &self.binding.action {
+            ActionSpec::External(action)
+                if !action.provider.trim().eq_ignore_ascii_case("Quicker") =>
+            {
+                action.provider.trim()
+            }
+            ActionSpec::Invoke(call) => call.package_id.as_str(),
+            _ => "",
+        };
+        if !name.is_empty()
+            && !name.contains(['/', '\\', ':'])
+            && !name.chars().any(char::is_control)
+        {
+            hint.push_str(" · ");
+            hint.push_str(name);
+        }
+        hint
+    }
+}
+
+pub(super) fn source_badge(label: &'static str) -> Div {
+    div()
+        .flex_none()
+        .h(px(30.))
+        .px(px(6.))
+        .rounded(px(7.))
+        .bg(rgb(theme::RECORD_CAP))
+        .border_1()
+        .border_color(rgb(theme::RECORD_LINE))
+        .flex()
+        .items_center()
+        .text_color(rgb(theme::RECORD_TEXT))
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .child(label)
+}
 
 impl PanelContext {
     pub(super) fn exact(&self, group: Group, query: &str) -> Option<PanelDirect> {
@@ -71,7 +142,12 @@ impl TriggerPanel {
         ))
     }
 
-    pub(super) fn direct_footer(&self, base: Div, action: PanelDirect) -> Div {
+    pub(super) fn direct_footer(
+        &self,
+        base: Div,
+        action: PanelDirect,
+        window_hovered: bool,
+    ) -> Div {
         let left = div().flex_1().min_w_0().flex().items_center().gap(px(6.));
         let left = match self.context.direct_warning() {
             Some(reason) => left.text_color(rgb(theme::RECORD_TEXT)).child(reason),
@@ -80,12 +156,25 @@ impl TriggerPanel {
                 .child(hint_icon(Icon::Enter))
                 .child(format!("EaClip · {}", action.label())),
         };
-        base.child(left)
-            .when(!self.visible_items.is_empty(), |el| {
-                el.child(hint_key("↓")).child("选卡片")
-            })
-            .child(hint_key("Esc"))
-            .child("清除筛选")
+        let hovered = self.active_item(window_hovered).and_then(|item| {
+            item.source_label(Some(action))
+                .map(|label| item.source_hint(label))
+        });
+        base.child(left.when_some(hovered, |el, hint| {
+            el.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .ml(px(6.))
+                    .text_color(rgb(theme::RECORD_TEXT))
+                    .child(hint),
+            )
+        }))
+        .when(!self.visible_items.is_empty(), |el| {
+            el.child(hint_key("↓")).child("选卡片")
+        })
+        .child(hint_key("Esc"))
+        .child("清除筛选")
     }
 
     // 直连并不要求有同名绑定，只有直连结果时避免显示“没有匹配的动作”。

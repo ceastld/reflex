@@ -298,6 +298,7 @@ fn local_failure_hint(error: &str) -> Option<&'static str> {
         collect_copy::BUSY => collect_copy::BUSY,
         collect_copy::EMPTY => collect_copy::EMPTY,
         eaclip::MENU_WRONG_WINDOW => eaclip::MENU_WRONG_WINDOW,
+        eaclip::HOST_BUSY => eaclip::HOST_BUSY,
         eaclip::PATH_DELIMITER => "路径含分号或末尾空白，未提交。",
         FILES_REQUIRED => FILES_REQUIRED,
         DESKTOP_UNCONFIRMED => DESKTOP_UNCONFIRMED,
