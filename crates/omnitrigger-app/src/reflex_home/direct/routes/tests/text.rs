@@ -27,11 +27,12 @@ fn text_picks_remember_skipped_cells_and_keep_the_original_proposal() {
     let common = copy_index(&change, None);
     let mut picks = Picks {
         skipped: BTreeSet::from([common]),
-        text_only: (0..change.rows.len())
+        alternatives: (0..change.rows.len())
             .filter(|&i| change.allows_text(i))
+            .map(|i| (i, Verb::CollectSelection))
             .collect(),
     };
-    assert_eq!(picks.text_only.len(), 5);
+    assert_eq!(picks.alternatives.len(), 5);
     let rows = change.effective_rows(&picks);
     assert_eq!(rows[common].route, TEXT);
     assert_eq!(rows[common].label, "选中收藏");
@@ -101,7 +102,10 @@ fn text_picks_reject_invalid_indices_shell_layouts_and_forged_cli_actions() {
     ] {
         assert!(!change.allows_text(invalid));
         let mut picks = Picks {
-            text_only: BTreeSet::from([common, invalid]),
+            alternatives: BTreeMap::from([
+                (common, Verb::CollectSelection),
+                (invalid, Verb::CollectSelection),
+            ]),
             ..Picks::default()
         };
         assert!(change.picked(&picks, &bindings, &none).is_err());
@@ -129,11 +133,11 @@ fn text_picks_check_hidden_targets_coordinates_and_live_application_scope() {
     let chrome = copy_index(&change, Some("Chrome.EXE"));
     assert!(!change.allows_text(common));
     let mut picks = Picks {
-        text_only: BTreeSet::from([common]),
+        alternatives: BTreeMap::from([(common, Verb::CollectSelection)]),
         ..Picks::default()
     };
     assert!(change.picked(&picks, &bindings, &none).is_err());
-    picks.text_only = BTreeSet::from([chrome]);
+    picks.alternatives = BTreeMap::from([(chrome, Verb::CollectSelection)]);
     let selected = change.picked(&picks, &bindings, &none).unwrap();
     assert_eq!(selected.rows[chrome].route, TEXT);
     assert_eq!(selected.rows[common].route, COPY);
@@ -145,4 +149,51 @@ fn text_picks_check_hidden_targets_coordinates_and_live_application_scope() {
     change.before.app_overrides[0].slots.push(shadow);
     assert!(!change.allows_text(chrome));
     assert!(change.picked(&picks, &bindings, &none).is_err());
+}
+
+#[test]
+fn save_paths_is_an_explicit_shell_choice_and_never_applies_to_text_layouts() {
+    let mut wheel = collection_routes();
+    wheel
+        .copy_layout_to_application(None, "Explorer.EXE")
+        .unwrap();
+    let bindings = trigger(&wheel);
+    let none = ExcludedApplications::default();
+    let entries = list(&wheel, &bindings, &none);
+    let change = plan(&wheel, &bindings, &none, &entries).unwrap();
+    let mut expected = change.after.clone();
+    let verb = Verb::SaveSelectedFiles;
+    let mut picks = Picks::default();
+    for process in ["@desktop", "Explorer.EXE"] {
+        let index = copy_index(&change, Some(process));
+        assert_eq!(change.alternative(index), Some(verb));
+        picks.alternatives.insert(index, verb);
+        let slot = &mut expected
+            .app_overrides
+            .iter_mut()
+            .find(|a| a.process == process)
+            .unwrap()
+            .slots[0];
+        slot.label = verb.wheel_label().into();
+        slot.action = plugin(verb);
+    }
+    assert_eq!(
+        change.picked(&picks, &bindings, &none).unwrap().after,
+        expected
+    );
+    for process in [None, Some("Chrome.EXE")] {
+        let index = copy_index(&change, process);
+        picks.alternatives.insert(index, verb);
+        assert!(change.picked(&picks, &bindings, &none).is_err());
+        picks.alternatives.remove(&index);
+    }
+    let mut hidden = slot("别名", plugin(verb));
+    hidden.scene = Some("other".into());
+    hidden.position = wheel.slots[2].position;
+    wheel.app_overrides[1].slots.push(hidden);
+    let mismatch = plan(&wheel, &bindings, &none, &entries).unwrap();
+    assert!(mismatch
+        .alternative(copy_index(&mismatch, Some("@desktop")))
+        .is_none());
+    assert!(mismatch.picked(&picks, &bindings, &none).is_err());
 }

@@ -25,6 +25,10 @@ impl Store for Fixture {
         }])
     }
 
+    fn add_files(&self, _: &[String], _: &[bool], _: Option<&Folder>) -> Result<(), String> {
+        panic!("链接核对不能提交文件")
+    }
+
     fn add(&self, link: Link<'_>) -> Result<(), String> {
         self.writes.borrow_mut().push((
             link.title.into(),
@@ -44,8 +48,10 @@ fn simulate(store: &Fixture, run: impl FnOnce(Prompt) + Send) -> Result<&'static
         scope.spawn(move || run(receive.recv_timeout(Duration::from_secs(3)).unwrap()));
         review(
             store,
-            "原始网页".into(),
-            URL.into(),
+            Subject::Link {
+                title: "原始网页".into(),
+                url: URL.into(),
+            },
             show,
             CancellationToken::new(),
             Instant::now() + Duration::from_secs(3),
@@ -80,8 +86,13 @@ fn selected_address_is_preserved_and_requires_a_separate_save() {
         let result = std::thread::scope(|scope| {
             scope.spawn(move || {
                 let form = receive.recv_timeout(Duration::from_secs(3)).unwrap();
-                assert_eq!(form.url, address);
-                assert_eq!(form.title, "example.test");
+                assert_eq!(
+                    form.subject,
+                    Subject::Link {
+                        title: "example.test".into(),
+                        url: address.into()
+                    }
+                );
                 form.request
                     .send(if confirm {
                         save(None)
@@ -92,8 +103,7 @@ fn selected_address_is_preserved_and_requires_a_separate_save() {
             });
             review(
                 host,
-                title,
-                url,
+                Subject::Link { title, url },
                 show,
                 CancellationToken::new(),
                 Instant::now() + Duration::from_secs(3),
@@ -113,8 +123,13 @@ fn root_confirmation_uses_the_captured_url_once_and_does_not_read_favorites() {
     let store = Fixture::default();
     assert_eq!(
         simulate(&store, |form| {
-            assert_eq!(form.url, URL);
-            assert_eq!(form.title, "原始网页");
+            assert_eq!(
+                form.subject,
+                Subject::Link {
+                    title: "原始网页".into(),
+                    url: URL.into()
+                }
+            );
             form.request.send(save(None)).unwrap();
             let _ = form.request.send(save(None));
         })
@@ -162,8 +177,10 @@ fn close_cancel_timeout_and_stale_destination_do_not_write() {
     assert_eq!(
         review(
             &store,
-            "标题".into(),
-            URL.into(),
+            Subject::Link {
+                title: "标题".into(),
+                url: URL.into()
+            },
             show,
             CancellationToken::new(),
             Instant::now()
@@ -214,8 +231,10 @@ fn invalid_or_misleading_page_metadata_is_not_sent() {
         assert_eq!(
             review(
                 &Fixture::default(),
-                "网页".into(),
-                url.into(),
+                Subject::Link {
+                    title: "网页".into(),
+                    url: url.into()
+                },
                 show,
                 CancellationToken::new(),
                 Instant::now()

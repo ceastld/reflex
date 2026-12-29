@@ -1,5 +1,5 @@
-//! 只核对已捕获的网页。窗口不接触宿主，网址也不从界面回传。
-use super::page_link::{valid_title, Decision, Folder, Prompt};
+//! 只核对已捕获的链接或路径。窗口不访问文件和宿主，也不回传网址或路径。
+use super::page_link::{valid_title, Decision, Folder, Prompt, Subject};
 use crate::{
     caption,
     message_input::MessageInput,
@@ -13,8 +13,9 @@ use std::{
     sync::mpsc::{Receiver, Sender, TryRecvError},
     time::Duration,
 };
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
+
+mod content;
+use content::Content;
 
 const PAGE_SIZE: usize = 8;
 
@@ -78,6 +79,17 @@ impl Form {
         if !valid_title(title) {
             return false;
         }
+        self.submit(|parent_id| Decision::Save {
+            title: title.trim().to_owned(),
+            parent_id,
+        })
+    }
+
+    fn save_files(&mut self) -> bool {
+        self.submit(|parent_id| Decision::SaveFiles { parent_id })
+    }
+
+    fn submit(&mut self, decision: impl FnOnce(Option<String>) -> Decision) -> bool {
         let parent_id = match self.place {
             Place::Choosing => return false,
             Place::Root => None,
@@ -88,10 +100,7 @@ impl Form {
                 Some(folder.id.clone())
             }
         };
-        self.finish(Decision::Save {
-            title: title.trim().to_owned(),
-            parent_id,
-        })
+        self.finish(decision(parent_id))
     }
 
     fn finish(&mut self, decision: Decision) -> bool {
@@ -112,33 +121,10 @@ fn matching_folders<'a>(folders: &'a [Folder], query: &str) -> Vec<(usize, &'a F
         .collect()
 }
 
-// 超长查询参数可能没有断词点。仅给等宽预览换行，不截断、不修改发送的网址。
-fn preview_url(url: &str) -> String {
-    let mut text = String::with_capacity(url.len());
-    let mut column = 0;
-    for segment in url.split_inclusive(['/', '?', '&', '#']) {
-        let width = segment.width();
-        if column > 0 && width <= 60 && column + width > 60 {
-            text.push('\n');
-            column = 0;
-        }
-        for part in segment.graphemes(true) {
-            let width = part.width();
-            if column + width > 60 {
-                text.push('\n');
-                column = 0;
-            }
-            text.push_str(part);
-            column += width;
-        }
-    }
-    text
-}
-
 pub(super) struct Review {
     form: Form,
-    url: SharedString,
-    title: Entity<MessageInput>,
+    content: Content,
+    focus: gpui::FocusHandle,
     filter: Entity<MessageInput>,
     replies: Receiver<Result<Vec<Folder>, String>>,
     page: usize,
@@ -149,12 +135,21 @@ pub(super) fn open(prompt: Prompt, cx: &mut App) -> Result<WindowHandle<Review>,
 }
 
 fn open_window(prompt: Prompt, show: bool, cx: &mut App) -> Result<WindowHandle<Review>, String> {
+    let (title, failure) = match &prompt.subject {
+        Subject::Link { .. } => ("Reflex · 保存网页到 EaClip", "无法打开网页收藏核对窗口。"),
+        Subject::Files(paths) => {
+            if !(1..=32).contains(&paths.len()) {
+                return Err("请一次选择 1 至 32 项。".into());
+            }
+            ("Reflex · 收藏文件到 EaClip", "无法打开文件收藏核对窗口。")
+        }
+    };
     let bounds = Bounds::centered(None, size(px(568.), px(500.)), cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("Reflex · 保存网页到 EaClip".into()),
+                title: Some(title.into()),
                 ..Default::default()
             }),
             is_resizable: false,
@@ -174,37 +169,38 @@ fn open_window(prompt: Prompt, show: bool, cx: &mut App) -> Result<WindowHandle<
             review
         },
     )
-    .map_err(|_| "无法打开网页收藏核对窗口。".into())
+    .map_err(|_| failure.into())
 }
 
 impl Review {
     fn new(prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let title = cx.new(|cx| {
-            let mut input =
-                MessageInput::new(cx).with_character_limit(prompt.title.chars().count().max(8192));
-            input.set_placeholder("输入网页标题");
-            input.set_text(prompt.title, cx);
-            input
-        });
+        let content = Content::new(prompt.subject, cx);
         let filter = cx.new(|cx| {
             let mut input = MessageInput::new(cx);
             input.set_placeholder("筛选文件夹");
             input
         });
-        cx.observe(&title, |_, _, cx| cx.notify()).detach();
         cx.observe(&filter, |this, _, cx| {
             this.page = 0;
             cx.notify();
         })
         .detach();
-        title.read(cx).focus_handle(cx).focus(window);
-        Self {
+        let review = Self {
             form: Form::new(prompt.request),
-            url: preview_url(&prompt.url).into(),
-            title,
+            content,
+            focus: cx.focus_handle(),
             filter,
             replies: prompt.folders,
             page: 0,
+        };
+        review.focus_content(window, cx);
+        review
+    }
+
+    fn focus_content(&self, window: &mut Window, cx: &App) {
+        match &self.content {
+            Content::Link { title, .. } => title.read(cx).focus_handle(cx).focus(window),
+            Content::Files(_) => self.focus.focus(window),
         }
     }
 
@@ -236,13 +232,19 @@ impl Review {
 
     fn select(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.form.select(index);
-        self.title.read(cx).focus_handle(cx).focus(window);
+        self.focus_content(window, cx);
         cx.notify();
     }
 
     fn save(&mut self, window: &mut Window, cx: &App) {
-        let title = self.title.read(cx);
-        if !title.is_composing() && self.form.save(title.text_ref()) {
+        let saved = match &self.content {
+            Content::Link { title, .. } => {
+                let title = title.read(cx);
+                !title.is_composing() && self.form.save(title.text_ref())
+            }
+            Content::Files(_) => self.form.save_files(),
+        };
+        if saved {
             window.remove_window();
         }
     }
@@ -325,17 +327,13 @@ impl Review {
 impl Render for Review {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let choosing = self.form.place == Place::Choosing;
-        let title = self.title.read(cx);
-        let valid = valid_title(title.text_ref());
-        let warning = if title.text_ref().trim().is_empty() {
-            "请填写网页标题。"
-        } else if title.text_ref().trim().encode_utf16().count() > 512 {
-            "标题过长，请缩短后再保存。"
+        let heading = if choosing {
+            "选择收藏文件夹".into()
         } else {
-            "请移除标题中的控制字符。"
+            self.content.heading()
         };
-        let can_save = valid && !title.is_composing();
         let mut panel = div()
+            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
@@ -352,11 +350,7 @@ impl Render for Review {
                     .text_size(px(17.))
                     .line_height(px(24.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(if choosing {
-                        "选择收藏文件夹"
-                    } else {
-                        "核对网页链接"
-                    }),
+                    .child(heading),
             );
         let mut footer = div().flex_none().flex().items_center().gap(px(8.));
         if choosing {
@@ -376,52 +370,26 @@ impl Render for Review {
                     .unwrap_or_default(),
                 _ => "收藏根目录".into(),
             };
-            panel = panel
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child("网页标题")
-                        .when(!valid, |el| {
-                            el.child(caption(warning).text_color(rgb(theme::DANGER)))
-                        }),
-                )
-                .child(self.title.clone())
-                .child(caption("网址只读，查询参数和页内锚点将一并保存。"))
-                .child(
-                    div()
-                        .id("link-url")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .rounded(px(8.))
-                        .bg(rgb(theme::SURFACE))
-                        .p(px(12.))
-                        .font_family(theme::MONO_FONT)
-                        .child(self.url.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(caption("保存到"))
-                        .child(
-                            div()
-                                .id("link-place")
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .tooltip(theme::text_tooltip(label.clone()))
-                                .child(label),
-                        )
-                        .child(
-                            button("link-browse", "选择文件夹", Tone::Secondary, true).on_click(
-                                cx.listener(|this, _, window, cx| this.browse(window, cx)),
-                            ),
-                        ),
-                );
+            panel = self.content.preview(panel, cx).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(caption("保存到"))
+                    .child(
+                        div()
+                            .id("link-place")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .tooltip(theme::text_tooltip(label.clone()))
+                            .child(label),
+                    )
+                    .child(
+                        button("link-browse", "选择文件夹", Tone::Secondary, true)
+                            .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+                    ),
+            );
             footer = footer.child(caption("核对窗口保留 5 分钟，点击后写入 EaClip。"));
         }
         panel.child(
@@ -432,15 +400,11 @@ impl Render for Review {
                         .on_click(cx.listener(|this, _, window, _| this.cancel(window))),
                 )
                 .when(!choosing, |el| {
+                    let (label, can_save) = self.content.confirmation(cx);
                     el.child(
-                        button("link-save", "保存链接", Tone::Primary, can_save).when(
-                            can_save,
-                            |el| {
-                                el.on_click(
-                                    cx.listener(|this, _, window, cx| this.save(window, cx)),
-                                )
-                            },
-                        ),
+                        button("link-save", label, Tone::Primary, can_save).when(can_save, |el| {
+                            el.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
+                        }),
                     )
                 }),
         )

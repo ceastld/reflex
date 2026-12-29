@@ -78,7 +78,8 @@ fn reserved_component(component: &str) -> bool {
         })
 }
 
-fn validate_local_path(path: &str) -> Result<(), LocalStatError> {
+/// 仅核对普通盘符路径的写法和云盘目录名。实际卷、文件及祖先属性还需 stat_local_path。
+pub fn validate_local_path(path: &str) -> Result<(), LocalStatError> {
     // &str 本身保证有效 Unicode；UTF-16 编码不会产生孤立代理项。
     if path.encode_utf16().take(MAX_PATH_UNITS + 1).count() > MAX_PATH_UNITS {
         return Err(fault("invalid_input"));

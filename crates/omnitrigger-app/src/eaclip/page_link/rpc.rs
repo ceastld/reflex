@@ -1,8 +1,11 @@
-//! 只有这里可提交经核对的链接。固定两个 Bridge 方法，禁止传入方法名、任意参数或管理命令。
-use super::{folders, valid_title, valid_url, Folder, Host, Link, Store};
+//! 经核对后才能提交链接或文件。只允许固定的收藏接口，不接受外部方法名或管理命令。
+use super::{files, folders, valid_title, valid_url, Folder, Host, Link, Store};
 use crate::eaclip::{local_url, ACCESS_DENIED};
 use serde_json::{json, Value};
 
+#[cfg(test)]
+mod file_tests;
+mod paths;
 #[cfg(test)]
 mod tests;
 
@@ -13,6 +16,22 @@ const NOT_READY: &str = "EaClip 实例已变化或不可用，本次请求未提
 enum Request<'a> {
     Folders,
     Save(Link<'a>),
+    SaveFiles(paths::Batch<'a>),
+    VerifyFiles(&'a paths::CreatedIds<'a>),
+}
+
+fn with_parent(mut params: Value, folder: Option<&Folder>) -> Result<Value, String> {
+    if let Some(folder) = folder {
+        if folder.id.trim().is_empty()
+            || folder.id != folder.id.trim()
+            || folder.id.eq_ignore_ascii_case("root")
+            || folder.id.eq_ignore_ascii_case("__cea:detached-orphans")
+        {
+            return Err(super::CHANGED.into());
+        }
+        params["parentId"] = json!(folder.id);
+    }
+    Ok(params)
 }
 
 impl Request<'_> {
@@ -27,18 +46,15 @@ impl Request<'_> {
                 {
                     return Err(super::BAD_PAGE.into());
                 }
-                let mut params = json!({"url":link.url, "title":link.title});
-                if let Some(folder) = link.folder {
-                    if folder.id.trim().is_empty()
-                        || folder.id != folder.id.trim()
-                        || folder.id.eq_ignore_ascii_case("root")
-                        || folder.id.eq_ignore_ascii_case("__cea:detached-orphans")
-                    {
-                        return Err(super::CHANGED.into());
-                    }
-                    params["parentId"] = json!(folder.id);
-                }
+                let params = with_parent(json!({"url":link.url, "title":link.title}), link.folder)?;
                 Ok(json!({"id":id, "method":"favor.link.add", "params":params}))
+            }
+            Self::SaveFiles(batch) => {
+                let params = batch.params()?;
+                Ok(json!({"id":id, "method":"favor.paths.add", "params":params}))
+            }
+            Self::VerifyFiles(ids) => {
+                Ok(json!({"id":id, "method":"favor.item.getByIds", "params":{"ids":ids}}))
             }
         }
     }
@@ -47,15 +63,16 @@ impl Request<'_> {
         match self {
             Self::Folders => READ_FAILED,
             Self::Save(_) => UNKNOWN,
+            Self::SaveFiles(_) | Self::VerifyFiles(_) => paths::UNCERTAIN,
         }
     }
 
     fn decode(&self, id: &str, mut data: Value) -> Result<Value, String> {
-        if data["id"] != id
-            || data["ok"] != true
-            || !data["error"].is_null()
-            || !data["result"].is_object()
-        {
+        let valid_result = match self {
+            Self::VerifyFiles(_) => data["result"].is_array(),
+            _ => data["result"].is_object(),
+        };
+        if data["id"] != id || data["ok"] != true || !data["error"].is_null() || !valid_result {
             return Err(self.failure().into());
         }
         let result = data["result"].take();
@@ -83,12 +100,14 @@ impl Request<'_> {
             .map_err(|_| self.failure())?;
         match response.status().as_u16() {
             200 => {}
-            401 | 403 => return Err(ACCESS_DENIED.into()),
+            401 | 403 if matches!(self, Self::Folders | Self::Save(_)) => {
+                return Err(ACCESS_DENIED.into())
+            }
             _ => return Err(self.failure().into()),
         }
         let limit = match self {
             Self::Folders => 8 * 1024 * 1024,
-            Self::Save(_) => 256 * 1024,
+            Self::Save(_) | Self::SaveFiles(_) | Self::VerifyFiles(_) => 256 * 1024,
         };
         let data = response
             .body_mut()
@@ -107,6 +126,10 @@ impl Host {
         if !self.ready().map_err(|_| NOT_READY)? {
             return Err(NOT_READY.into());
         }
+        if let Request::SaveFiles(batch) = &request {
+            batch.recheck(files::inspect)?;
+            self.check_owner().map_err(|_| NOT_READY)?;
+        }
         let result = request.post(&self.client, &local_url("rpc"))?;
         self.check_owner().map_err(|_| request.failure())?;
         Ok(result)
@@ -121,5 +144,16 @@ impl Store for Host {
 
     fn add(&self, link: Link<'_>) -> Result<(), String> {
         self.page_link_rpc(Request::Save(link)).map(drop)
+    }
+
+    fn add_files(
+        &self,
+        paths: &[String],
+        directories: &[bool],
+        folder: Option<&Folder>,
+    ) -> Result<(), String> {
+        paths::save(paths, directories, folder, |request| {
+            self.page_link_rpc(request)
+        })
     }
 }

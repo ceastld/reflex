@@ -1674,7 +1674,13 @@ impl Workspace {
         let mut verbs = HISTORY_VERBS.to_vec();
         verbs.extend(WHEEL_VERBS);
         let chrome = self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome);
+        let file_layout = self
+            .wheel_scope
+            .as_ref()
+            .and_then(WheelScope::process)
+            .is_some_and(|name| chrome_links::files_mismatch(Some(name), None).is_none());
         verbs.sort_by_key(|verb| match verb {
+            Verb::SaveSelectedFiles if file_layout => 0,
             Verb::SavePageLink if chrome => 0,
             Verb::CollectPage if chrome => 1,
             Verb::CollectSelection if chrome => 2,
@@ -1711,6 +1717,7 @@ impl Workspace {
             .when(ready && !self.test_data, |el| {
                 let warning = caption("“选中收藏”只读文字。“复制选区收藏”发送 Ctrl+C，会改写剪贴板。");
                 el.child(warning.text_color(rgb(theme::RECORD)))
+                    .when(file_layout, |el| el.child(caption(chrome_links::SAVE_FILES_HINT)))
                     .child(caption("Chrome 普通网页可存为链接，“网页收藏”则生成文字草稿。书签菜单需扩展的书签权限。"))
             })
     }

@@ -405,6 +405,11 @@ fn eaclip_summary(verb: Verb) -> &'static str {
     }
 }
 
+// 文件路径收藏只在编辑轮盘时明确添加，不从旧格名称或同名的已保存动作推断。
+fn replacement_verb(verb: Verb) -> bool {
+    verb != Verb::SaveSelectedFiles
+}
+
 fn can_copy(action: &ActionSpec) -> bool {
     matches!(
         action,
@@ -415,7 +420,7 @@ fn can_copy(action: &ActionSpec) -> bool {
             | ActionSpec::AdjustSystem(_)
             | ActionSpec::ShowSearch
             | ActionSpec::EditWheel {}
-    ) || eaclip_choice(action).is_some()
+    ) || eaclip_choice(action).is_some_and(replacement_verb)
         || chrome_links::is_link(action)
         || chrome_links::is_blank(action)
 }

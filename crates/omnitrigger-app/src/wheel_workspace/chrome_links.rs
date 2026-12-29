@@ -6,8 +6,12 @@ use crate::{
     scenes::CompiledScenes,
     ActionSpec, Context, Workspace,
 };
+use omnitrigger_core::WindowRole;
 
 pub(super) const PAGE_ONLY: &str = "此布局不适用，请在 Chrome 布局中配置当前网页操作。";
+pub(super) const FILES_ONLY: &str = "请在 Windows 桌面或资源管理器中选中本机普通文件或文件夹。";
+pub(crate) const SAVE_FILES_HINT: &str =
+    "在 Windows 桌面或资源管理器选中本机普通文件或文件夹。在 Reflex 核对后保存到 EaClip，只收藏路径，不模拟复制。";
 pub(crate) const BOOKMARK_HINT: &str =
     "书签菜单需要浏览器连接器和扩展的书签权限。多个配置在线时，请在 EaClip 选择“书签来源”。";
 pub(crate) const SAVE_LINK_HINT: &str =
@@ -25,6 +29,7 @@ pub(crate) fn eaclip_hint(verb: Verb) -> Option<&'static str> {
         Verb::CollectPage => Some(PAGE_TEXT_HINT),
         Verb::SavePageLink => Some(SAVE_LINK_HINT),
         Verb::SaveSelectedLink => Some("只读原窗口中选中的一个 HTTP(S) 网址，核对后保存为 EaClip 链接。无需浏览器连接器，不复制。"),
+        Verb::SaveSelectedFiles => Some(SAVE_FILES_HINT),
         Verb::CollectSelection => Some("只读取选中的文字，不改写剪贴板。在 EaClip 核对后保存。"),
         Verb::CollectCopy => Some(COLLECT_COPY_HINT),
         _ => verb.clipboard_hint(),
@@ -55,7 +60,42 @@ pub(super) fn is_other_app(process: &str) -> bool {
     !process.eq_ignore_ascii_case("chrome.exe")
 }
 
+pub(super) fn needs_file_selection(action: &ActionSpec) -> bool {
+    matches!(action, ActionSpec::Plugin(reference)
+        if Verb::from_wheel_action(reference) == Some(Verb::SaveSelectedFiles))
+}
+
+// explorer.exe 还承载任务栏。已指定应用时，场景也必须允许该布局对应的窗口角色。
+pub(super) fn file_layout(process: Option<&str>, role: WindowRole) -> bool {
+    let name = match role {
+        WindowRole::Application => "explorer.exe",
+        WindowRole::Desktop => "@desktop",
+        _ => return false,
+    };
+    process.is_none_or(|process| process.eq_ignore_ascii_case(name))
+}
+
+pub(crate) fn files_mismatch(
+    process: Option<&str>,
+    scene: Option<(&CompiledScenes, &str)>,
+) -> Option<&'static str> {
+    let scope =
+        scene.and_then(|(scenes, name)| crate::wheel_scenes::scene_scope(scenes, name).ok());
+    let allowed = [WindowRole::Desktop, WindowRole::Application]
+        .into_iter()
+        .any(|role| {
+            file_layout(process, role)
+                && scope
+                    .as_ref()
+                    .is_none_or(|rule| rule.matches(Some("explorer.exe"), role))
+        });
+    (!allowed).then_some(FILES_ONLY)
+}
+
 pub(super) fn layout_mismatch(process: Option<&str>, action: &ActionSpec) -> Option<&'static str> {
+    if needs_file_selection(action) {
+        return files_mismatch(process, None);
+    }
     (process.is_some_and(is_other_app) && needs_chrome_page(action)).then_some(PAGE_ONLY)
 }
 
@@ -75,6 +115,9 @@ pub(super) fn scope_mismatch(
     action: &ActionSpec,
 ) -> Option<&'static str> {
     let scope = scope?;
+    if needs_file_selection(action) {
+        return files_mismatch(scope.process(), scope.scene().map(|name| (scenes, name)));
+    }
     layout_mismatch(scope.process(), action).or_else(|| {
         let name = scope.scene()?;
         (needs_chrome_page(action) && scene_excludes_chrome(scenes, name)).then_some(PAGE_ONLY)
@@ -194,6 +237,53 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::plugins::PluginActionRef;
+
+    #[test]
+    fn file_favorites_require_a_shell_layout_and_an_appropriate_foreground_scene() {
+        let action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SaveSelectedFiles));
+        assert!(needs_file_selection(&action));
+        assert!(!uses_connector(&action) && !needs_chrome_page(&action));
+        let scenes = crate::scenes::compile(
+            &serde_json::from_value(serde_json::json!({
+                "desktop": {"process_scope":{"identity":"shell_context","allow":["desktop"]}},
+                "taskbar": {"process_scope":{"identity":"shell_context","allow":["taskbar"]}},
+                "other": {"process_scope":{"deny":["explorer.exe"]}}
+            }))
+            .unwrap(),
+            &crate::app_sets::AppSets::new(),
+        )
+        .unwrap();
+        for layout in [None, Some("EXPLORER.exe"), Some("@desktop")] {
+            assert_eq!(layout_mismatch(layout, &action), None);
+        }
+        for layout in ["explorer", "chrome.exe", "@taskbar", "code.exe"] {
+            assert_eq!(layout_mismatch(Some(layout), &action), Some(FILES_ONLY));
+        }
+        for (scope, allowed) in [
+            (WheelScope::Scene("desktop".into()), true),
+            (WheelScope::Scene("taskbar".into()), false),
+            (WheelScope::Scene("other".into()), false),
+            (
+                WheelScope::AppScene {
+                    process: "@desktop".into(),
+                    name: "desktop".into(),
+                },
+                true,
+            ),
+            (
+                WheelScope::AppScene {
+                    process: "explorer.exe".into(),
+                    name: "desktop".into(),
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(
+                scope_mismatch(Some(&scope), &scenes, &action),
+                (!allowed).then_some(FILES_ONLY)
+            );
+        }
+    }
 
     #[test]
     fn connector_and_foreground_page_are_distinct_requirements() {

@@ -1207,6 +1207,32 @@ fn link_and_draft_presets_follow_each_chrome_cell_without_spreading_to_other_lay
 }
 
 #[test]
+fn file_favorites_are_never_inferred_from_an_old_name_or_a_saved_action() {
+    let (mut wheels, mut bindings) = fixture();
+    let name = Verb::SaveSelectedFiles.wheel_label();
+    let action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SaveSelectedFiles));
+    let slots = &mut wheels.wheels[0].slots;
+    slots[0].label = name.into();
+    slots[1].label = name.into();
+    slots[2].label = name.into();
+    slots[2].action = action.clone();
+    bindings[0].message = name.into();
+    bindings[0].action = action;
+    let scope = ReplacementScope::Current(None);
+    let catalog = Catalog::new(&wheels, &bindings);
+    let mut draft = Draft::new(&wheels, 0, scope, &bindings).unwrap();
+    let scenes = CompiledScenes::default();
+    assert!(draft.eaclip_matches(&scenes).is_empty());
+    assert!(catalog.choices(&draft.rows[0].group).is_empty());
+    assert_eq!(
+        draft
+            .preselect(PresetKind::EaClip, &catalog, &scenes, |_| true)
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn eaclip_presets_require_exact_commands_and_recheck_availability() {
     let names = [
         ("新建笔记", Verb::NewNote),

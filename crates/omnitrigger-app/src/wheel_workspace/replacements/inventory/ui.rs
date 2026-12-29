@@ -3,6 +3,13 @@ use super::*;
 use crate::wheel_workspace::chrome_links;
 
 fn note(layout: Option<&str>, slot: &WheelSlot, scenes: &CompiledScenes) -> Option<&'static str> {
+    if chrome_links::needs_file_selection(&slot.action) {
+        return chrome_links::files_mismatch(
+            layout,
+            slot.scene.as_deref().map(|name| (scenes, name)),
+        )
+        .or(Some("桌面或资源管理器选中文件，核对后只收藏路径"));
+    }
     if chrome_links::needs_chrome_page(&slot.action) {
         if chrome_links::layout_mismatch(layout, &slot.action).is_some()
             || slot

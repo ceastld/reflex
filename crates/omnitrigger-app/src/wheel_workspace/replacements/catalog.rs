@@ -333,7 +333,7 @@ fn unique_action(entries: impl Iterator<Item = Builtin>) -> Option<ActionSpec> {
 fn eaclip_actions(contains: impl Fn(&str) -> bool) -> impl Iterator<Item = Builtin> {
     WHEEL_VERBS
         .into_iter()
-        .filter(move |verb| contains(verb.wheel_label()))
+        .filter(move |verb| replacement_verb(*verb) && contains(verb.wheel_label()))
         .map(|verb| {
             (
                 verb.wheel_label(),

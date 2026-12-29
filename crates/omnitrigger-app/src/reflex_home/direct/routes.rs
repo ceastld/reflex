@@ -10,16 +10,16 @@ use crate::{
 };
 use omnitrigger_core::{canonical_process_name, ExcludedApplications};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[cfg(test)]
 pub(super) mod tests;
 
-/// 核对页里的临时选择，两个集合都以原方案的行号为准。
+/// 核对页里的临时选择，勾选和替代方式都以原方案的行号为准。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::reflex_home) struct Picks {
     pub(in crate::reflex_home) skipped: BTreeSet<usize>,
-    pub(in crate::reflex_home) text_only: BTreeSet<usize>,
+    pub(in crate::reflex_home) alternatives: BTreeMap<usize, Verb>,
 }
 
 impl Picks {
@@ -48,50 +48,57 @@ impl Change {
         Row::counts(&self.rows)
     }
 
-    pub(super) fn allows_text(&self, i: usize) -> bool {
-        let Some(row) = self.rows.get(i) else {
-            return false;
-        };
+    /// 每个原「选中收藏」格只提供与其布局相符的一种免复制方式。
+    pub(super) fn alternative(&self, i: usize) -> Option<Verb> {
+        let row = self.rows.get(i)?;
         if row.added
             || row.route != Route::EaClip(Verb::CollectCopy)
             || row.label != Verb::CollectSelection.wheel_label()
         {
-            return false;
+            return None;
         }
-        let slots = match row.process.as_deref() {
-            None => &self.before.slots,
+        let (verb, slots) = match row.process.as_deref() {
+            None => (Verb::CollectSelection, &self.before.slots),
             Some(process) => {
-                // 桌面和资源管理器的复制收藏支持文件，文字选区不能代替它。
-                if process.starts_with('@')
-                    || canonical_process_name(process).is_none_or(|name| name == "explorer")
-                {
-                    return false;
-                }
-                let Some(app) = self
+                let verb = if process.eq_ignore_ascii_case("@desktop") {
+                    Verb::SaveSelectedFiles
+                } else if process.starts_with('@') {
+                    return None;
+                } else if canonical_process_name(process)? == "explorer" {
+                    Verb::SaveSelectedFiles
+                } else {
+                    Verb::CollectSelection
+                };
+                let app = self
                     .before
                     .app_overrides
                     .iter()
-                    .find(|a| a.process == process)
-                else {
-                    return false;
-                };
-                &app.slots
+                    .find(|a| a.process == process)?;
+                (verb, &app.slots)
             }
         };
-        slots.iter().enumerate().any(|(index, slot)| {
-            slot.position == Some(row.position)
-                && slot.scene.is_none()
-                && slot.label == row.label
-                && super::legacy_id(&slot.action).is_some()
-                && distinct_position(slots, index, Route::EaClip(Verb::CollectSelection))
-        })
+        slots
+            .iter()
+            .enumerate()
+            .any(|(index, slot)| {
+                slot.position == Some(row.position)
+                    && slot.scene.is_none()
+                    && slot.label == row.label
+                    && super::legacy_id(&slot.action).is_some()
+                    && distinct_position(slots, index, Route::EaClip(verb))
+            })
+            .then_some(verb)
+    }
+
+    pub(super) fn allows_text(&self, i: usize) -> bool {
+        self.alternative(i) == Some(Verb::CollectSelection)
     }
 
     pub(super) fn effective_rows(&self, picks: &Picks) -> Vec<Row> {
         let mut rows = self.rows.clone();
-        for &i in &picks.text_only {
-            if self.allows_text(i) {
-                rows[i].route = Route::EaClip(Verb::CollectSelection);
+        for (&i, &verb) in &picks.alternatives {
+            if self.alternative(i) == Some(verb) {
+                rows[i].route = Route::EaClip(verb);
             }
         }
         rows
@@ -104,19 +111,23 @@ impl Change {
         excluded: &ExcludedApplications,
     ) -> Result<Change, String> {
         let mut change = self.subset(&picks.skipped, bindings, excluded)?;
-        if picks.text_only.is_empty() {
+        if picks.alternatives.is_empty() {
             return Ok(change);
         }
-        let stale = "文字收藏入口已变化，请重新核对。";
-        if picks.text_only.iter().any(|&i| !self.allows_text(i)) {
+        let stale = "收藏入口已变化，请重新核对。";
+        if picks
+            .alternatives
+            .iter()
+            .any(|(&i, &verb)| self.alternative(i) != Some(verb))
+        {
             return Err(stale.into());
         }
         // subset 已验证所选行的内容与顺序。清空会移动格子，仍按原布局和完整方位定位。
         let selected = (0..self.rows.len()).filter(|i| !picks.skipped.contains(i));
         for (i, row) in selected.zip(&mut change.rows) {
-            if !picks.text_only.contains(&i) {
+            let Some(&verb) = picks.alternatives.get(&i) else {
                 continue;
-            }
+            };
             let slots = match &row.process {
                 None => &mut change.after.slots,
                 Some(process) => {
@@ -138,9 +149,9 @@ impl Change {
             {
                 return Err(stale.into());
             }
-            row.route = Route::EaClip(Verb::CollectSelection);
-            slot.label.clone_from(&row.label);
-            slot.action = direct(Verb::CollectSelection);
+            row.route = Route::EaClip(verb);
+            slot.label = verb.wheel_label().into();
+            slot.action = direct(verb);
         }
         change.after.validate()?;
         Ok(change)
@@ -254,7 +265,8 @@ impl Route {
                 | Verb::OpenFavorites
                 | Verb::CollectCopy
                 | Verb::SavePageLink
-                | Verb::SaveSelectedLink),
+                | Verb::SaveSelectedLink
+                | Verb::SaveSelectedFiles),
             ) => Some(verb.wheel_label()),
             _ => None,
         }

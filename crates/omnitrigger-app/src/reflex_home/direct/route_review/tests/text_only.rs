@@ -38,13 +38,22 @@ impl Workspace {
         assert!(!change.allows_text(desktop));
         let initial = self.home.route_picks.clone();
         for invalid in [desktop, change.rows.len()] {
-            self.set_route_text(&change, &initial, &[common, invalid], true, cx);
+            self.set_route_mode(
+                &change,
+                &initial,
+                &[common, invalid],
+                Verb::CollectSelection,
+                cx,
+            );
             assert!(Rc::ptr_eq(&initial, &self.home.route_picks));
         }
-        self.set_route_text(&change, &initial, &[common], true, cx);
+        self.set_route_mode(&change, &initial, &[common], Verb::CollectSelection, cx);
         let single = self.home.route_picks.clone();
-        assert_eq!(single.text_only, BTreeSet::from([common]));
-        self.set_route_text(&change, &initial, &[common], false, cx);
+        assert_eq!(
+            single.alternatives.get(&common),
+            Some(&Verb::CollectSelection)
+        );
+        self.set_route_mode(&change, &initial, &[common], Verb::CollectCopy, cx);
         self.finish_route_review(&change, &initial, true, cx);
         self.finish_route_review(&change, &initial, false, cx);
         assert!(Rc::ptr_eq(&single, &self.home.route_picks));
@@ -57,34 +66,42 @@ impl Workspace {
         assert_eq!(draft, change);
         let original = std::fs::read(&pending).unwrap();
         let initial = self.home.route_picks.clone();
-        self.set_route_text(&draft, &initial, &eligible, true, cx);
+        self.set_route_mode(&draft, &initial, &eligible, Verb::CollectSelection, cx);
         let all = self.home.route_picks.clone();
-        assert!(all.text_only.iter().eq(&eligible));
+        assert!(all.alternatives.keys().eq(&eligible));
         self.toggle_routes(&draft, &all, &[common], cx);
         let partial = self.home.route_picks.clone();
         assert_eq!(partial.skipped, BTreeSet::from([common]));
         let shown = draft.effective_rows(&partial);
         assert_eq!(shown[common].route, Route::EaClip(Verb::CollectSelection));
         assert_eq!(partial.selected_rows(&shown).len(), 10);
-        self.set_route_text(&draft, &partial, &eligible, false, cx);
-        assert_eq!(self.home.route_picks.text_only, all.text_only);
+        self.set_route_mode(&draft, &partial, &eligible, Verb::CollectCopy, cx);
+        assert_eq!(self.home.route_picks.alternatives, all.alternatives);
         self.reload_home(cx);
         assert_eq!(self.home.route_picks, partial);
         let loaded = self.home.draft.as_ref().unwrap();
         drop(self.home_review(loaded, cx));
         let current = loaded.routes.clone().unwrap();
         let refreshed = self.home.route_picks.clone();
-        self.set_route_text(&draft, &refreshed, &[chrome], false, cx);
+        self.set_route_mode(&draft, &refreshed, &[chrome], Verb::CollectCopy, cx);
         assert!(Rc::ptr_eq(&self.home.route_picks, &refreshed));
         self.toggle_routes(&current, &refreshed, &[common], cx);
         assert_eq!(self.home.route_picks, all);
         let active = self.home.route_picks.clone();
-        self.set_route_text(&current, &active, &[chrome], false, cx);
+        self.set_route_mode(&current, &active, &[chrome], Verb::CollectCopy, cx);
+        let text = self.home.route_picks.clone();
+        self.set_route_mode(&current, &text, &[chrome], Verb::SaveSelectedFiles, cx);
+        assert!(Rc::ptr_eq(&text, &self.home.route_picks));
+        self.set_route_mode(&current, &text, &[desktop], Verb::SaveSelectedFiles, cx);
         let picks = self.home.route_picks.clone();
+        self.finish_route_review(&current, &text, true, cx);
+        assert!(Rc::ptr_eq(&picks, &self.home.route_picks));
         let rows = current.effective_rows(&picks);
         assert_eq!(rows.len(), 11);
         for (i, row) in rows.iter().enumerate() {
-            if eligible.contains(&i) && i != chrome {
+            if i == desktop {
+                assert_eq!(row.route, Route::EaClip(Verb::SaveSelectedFiles));
+            } else if eligible.contains(&i) && i != chrome {
                 assert_eq!(row.route, Route::EaClip(Verb::CollectSelection));
             } else {
                 assert_eq!(row, &current.rows[i]);
@@ -103,7 +120,10 @@ impl Workspace {
         };
         text(&mut wheel.slots[0]);
         for app in &mut wheel.app_overrides {
-            if !matches!(app.process.as_str(), "Chrome.EXE" | "@desktop") {
+            if app.process == "@desktop" {
+                app.slots[0].label = "收藏选中文件".into();
+                app.slots[0].action = plugin(Verb::SaveSelectedFiles);
+            } else if app.process != "Chrome.EXE" {
                 text(&mut app.slots[0]);
             }
         }

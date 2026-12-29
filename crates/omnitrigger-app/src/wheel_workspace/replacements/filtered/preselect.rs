@@ -148,7 +148,7 @@ impl Draft {
             let label = slot.label.trim();
             let Some(i) = WHEEL_VERBS
                 .iter()
-                .position(|verb| verb.wheel_label() == label)
+                .position(|verb| replacement_verb(*verb) && verb.wheel_label() == label)
             else {
                 continue;
             };

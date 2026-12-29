@@ -131,7 +131,7 @@ impl Workspace {
         reflex::stage_checked(&path, request, true, |_| panic!()).unwrap();
         self.reload_home(cx);
         assert!(self.home.route_picks.skipped.is_empty());
-        assert!(self.home.route_picks.text_only.is_empty());
+        assert!(self.home.route_picks.alternatives.is_empty());
         let loaded = self.home.draft.as_ref().unwrap();
         let change = loaded.routes.clone().unwrap();
         drop(self.home_review(loaded, cx));
@@ -197,7 +197,7 @@ impl Workspace {
         let all: Vec<_> = (0..change.rows.len()).collect();
         let initial = self.home.route_picks.clone();
         assert_eq!(all.len(), 11);
-        assert!(initial.skipped.is_empty() && initial.text_only.is_empty());
+        assert!(initial.skipped.is_empty() && initial.alternatives.is_empty());
         self.toggle_routes(&change, &initial, &[page], cx);
         let partial = self.home.route_picks.clone();
         assert_eq!(partial.skipped.len(), 1);
@@ -257,7 +257,7 @@ impl Workspace {
         self.toggle_routes(&change, &shared, &selected, cx);
         self.reload_home(cx);
         assert_eq!(self.home.route_picks.skipped, partial.skipped);
-        assert!(self.home.route_picks.text_only.is_empty());
+        assert!(self.home.route_picks.alternatives.is_empty());
         let loaded = self.home.draft.as_ref().unwrap();
         let refreshed = loaded.routes.clone().unwrap();
         drop(self.home_review(loaded, cx));
@@ -268,7 +268,7 @@ impl Workspace {
         assert_eq!(Wheels::load(&path).unwrap(), wanted);
         assert_eq!(self.wheels, wanted);
         assert!(self.home.route_picks.skipped.is_empty());
-        assert!(self.home.route_picks.text_only.is_empty());
+        assert!(self.home.route_picks.alternatives.is_empty());
         assert!(self.home.draft.is_none());
         assert!(reflex::pending(&path, false).unwrap().is_none());
         let last = self.home.wheel_undo.clone().unwrap();

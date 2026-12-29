@@ -45,7 +45,12 @@ fn test_profile_accepts_local_search_and_history_only_and_rejects_invalid_refere
     for verb in [Verb::SearchToggle, Verb::ClipToggle] {
         stage_cli(&path, proposal(&path, verb), false, true).unwrap();
     }
-    for verb in [Verb::FileMenu, Verb::SavePageLink, Verb::ClipShow] {
+    for verb in [
+        Verb::FileMenu,
+        Verb::SavePageLink,
+        Verb::ClipShow,
+        Verb::SaveSelectedFiles,
+    ] {
         let err = stage_cli(&path, proposal(&path, verb), true, true).unwrap_err();
         assert_eq!(err.code, "action_unavailable");
         assert!(err.reason.contains("测试档"));
@@ -84,12 +89,13 @@ fn daily_plan_checks_installation_once_and_only_requires_connector_for_page_acti
     };
     check(request).unwrap();
     check(proposal(&path, Verb::ClipShow)).unwrap();
+    check(proposal(&path, Verb::SaveSelectedFiles)).unwrap();
     for verb in [Verb::SavePageLink, Verb::CollectPage] {
         let err = check(proposal(&path, verb)).unwrap_err();
         assert_eq!(err.code, "action_unavailable");
         assert!(err.reason.contains("连接器"));
     }
-    assert_eq!(loads, 4);
+    assert_eq!(loads, 5);
 }
 
 #[test]

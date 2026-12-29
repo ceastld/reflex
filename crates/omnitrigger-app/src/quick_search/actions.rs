@@ -18,6 +18,7 @@ pub(super) struct EaClipShortcuts {
     files: bool,
     page_link: bool,
     selected_link: bool,
+    selected_files: bool,
     text_draft: bool,
     copy_draft: bool,
     new_note: bool,
@@ -46,6 +47,7 @@ impl EaClipShortcuts {
             files: available(Verb::FileMenu),
             page_link: available(Verb::SavePageLink),
             selected_link: available(Verb::SaveSelectedLink),
+            selected_files: available(Verb::SaveSelectedFiles),
             text_draft: available(Verb::CollectSelection),
             copy_draft: available(Verb::CollectCopy),
             new_note: available(Verb::NewNote),
@@ -102,6 +104,7 @@ impl EaClipShortcuts {
                 Verb::FileMenu => self.files,
                 Verb::ClipToggle => self.clipboard,
                 Verb::ClipShow => self.clipboard_show,
+                Verb::SaveSelectedFiles => self.selected_files,
                 Verb::CollectSelection => self.text_draft,
                 Verb::CollectCopy => self.copy_draft,
                 _ => false,
@@ -211,6 +214,9 @@ impl SearchAction {
             Some(Verb::CollectSelection) => "EaClip · 只读选中文字，不发送 Ctrl+C",
             Some(Verb::CollectCopy) => "EaClip · Ctrl+C 会改写剪贴板",
             Some(Verb::SaveSelectedLink) => "EaClip · 只读所选网址，核对后保存",
+            Some(Verb::SaveSelectedFiles) => {
+                "EaClip · 桌面或资源管理器，核对后只收藏路径，不模拟复制"
+            }
             _ => &action.plugin_name,
         };
         let keywords = format!(
@@ -580,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn text_and_copy_drafts_require_their_own_exact_manifest_action() {
+    fn collection_shortcuts_require_their_own_exact_manifest_action() {
         for (verb, aliases, other, hint) in [
             (
                 Verb::CollectSelection,
@@ -593,6 +599,12 @@ mod tests {
                 &["复制选区收藏", " FzSc "][..],
                 "xzsc",
                 "Ctrl+C 会改写剪贴板",
+            ),
+            (
+                Verb::SaveSelectedFiles,
+                &["收藏选中文件", " WjSc "][..],
+                "fzsc",
+                "核对后只收藏路径，不模拟复制",
             ),
         ] {
             let mut index = shortcut_index(&Plugins::default(), false);
@@ -640,6 +652,7 @@ mod tests {
             ("XzLj", Verb::SaveSelectedLink),
             ("XzSc", Verb::CollectSelection),
             ("FzSc", Verb::CollectCopy),
+            ("WjSc", Verb::SaveSelectedFiles),
             ("XjBj", Verb::NewNote),
             ("SSSC", Verb::SearchFavorites),
             ("DksC", Verb::OpenFavorites),
@@ -675,6 +688,10 @@ mod tests {
             "动作: xzsc",
             "动作: fzsc",
             "fzsc 1",
+            "动作: wjsc",
+            "应用：wjsc",
+            "wjsc 1",
+            "收藏文件",
             "云笔记",
             "笔记",
             "收藏",
@@ -719,7 +736,7 @@ mod tests {
                 destinations(index, "剪贴板")[0],
                 Destination::Page(Page::TextHistory)
             );
-            for query in ["jtb", "wjcd", "dkjtb", "xzsc", "fzsc"] {
+            for query in ["jtb", "wjcd", "dkjtb", "xzsc", "fzsc", "wjsc"] {
                 assert!(matches!(index.results(query), Results::ApplicationsLoading));
             }
         }
@@ -735,7 +752,7 @@ mod tests {
                     ..
                 ]
             ));
-            for query in ["jtb", "wjcd", "dkjtb", "xzsc", "fzsc"] {
+            for query in ["jtb", "wjcd", "dkjtb", "xzsc", "fzsc", "wjsc"] {
                 assert!(matches!(destinations(index, query).as_slice(),
                     [Destination::EaClipUnavailable { reason, .. }] if reason.contains("扩展页")));
             }
@@ -768,6 +785,8 @@ mod tests {
             ("XzSc", Verb::CollectSelection),
             ("复制选区收藏", Verb::CollectCopy),
             ("FzSc", Verb::CollectCopy),
+            ("收藏选中文件", Verb::SaveSelectedFiles),
+            ("WjSc", Verb::SaveSelectedFiles),
         ] {
             for catalog in [&mut index, &mut original] {
                 catalog

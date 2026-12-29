@@ -690,10 +690,14 @@ impl Workspace {
 
     pub(super) fn plugin_action_fields(&self, cx: &mut Context<Self>) -> Div {
         let action = self.draft_action.clone();
-        let clipboard_hint = match &action {
+        let target_hint = match &action {
             ActionSpec::Plugin(reference) if !self.test_data => {
-                crate::eaclip::Verb::from_reference(reference)
-                    .and_then(crate::eaclip::Verb::clipboard_hint)
+                crate::eaclip::Verb::from_reference(reference).and_then(|verb| match verb {
+                    crate::eaclip::Verb::SaveSelectedFiles => {
+                        Some(crate::wheel_workspace::chrome_links::SAVE_FILES_HINT)
+                    }
+                    _ => verb.clipboard_hint(),
+                })
             }
             _ => None,
         };
@@ -749,7 +753,7 @@ impl Workspace {
                                     }),
                             )
                             .child(caption("运行依赖由插件统一管理，保存绑定不执行动作。"))
-                            .when_some(clipboard_hint, |el, hint| el.child(caption(hint))),
+                            .when_some(target_hint, |el, hint| el.child(caption(hint))),
                     ),
             )
             .when(alternatives.len() > 1, |el| {

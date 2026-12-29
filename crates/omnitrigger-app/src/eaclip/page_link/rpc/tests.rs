@@ -1,7 +1,7 @@
 use super::*;
 use crate::eaclip::page_link::Folder;
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, Write},
     net::TcpListener,
     time::Duration,
 };
@@ -59,7 +59,7 @@ fn reply() -> Value {
 }
 
 #[test]
-fn only_a_fixed_link_or_folder_query_can_be_sent() {
+fn link_and_folder_queries_use_fixed_parameters() {
     assert_eq!(
         Request::Folders.envelope("r").unwrap(),
         json!({"id":"r","method":"favor.tree.get","params":{}})
@@ -115,28 +115,53 @@ fn one_success_requires_a_matching_typed_receipt_and_does_not_echo_errors() {
     assert_eq!(request.decode("req", bad).unwrap_err(), UNKNOWN);
 }
 
+pub(super) fn post_once(
+    request: Request<'_>,
+    status: u16,
+    respond: impl FnOnce(Value) -> Value + Send + 'static,
+) -> Result<Value, String> {
+    request.envelope("test")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = format!("http://{}/api/rpc", listener.local_addr().unwrap());
+    let redirect = endpoint.clone();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut header = String::new();
+        while !header.ends_with("\r\n\r\n") {
+            assert!(reader.read_line(&mut header).unwrap() > 0 && header.len() < 8192);
+        }
+        assert!(header.starts_with("POST /api/rpc "));
+        let sent = serde_json::Deserializer::from_reader(reader)
+            .into_iter::<Value>()
+            .next()
+            .unwrap()
+            .unwrap();
+        let body = respond(sent).to_string();
+        write!(stream,"HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nLocation: {redirect}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        listener
+    });
+    let result = request.post(&crate::eaclip::client(), &endpoint);
+    let listener = server.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    result
+}
+
 #[test]
 fn loopback_submit_never_replays_an_uncertain_save_or_follows_a_redirect() {
     for status in [200, 307, 403, 500] {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let endpoint = format!("http://{}/api/rpc", listener.local_addr().unwrap());
-        let redirect = endpoint.clone();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(4)))
-                .unwrap();
-            let mut bytes = Vec::new();
-            let mut buffer = [0; 2048];
-            while !bytes.ends_with(b"}") {
-                let n = stream.read(&mut buffer).unwrap();
-                assert!(n > 0 && bytes.len() < 8192);
-                bytes.extend_from_slice(&buffer[..n]);
-            }
-            let request = std::str::from_utf8(&bytes).unwrap();
-            assert!(request.starts_with("POST /api/rpc "));
-            let sent: Value =
-                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let folder = Folder {
+            id: "checked".into(),
+            label: "不发送目录名".into(),
+        };
+        let result = post_once(sample(Some(&folder)), status, |sent| {
             assert_eq!(sent["method"], "favor.link.add");
             assert_eq!(
                 sent["params"],
@@ -144,25 +169,12 @@ fn loopback_submit_never_replays_an_uncertain_save_or_follows_a_redirect() {
             );
             let mut response = reply();
             response["id"] = sent["id"].clone();
-            let body = response.to_string();
-            write!(stream,"HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nLocation: {redirect}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-            listener
+            response
         });
-        let folder = Folder {
-            id: "checked".into(),
-            label: "不发送目录名".into(),
-        };
-        let result = sample(Some(&folder)).post(&crate::eaclip::client(), &endpoint);
         match status {
             200 => assert!(result.is_ok()),
             403 => assert_eq!(result.unwrap_err(), ACCESS_DENIED),
             _ => assert_eq!(result.unwrap_err(), UNKNOWN),
         }
-        let listener = server.join().unwrap();
-        listener.set_nonblocking(true).unwrap();
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
     }
 }

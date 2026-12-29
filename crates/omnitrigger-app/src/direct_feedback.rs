@@ -148,8 +148,8 @@ impl Pending {
         verb: Verb,
         source: HitSource,
     ) {
-        // 网页链接有独立并发组和核对流程，不可覆盖普通窗口命令。
-        if verb.reviews_link() {
+        // 链接和文件收藏共用独立核对窗口，不可覆盖普通窗口命令。
+        if verb.reviews_favorite() {
             return;
         }
         let route = if host_notice(verb, source) {

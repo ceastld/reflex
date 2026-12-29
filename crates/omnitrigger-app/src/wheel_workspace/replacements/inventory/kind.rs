@@ -211,6 +211,7 @@ mod tests {
             Verb::ClipToggle,
             Verb::SearchToggle,
             Verb::SaveSelectedLink,
+            Verb::SaveSelectedFiles,
         ] {
             let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
             assert!(check(action, &[All, EaClip]).contains(verb.wheel_label()));

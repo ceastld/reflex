@@ -67,26 +67,29 @@ impl Workspace {
     }
 
     /// 只改已勾选的原「复制选区收藏」格。改方式不会勾回用户排除的格子。
-    pub(super) fn set_route_text(
+    pub(super) fn set_route_mode(
         &mut self,
         change: &Rc<Change>,
         picks: &Rc<Picks>,
         indices: &[usize],
-        text: bool,
+        mode: Verb,
         cx: &mut Context<Self>,
     ) {
         if !self.current_route_selection(change, picks)
             || indices.is_empty()
-            || indices
-                .iter()
-                .any(|&i| picks.skipped.contains(&i) || !change.allows_text(i))
+            || indices.iter().any(|&i| {
+                picks.skipped.contains(&i)
+                    || change
+                        .alternative(i)
+                        .is_none_or(|v| mode != v && mode != Verb::CollectCopy)
+            })
         {
             return;
         }
-        let selected = &mut Rc::make_mut(&mut self.home.route_picks).text_only;
+        let selected = &mut Rc::make_mut(&mut self.home.route_picks).alternatives;
         for &i in indices {
-            if text {
-                selected.insert(i);
+            if mode != Verb::CollectCopy {
+                selected.insert(i, mode);
             } else {
                 selected.remove(&i);
             }

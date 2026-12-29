@@ -70,22 +70,32 @@ impl Workspace {
     ) -> Div {
         let cell = self.route_choice(change, vec![i], row.route_cell(), false, cx);
         let line = div().flex_none().flex().items_center().child(cell);
-        if !change.allows_text(i) {
+        let Some(alternative) = change.alternative(i) else {
             return line;
-        }
+        };
         if self.home.route_picks.skipped.contains(&i) {
             // 留出与四字按钮相同的宽度，旁边的网页收藏不会移到原按钮下方。
             return line.child(div().flex_none().w(px(58.)));
         }
         let picks = self.home.route_picks.clone();
         let draft = change.clone();
-        let text = !picks.text_only.contains(&i);
-        let (label, hint) = if text {
-            ("改为只读", "只读选中文字。不能读取时取消，不发送 Ctrl+C。")
-        } else {
+        let (mode, label, hint) = if picks.alternatives.contains_key(&i) {
             (
+                Verb::CollectCopy,
                 "恢复复制",
                 "恢复复制选区收藏。使用时会发送 Ctrl+C 并覆盖剪贴板。",
+            )
+        } else if alternative == Verb::SaveSelectedFiles {
+            (
+                alternative,
+                "改存路径",
+                "收藏本机文件和文件夹路径。先在 Reflex 核对，不改写剪贴板。",
+            )
+        } else {
+            (
+                alternative,
+                "改为只读",
+                "只读选中文字。不能读取时取消，不发送 Ctrl+C。",
             )
         };
         line.child(
@@ -99,7 +109,7 @@ impl Workspace {
                 .hover(|s| s.bg(theme::rgb(theme::ACCENT_BG)))
                 .tooltip(theme::text_tooltip(hint.into()))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_route_text(&draft, &picks, &[i], text, cx)
+                    this.set_route_mode(&draft, &picks, &[i], mode, cx)
                 })),
         )
     }
@@ -141,10 +151,10 @@ impl Workspace {
             .filter(|&i| !picks.skipped.contains(&i) && change.allows_text(i))
             .collect();
         if eligible.len() > 1 {
-            let text = eligible.iter().any(|i| !picks.text_only.contains(i));
+            let text = eligible.iter().any(|i| !picks.alternatives.contains_key(i));
             let count = eligible
                 .iter()
-                .filter(|i| picks.text_only.contains(i) != text)
+                .filter(|i| picks.alternatives.contains_key(i) != text)
                 .count();
             let label = if text {
                 format!("{count} 格改为只读")
@@ -159,7 +169,12 @@ impl Workspace {
                         "仅更改已勾选且支持只读文字的「选中收藏」格。桌面和资源管理器不变。".into(),
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_route_text(&draft, &snapshot, &eligible, text, cx)
+                        let mode = if text {
+                            Verb::CollectSelection
+                        } else {
+                            Verb::CollectCopy
+                        };
+                        this.set_route_mode(&draft, &snapshot, &eligible, mode, cx)
                     })),
             );
         }

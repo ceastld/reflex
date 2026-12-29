@@ -131,6 +131,7 @@ pub(super) struct ActiveWheel {
     application: Option<String>,
     runtime_ids: Vec<u64>,
     outside_chrome: bool,
+    file_selection: bool,
 }
 
 impl ActiveWheel {
@@ -160,15 +161,23 @@ impl ActiveWheel {
                 context.role,
                 omnitrigger_core::WindowRole::Desktop | omnitrigger_core::WindowRole::Taskbar
             );
+        let file_selection = context
+            .process
+            .is_some_and(|p| p.eq_ignore_ascii_case("explorer.exe"))
+            && chrome_links::file_layout(process, context.role);
         Ok(Self {
             definition,
             application,
             runtime_ids,
             outside_chrome,
+            file_selection,
         })
     }
 
-    fn page_error(&self, slot: &WheelSlot) -> Option<&'static str> {
+    fn target_error(&self, slot: &WheelSlot) -> Option<&'static str> {
+        if !self.file_selection && chrome_links::needs_file_selection(&slot.action) {
+            return Some(chrome_links::FILES_ONLY);
+        }
         (self.outside_chrome && chrome_links::needs_chrome_page(&slot.action))
             .then_some("请在 Chrome 普通网页中使用此动作。")
     }
@@ -177,7 +186,7 @@ impl ActiveWheel {
         let missing = "这个轮盘格子已不存在。";
         let slot = self.definition.slots.get(index).ok_or(missing)?;
         // 快拖结束可能早于首帧绘制，不能只依赖浮窗的禁用状态。
-        if let Some(reason) = self.page_error(slot) {
+        if let Some(reason) = self.target_error(slot) {
             return Err(reason);
         }
         Ok((
@@ -1337,7 +1346,7 @@ impl Workspace {
         if self.commit_wheels(proposed, cx) {
             self.set_wheel_scope(Some(WheelScope::App(target.clone())), cx);
             self.status = if incompatible {
-                format!("已创建 {target} 布局。仅限 Chrome 的网页动作已保留，请更换灰色格子。")
+                format!("已创建 {target} 布局。不适用的动作已保留，请更换灰色格子。")
             } else {
                 format!("已创建 {target} 的应用布局。")
             };
@@ -1886,7 +1895,7 @@ impl Workspace {
                 if self.paused || !self.ready {
                     return Some("监听尚未就绪或已暂停。".into());
                 }
-                if let Some(reason) = wheel.page_error(slot) {
+                if let Some(reason) = wheel.target_error(slot) {
                     return Some(reason.into());
                 }
                 self.action_unavailable_reason(&slot.action)
@@ -2709,6 +2718,47 @@ mod tests {
     }
 
     #[test]
+    fn file_favorites_check_explorer_and_window_role_before_display_or_quick_drag() {
+        use crate::{eaclip::Verb, plugins::PluginActionRef, wheel_scenes::TargetContext};
+        use omnitrigger_core::WindowRole::{Application, Desktop, Taskbar, Unknown};
+        let mut definition = wheel(&[at(0, 0, 8), at(0, 1, 8)]);
+        definition.slots[0].action =
+            ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SaveSelectedFiles));
+        definition.slots[1].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::FileMenu));
+        let scenes = CompiledScenes::default();
+        let mut ids = HashMap::new();
+        let mut triggers =
+            crate::service::TriggerService::new(Vec::new(), crate::service::SettingsFile);
+        let explorer = Some("Explorer.EXE");
+        for (app, process, role, allowed) in [
+            (explorer, explorer, Application, true),
+            (Some("@desktop"), explorer, Desktop, true),
+            (None, explorer, Application, true),
+            (explorer, explorer, Taskbar, false),
+            (Some("@desktop"), Some("other.exe"), Desktop, false),
+            (Some("chrome.exe"), explorer, Application, false),
+            (None, Some("chrome.exe"), Application, false),
+            (None, None, Unknown, false),
+        ] {
+            let active = ActiveWheel::for_target(
+                &definition,
+                &scenes,
+                app,
+                TargetContext { process, role },
+                &mut ids,
+                &mut triggers,
+            )
+            .unwrap();
+            assert_eq!(
+                active.target_error(&active.definition.slots[0]).is_none(),
+                allowed
+            );
+            assert_eq!(active.selection(0).is_ok(), allowed);
+            assert!(active.selection(1).is_ok());
+        }
+    }
+
+    #[test]
     fn page_actions_respect_the_foreground_snapshot_even_before_the_wheel_is_drawn() {
         use crate::{eaclip::Verb, plugins::PluginActionRef, wheel_scenes::TargetContext};
         use omnitrigger_core::WindowRole;
@@ -2752,7 +2802,7 @@ mod tests {
             for i in 0..definition.slots.len() {
                 let expected = blocked && i != 2;
                 assert_eq!(
-                    active.page_error(&active.definition.slots[i]).is_some(),
+                    active.target_error(&active.definition.slots[i]).is_some(),
                     expected
                 );
                 assert_eq!(active.selection(i).is_err(), expected);

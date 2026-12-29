@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "hostApiVersion": 1,
   "id": "eaclip",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "name": "EaClip",
-  "description": "在本机使用 EaClip 的剪贴板、搜索、菜单、选区和网页链接收藏。",
+  "description": "在本机使用 EaClip 的剪贴板、搜索、菜单和收藏，支持选区、网页链接和文件路径。",
   "settings": [],
   "actions": [
     {
@@ -216,6 +216,20 @@
       "runner": { "kind": "eaclip", "verb": "reopen-list" },
       "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
       "effects": ["reopen_folder"]
+    },
+    {
+      "id": "save-selected-files",
+      "version": 1,
+      "title": "收藏选中文件",
+      "description": "在 Windows 桌面或资源管理器选中本机普通文件或文件夹。在 Reflex 核对后保存到 EaClip，可按需选择收藏目录。只收藏路径，不模拟复制。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 74 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "save-selected-files" },
+      "concurrency": { "group": "link", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["selection_read", "favorite_tree_read", "favorite_file_write"]
     }
   ]
 }

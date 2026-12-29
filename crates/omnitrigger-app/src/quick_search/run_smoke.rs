@@ -94,12 +94,12 @@ fn isolated_eaclip_search() {
                 let original_plugins = v.plugins.clone();
                 v.test_data = false;
                 v.plugins.simulate_eaclip_install(Err(r"D:\private\example.exe".into()));
-                let missing = ["WjCd", "DKJTB", "XzSc", "FzSc"]
+                let missing = ["WjCd", "DKJTB", "XzSc", "FzSc", "WjSc"]
                     .map(|term| (SearchIndex::from_workspace(v), term, "扩展页"));
                 for verb in [
                     Verb::FileMenu, Verb::ClipToggle, Verb::ClipShow, Verb::SearchToggle, Verb::NewNote,
                     Verb::OpenFavorites, Verb::SearchFavorites, Verb::SaveSelectedLink,
-                    Verb::CollectSelection, Verb::CollectCopy,
+                    Verb::CollectSelection, Verb::CollectCopy, Verb::SaveSelectedFiles,
                 ] {
                     let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
                     let error = v.run_search_action(action, None, cx).unwrap_err();
@@ -140,6 +140,8 @@ fn isolated_eaclip_search() {
                 ("XzSc", Verb::CollectSelection),
                 ("复制选区收藏", Verb::CollectCopy),
                 ("fzsc", Verb::CollectCopy),
+                ("收藏选中文件", Verb::SaveSelectedFiles),
+                ("WJSC", Verb::SaveSelectedFiles),
                 ("新建笔记", Verb::NewNote),
                 ("XjBj", Verb::NewNote),
                 ("搜索收藏", Verb::SearchFavorites),
@@ -156,7 +158,11 @@ fn isolated_eaclip_search() {
                         "未将 {term} 的直连动作排在第一项");
                 }).unwrap();
             }
-            for (term, hint) in [("选中收藏", "不发送 Ctrl+C"), ("复制选区收藏", "会改写剪贴板")] {
+            for (term, hint) in [
+                ("选中收藏", "不发送 Ctrl+C"),
+                ("复制选区收藏", "会改写剪贴板"),
+                ("收藏选中文件", "核对后只收藏路径"),
+            ] {
                 search.update(cx, |v, w, cx| {
                     let mut binding = settings::defaults().remove(0);
                     binding.message = term.into();

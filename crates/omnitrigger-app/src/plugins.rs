@@ -1146,7 +1146,7 @@ impl PluginManifest {
                     action.id == verb.id()
                         && action.version == 1
                         && action.concurrency.group
-                            == if verb.reviews_link() {
+                            == if verb.reviews_favorite() {
                                 "link"
                             } else {
                                 "window"
@@ -1530,6 +1530,12 @@ mod tests {
             ),
             (Verb::ReopenList, "reopen-list", "重开列表", 72),
             (Verb::ClipShow, "clip-show", "打开剪贴板历史", 86),
+            (
+                Verb::SaveSelectedFiles,
+                "save-selected-files",
+                "收藏选中文件",
+                74,
+            ),
         ] {
             let mut action = PluginActionRef::eaclip(verb);
             assert_eq!(action.action_id, id);
@@ -1550,7 +1556,7 @@ mod tests {
             assert!(enabled.resolve(&action).is_err());
             assert_eq!(
                 enabled.concurrency_group(&action).as_deref(),
-                Some(if verb.reviews_link() {
+                Some(if verb.reviews_favorite() {
                     eaclip::LINK_GROUP
                 } else {
                     eaclip::GROUP

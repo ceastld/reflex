@@ -1,4 +1,4 @@
-//! 在本地核对当前网页或选中的网址。只有明确保存时才向 EaClip 发送链接。
+//! 统一核对链接和文件收藏。保存前只在本机预览，按需读取目标文件夹。
 use super::{connect, link_review, root, Host};
 use crate::{
     execution::{ExecutionEvent, ExecutionOutcome},
@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod files;
 mod folders;
 mod rpc;
 mod selection;
@@ -20,17 +21,22 @@ mod selection;
 mod tests;
 
 const SAVED: &str = "已保存为 EaClip 链接收藏。";
-const CANCELLED: &str = "已取消收藏网页链接。";
-const CLOSED: &str = "未能打开链接核对窗口，未保存。";
-const EXPIRED: &str = "链接核对已超时，未保存。";
+const CANCELLED: &str = "已取消收藏。";
+const CLOSED: &str = "未能打开收藏核对窗口，未保存。";
+const EXPIRED: &str = "收藏核对已超时，未保存。";
 const CHANGED: &str = "收藏文件夹已变化，未保存。请重新选择。";
 const BAD_PAGE: &str = "请在 Chrome 普通窗口中选择可收藏的网页。";
 const BAD_TITLE: &str = "标题不能为空，最多 512 个 UTF-16 单元。";
 const REVIEW_TIME: Duration = Duration::from_secs(300);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Subject {
+    Link { title: String, url: String },
+    Files(Vec<String>),
+}
+
 pub(super) struct Prompt {
-    pub title: String,
-    pub url: String,
+    pub subject: Subject,
     pub request: Sender<Decision>,
     pub folders: Receiver<Result<Vec<Folder>, String>>,
 }
@@ -39,6 +45,9 @@ pub(super) enum Decision {
     LoadFolders,
     Save {
         title: String,
+        parent_id: Option<String>,
+    },
+    SaveFiles {
         parent_id: Option<String>,
     },
     Cancel,
@@ -77,24 +86,37 @@ struct Link<'a> {
 trait Store {
     fn folders(&self) -> Result<Vec<Folder>, String>;
     fn add(&self, link: Link<'_>) -> Result<(), String>;
+    fn add_files(
+        &self,
+        paths: &[String],
+        directories: &[bool],
+        folder: Option<&Folder>,
+    ) -> Result<(), String>;
 }
 
 fn review(
     store: &impl Store,
-    title: String,
-    url: String,
+    subject: Subject,
     show: Sender<Prompt>,
     token: CancellationToken,
     deadline: Instant,
 ) -> Result<&'static str, String> {
-    if !valid_url(&url) || title.chars().any(unsafe_text) || title.trim().is_empty() {
-        return Err(BAD_PAGE.into());
+    let directories = match &subject {
+        Subject::Link { title, url } => {
+            if !valid_url(url) || title.chars().any(unsafe_text) || title.trim().is_empty() {
+                return Err(BAD_PAGE.into());
+            }
+            Vec::new()
+        }
+        Subject::Files(paths) => files::inspect(paths)?,
+    };
+    if token.is_cancelled() {
+        return Ok(CANCELLED);
     }
     let (request, commands) = mpsc::channel();
     let (send, folders) = mpsc::channel();
     show.send(Prompt {
-        title,
-        url: url.clone(),
+        subject: subject.clone(),
         request,
         folders,
     })
@@ -121,15 +143,12 @@ fn review(
                     return Ok(CANCELLED);
                 }
             }
-            Decision::Save { title, parent_id } => {
-                if !valid_title(&title) {
-                    return Err(BAD_TITLE.into());
-                }
+            Decision::Save { ref parent_id, .. } | Decision::SaveFiles { ref parent_id } => {
                 let folder = if let Some(id) = parent_id {
                     let selected = loaded
                         .as_ref()
                         .and_then(|r| r.as_ref().ok())
-                        .and_then(|rows| rows.iter().find(|f| f.id == id))
+                        .and_then(|rows| rows.iter().find(|f| &f.id == id))
                         .ok_or(CHANGED)?;
                     if !store.folders()?.contains(selected) {
                         return Err(CHANGED.into());
@@ -144,12 +163,25 @@ fn review(
                 if Instant::now() >= deadline {
                     return Err(EXPIRED.into());
                 }
-                store.add(Link {
-                    title: title.trim(),
-                    url: &url,
-                    folder,
-                })?;
-                return Ok(SAVED);
+                // 确认包不能改变已展示的类型，也不携带目标网址或文件路径。
+                return match (&subject, command) {
+                    (Subject::Link { url, .. }, Decision::Save { title, .. }) => {
+                        if !valid_title(&title) {
+                            return Err(BAD_TITLE.into());
+                        }
+                        store.add(Link {
+                            title: title.trim(),
+                            url,
+                            folder,
+                        })?;
+                        Ok(SAVED)
+                    }
+                    (Subject::Files(paths), Decision::SaveFiles { .. }) => {
+                        store.add_files(paths, &directories, folder)?;
+                        Ok(files::SAVED)
+                    }
+                    _ => Err("收藏内容与确认操作不符，未保存。".into()),
+                };
             }
         }
     }
@@ -189,8 +221,15 @@ pub(crate) fn prepare(
     let cancel = CancellationToken::new();
     let token = cancel.clone();
     let run = move || {
-        let (host, title, url) = match verb {
-            super::Verb::SaveSelectedLink => selection::capture(&target, &token)?,
+        let (host, subject) = match verb {
+            super::Verb::SaveSelectedFiles => {
+                let (host, paths) = files::capture(&target, &token)?;
+                (host, Subject::Files(paths))
+            }
+            super::Verb::SaveSelectedLink => {
+                let (host, title, url) = selection::capture(&target, &token)?;
+                (host, Subject::Link { title, url })
+            }
             super::Verb::SavePageLink => {
                 target.ensure_foreground().map_err(|_| BAD_PAGE)?;
                 let host = connect(&root()?)?;
@@ -198,11 +237,11 @@ pub(crate) fn prepare(
                 let (title, url) = script_browser::foreground_page(&target, PageUse::Collection)
                     .map_err(|_| BAD_PAGE)?;
                 target.ensure_foreground().map_err(|_| BAD_PAGE)?;
-                (host, title, url)
+                (host, Subject::Link { title, url })
             }
-            _ => return Err("此动作不支持收藏链接。".into()),
+            _ => return Err("此动作不支持收藏核对。".into()),
         };
-        review(&host, title, url, show, token, Instant::now() + REVIEW_TIME)
+        review(&host, subject, show, token, Instant::now() + REVIEW_TIME)
     };
     (
         Session {

@@ -56,11 +56,14 @@ impl routes::Row {
                 )
                 .child(detail_line(reason, theme::TEXT_SOFT));
         }
-        if let Route::EaClip(verb @ (Verb::CollectCopy | Verb::CollectSelection)) = self.route {
+        if let Route::EaClip(
+            verb @ (Verb::CollectCopy | Verb::CollectSelection | Verb::SaveSelectedFiles),
+        ) = self.route
+        {
             let label = if verb == Verb::CollectSelection {
                 "只读文字收藏"
             } else {
-                "复制选区收藏"
+                verb.wheel_label()
             };
             return detail_line(format!("{label} · {position}"), theme::TEXT)
                 .flex_none()
@@ -174,7 +177,9 @@ impl Workspace {
                 Route::OpenLinks => 1,
                 Route::EaClip(Verb::Bookmarks) => 2,
                 Route::EaClip(Verb::FileMenu) => 3,
-                Route::EaClip(Verb::CollectCopy | Verb::CollectSelection) => 5,
+                Route::EaClip(
+                    Verb::CollectCopy | Verb::CollectSelection | Verb::SaveSelectedFiles,
+                ) => 5,
                 Route::EaClip(Verb::SavePageLink | Verb::SaveSelectedLink) => 6,
                 Route::EditWheel => 7,
                 Route::EaClip(Verb::NewNote | Verb::SearchFavorites | Verb::OpenFavorites) => 8,
@@ -257,6 +262,12 @@ impl Workspace {
         if text > 0 {
             hints = hints.child(detail_line(
                 format!("只读文字收藏（{text} 格）· 保留「选中收藏」格名。只取完整文字，不改写剪贴板，读取失败时取消。在 EaClip 确认保存。"),
+                theme::TEXT_SOFT,
+            ));
+        }
+        if has(Route::EaClip(Verb::SaveSelectedFiles)) {
+            hints = hints.child(detail_line(
+                "收藏选中文件 · 在 Reflex 核对后保存本机文件或文件夹的路径，每项一条。不复制文件，不改写剪贴板。",
                 theme::TEXT_SOFT,
             ));
         }
