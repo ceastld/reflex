@@ -118,6 +118,9 @@ mod tests {
             Some(WindowRole::Desktop)
         );
         assert_eq!(ordinary_role("Explorer.EXE"), None);
+        for image in ["Explorer.EXE.exe", "coodesker-x64.exe.exe"] {
+            assert_eq!(ordinary_role(image), Some(WindowRole::Application));
+        }
         assert_eq!(classify_explorer(true, &[], false), WindowRole::Desktop);
         for class in ["WorkerW", "SysListView32", "TxMiniSkin"] {
             assert_eq!(classify(&[class], false), WindowRole::Desktop);

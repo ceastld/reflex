@@ -3,9 +3,9 @@ use crate::{
     HoldStartRejection, ListenerDiagnostics, PanelKey, PRIORITY_PROBE_TAG,
 };
 use omnitrigger_core::{
-    Axis, Button, Decision, DragEvent, DragPhase, Engine, InputEvent, InputKind, MouseButton,
-    Recorder, ScreenRect, TriggerSpec, WheelInputAdmission, WheelInputNormalizer, WheelInputPolicy,
-    WheelSessionSnapshot,
+    Axis, Button, Decision, DragEvent, DragPhase, Engine, ExcludedApplications, FallbackPolicy,
+    InputEvent, InputKind, MouseButton, Recorder, ScreenRect, TriggerSpec, WheelInputAdmission,
+    WheelInputNormalizer, WheelInputPolicy, WheelSessionSnapshot,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -569,20 +569,7 @@ fn refresh_process_context() {
         let mut slot = slot.borrow_mut();
         let state = slot.as_mut()?;
         state.check_foreground();
-        (state.engine.needs_process_context()
-            && (!state.process_resolved
-                || (state.needs_shell_poll()
-                    && state
-                        .last_context_probe
-                        .is_none_or(|time| time.elapsed() >= Duration::from_millis(250)))))
-        .then_some((
-            foreground_context::Identity {
-                hwnd: state.foreground,
-                pid: state.foreground_pid,
-            },
-            state.foreground_epoch,
-            state.engine.foreground_process().map(str::to_owned),
-        ))
+        state.process_context_probe()
     });
     let Some((identity, epoch, cached_name)) = probe else {
         return;
@@ -765,6 +752,8 @@ struct ThreadState {
     #[cfg(test)]
     test_foreground: Option<foreground_context::Identity>,
     foreground_epoch: u64,
+    /// 当前窗口的原始映像文件名。核心和角色判定各自去掉一次 .exe，不能复用已规范化的名称。
+    foreground_image: Option<String>,
     process_resolved: bool,
     last_context_probe: Option<Instant>,
     pointer_context: Option<pointer_context::Snapshot>,
@@ -873,6 +862,7 @@ impl ThreadState {
             #[cfg(test)]
             test_foreground: None,
             foreground_epoch: 0,
+            foreground_image: None,
             process_resolved: false,
             last_context_probe: None,
             pointer_context: None,
@@ -1172,7 +1162,11 @@ impl ThreadState {
             BackendCommand::SetTriggerConfiguration {
                 bindings,
                 excluded_applications,
-            } => self.set_trigger_configuration(bindings, Some(excluded_applications)),
+                fallback_policy,
+            } => self.set_trigger_configuration(
+                bindings,
+                Some((excluded_applications, fallback_policy)),
+            ),
             BackendCommand::StartRecording => {
                 self.release_check = None;
                 if !self.recording_consumed.is_empty() {
@@ -1230,7 +1224,7 @@ impl ThreadState {
     fn set_trigger_configuration(
         &mut self,
         bindings: Vec<TriggerSpec>,
-        excluded_applications: Option<omnitrigger_core::ExcludedApplications>,
+        policies: Option<(ExcludedApplications, FallbackPolicy)>,
     ) {
         if self.recording.is_some() {
             self.notify(BackendEvent::Error("请先结束录制，再更新触发器".into()));
@@ -1251,8 +1245,11 @@ impl ThreadState {
                     omnitrigger_core::Activation::Gesture { .. }
                 )
             });
-            match self.with_engine(|engine| match excluded_applications {
-                Some(exclusions) => engine.replace_trigger_configuration(bindings, exclusions),
+            match self.with_engine(|engine| match policies {
+                Some((exclusions, fallback)) => {
+                    engine.replace_with_fallback_policy(bindings, exclusions, fallback)
+                }
+                // 旧接口保留全局排除列表，但不能沿用上一批绑定的回落保护。
                 None => engine.replace_bindings(bindings),
             }) {
                 Ok(cancelled) => {
@@ -1484,6 +1481,24 @@ impl ThreadState {
                 || self.engine.foreground_process() == Some("explorer"))
     }
 
+    fn process_context_probe(&self) -> Option<(foreground_context::Identity, u64, Option<String>)> {
+        let due = !self.process_resolved
+            || (self.needs_shell_poll()
+                && self
+                    .last_context_probe
+                    .is_none_or(|time| time.elapsed() >= Duration::from_millis(250)));
+        (due && self.engine.needs_process_context()).then(|| {
+            (
+                foreground_context::Identity {
+                    hwnd: self.foreground,
+                    pid: self.foreground_pid,
+                },
+                self.foreground_epoch,
+                self.foreground_image.clone(),
+            )
+        })
+    }
+
     #[cfg(test)]
     fn update_foreground(&mut self, foreground: usize) {
         self.update_foreground_identity(foreground_context::Identity {
@@ -1511,6 +1526,7 @@ impl ThreadState {
             self.foreground = identity.hwnd;
             self.foreground_pid = identity.pid;
             self.foreground_epoch = self.foreground_epoch.wrapping_add(1);
+            self.foreground_image = None;
             self.process_resolved = false;
             self.last_context_probe = None;
             self.pointer_context = None;
@@ -1547,6 +1563,7 @@ impl ThreadState {
                 engine.set_foreground_context(name, role)
             }
         }) {
+            self.foreground_image = name.map(str::to_owned);
             if previous.0.as_deref() == self.engine.foreground_process()
                 && previous.1 == self.engine.foreground_window_role()
             {

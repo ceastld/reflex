@@ -7,8 +7,11 @@ use crate::{
     scenes::ContextSource,
     settings::{self, ActionSpec, Binding, Conflict},
 };
-use omnitrigger_core::TriggerSpec;
+use omnitrigger_core::{FallbackPolicy, TriggerSpec};
 use std::collections::HashMap;
+
+#[cfg(test)]
+mod fallback_tests;
 
 /// 绑定的持久化位置；测试用内存实现替换真实配置文件。
 pub trait BindingStore {
@@ -63,6 +66,57 @@ pub struct TriggerService<S = SettingsFile> {
     next_id: Option<u64>,
     stats: HashMap<u64, Stats>,
     store: S,
+}
+
+fn eaclip_binding(binding: &Binding) -> bool {
+    matches!(&binding.action,ActionSpec::Plugin(reference) if reference.plugin_id==crate::eaclip::ID)
+}
+
+/// 面板已经按这次呼出的前台与指针筛选过范围。和监听共用输入形状、优先级和来源判断。
+pub(crate) fn shadows_quicker(direct: &Binding, fallback: &Binding) -> bool {
+    direct.enabled
+        && fallback.enabled
+        && eaclip_binding(direct)
+        && crate::legacy_wheel::calls_quicker(&fallback.action)
+        && direct.spec.shadows_fallback(&fallback.spec)
+}
+
+/// 日常监听和临时试按必须对未参与试按的动作使用相同的回退保护。
+/// 临时编号只用于报告试按结果，不属于真实的外部调用。
+pub(crate) fn listener_specs(
+    bindings: &[Binding],
+    available: impl Fn(&ActionSpec) -> bool,
+    previews: &HashMap<u64, u64>,
+) -> (Vec<TriggerSpec>, FallbackPolicy) {
+    let mut specs = Vec::new();
+    let mut policy = FallbackPolicy::default();
+    let mut fallbacks = Vec::new();
+    for binding in bindings.iter().filter(|b| b.enabled) {
+        if let Some((&temporary, _)) = previews.iter().find(|&(_, id)| *id == binding.spec.id) {
+            specs.push(TriggerSpec {
+                id: temporary,
+                ..binding.spec.clone()
+            });
+        } else if available(&binding.action) {
+            specs.push(binding.spec.clone());
+            if crate::legacy_wheel::calls_quicker(&binding.action) {
+                fallbacks.push(binding);
+            }
+        } else if eaclip_binding(binding) {
+            policy.unavailable.push(binding.spec.clone());
+        }
+    }
+    policy.unavailable.retain(|spec| {
+        let mut relevant = false;
+        for fallback in &fallbacks {
+            if spec.shadows_fallback(&fallback.spec) {
+                policy.protected.insert(fallback.spec.id);
+                relevant = true;
+            }
+        }
+        relevant
+    });
+    (specs, policy)
 }
 
 impl<S: BindingStore> TriggerService<S> {
@@ -196,13 +250,12 @@ impl<S: BindingStore> TriggerService<S> {
             .map(|binding| binding.spec.id))
     }
 
-    /// 应交给输入后端注册的组合：已启用且动作当前可用。
-    pub fn active_specs(&self, available: impl Fn(&ActionSpec) -> bool) -> Vec<TriggerSpec> {
-        self.bindings
-            .iter()
-            .filter(|binding| binding.enabled && available(&binding.action))
-            .map(|binding| binding.spec.clone())
-            .collect()
+    /// 只注册可用动作，另行提供不能自动回落的范围。
+    pub fn active_specs(
+        &self,
+        available: impl Fn(&ActionSpec) -> bool,
+    ) -> (Vec<TriggerSpec>, FallbackPolicy) {
+        listener_specs(&self.bindings, available, &HashMap::new())
     }
 
     /// 记录一次真实触发；时间由调用方传入，便于重放验证。
@@ -399,6 +452,7 @@ mod tests {
         triggers.toggle(2).unwrap();
         let ids: Vec<_> = triggers
             .active_specs(|action| *action != ActionSpec::ShowPanel)
+            .0
             .into_iter()
             .map(|spec| spec.id)
             .collect();

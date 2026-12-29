@@ -6,8 +6,7 @@ use crate::{
 };
 
 impl PanelItem {
-    /// 只对标题与面板直连词对应、且启动器已经核实的卡片取消默认选择。
-    /// 不据此推断旧动作实际做了什么，也不替换显式选择的目标。
+    /// 标题与面板直连词对应，且已核实启动器。不能据此推断旧动作实际做了什么。
     pub(super) fn legacy_direct(&self) -> Option<PanelDirect> {
         if !crate::legacy_wheel::calls_quicker(&self.binding.action) {
             return None;
@@ -15,9 +14,19 @@ impl PanelItem {
         PanelDirect::from_query(&self.title)
     }
 
+    /// items 已按呼出时的应用和指针窗口匹配。不能再按分组、筛选词或就绪状态缩小范围。
+    pub(super) fn requires_choice(&self, items: &[Self]) -> bool {
+        crate::legacy_wheel::calls_quicker(&self.binding.action)
+            && (PanelDirect::from_query(&self.title).is_some()
+                || items
+                    .iter()
+                    .any(|direct| crate::service::shadows_quicker(&direct.binding, &self.binding)))
+    }
+
     pub(super) fn source_label(&self, direct: Option<PanelDirect>) -> Option<&'static str> {
-        direct.or_else(|| self.legacy_direct())?;
+        // 有人会把旧卡改名，或让它排在后面。显示启动器不应取决于当前查询或卡片排序。
         crate::legacy_wheel::source_label(&self.binding.action)
+            .filter(|label| direct.is_some() || *label == "Quicker")
     }
 
     pub(super) fn source_hint(&self, label: &str) -> String {
@@ -111,23 +120,24 @@ impl PanelContext {
 }
 
 impl TriggerPanel {
-    pub(super) fn manual_choice(&self) -> Option<PanelDirect> {
+    pub(super) fn manual_choice(&self) -> Option<&PanelItem> {
         if self.selected.is_some() || self.query.trim().is_empty() || self.exact_direct().is_some()
         {
             return None;
         }
         let first = first_ready(&self.items, &self.visible_items)?;
-        self.items[self.visible_items[first]].legacy_direct()
+        let item = &self.items[self.visible_items[first]];
+        item.requires_choice(&self.items).then_some(item)
     }
 
-    pub(super) fn manual_footer(&self, base: Div, action: PanelDirect) -> Div {
-        let message = if self.context.direct_queries {
-            format!(
+    pub(super) fn manual_footer(&self, base: Div, item: &PanelItem) -> Div {
+        let message = match item.legacy_direct() {
+            Some(action) if self.context.direct_queries => format!(
                 "旧卡会调用 Quicker，输入 {} 可查找 EaClip 直连",
                 action.alias()
-            )
-        } else {
-            "旧卡会调用 Quicker，请明确选择要运行的卡片".to_owned()
+            ),
+            Some(_) => "旧卡会调用 Quicker，请明确选择要运行的卡片".to_owned(),
+            None => "同一输入有 EaClip 专属绑定，旧卡会调用 Quicker".to_owned(),
         };
         base.child(
             div()

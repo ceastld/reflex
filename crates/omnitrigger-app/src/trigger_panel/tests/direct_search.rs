@@ -191,6 +191,76 @@ fn old_pair(title: &str) -> Vec<PanelItem> {
     vec![old, item(72, title, "备用", PanelState::Ready)]
 }
 
+fn scoped_pair() -> Vec<PanelItem> {
+    let mut direct = item(70, "剪贴板", "EaClip", PanelState::Unavailable);
+    direct.kind = PanelKind::Plugin;
+    direct.scope = Some("浏览器".into());
+    direct.binding.action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::ClipToggle));
+    direct.binding.spec.pointer_scope.allow = vec!["chrome.exe".into()];
+    let mut cards = old_pair("剪贴板（旧）");
+    cards[1].binding.spec.activation =
+        omnitrigger_core::Activation::Press(omnitrigger_core::Button::Key(0x58));
+    cards.insert(0, direct);
+    cards
+}
+
+#[test]
+fn enabled_scoped_action_blocks_only_the_matching_implicit_quicker_fallback() {
+    let mut cards = scoped_pair();
+    assert_eq!(cards[1].source_label(None), Some("Quicker"));
+    assert!(cards[2].source_label(None).is_none());
+    for (group, query) in [
+        (Group::All, "剪贴"),
+        (Group::All, "旧"),
+        (Group::Global, "剪贴"),
+    ] {
+        let visible = filter_items(&cards, group, query);
+        let old = visible.iter().position(|&index| index == 1).unwrap();
+        assert_eq!(first_ready(&cards, &visible), Some(old));
+        assert_eq!(automatic_choice(&cards, &visible), None);
+        assert_eq!(enter_target(&cards, &visible, None, query), None);
+        assert_eq!(enter_target(&cards, &visible, Some(old), query), Some(71));
+        assert_eq!(ready_at(&cards, &visible, old), Some(71));
+    }
+    // 不匹配呼出目标时，专属项不会进入原始列表。同名普通动作也不受影响。
+    assert_eq!(automatic_choice(&cards[1..], &[0, 1]), Some(0));
+    assert_eq!(automatic_choice(&cards, &[2, 1]), Some(0));
+    for state in [PanelState::Running, PanelState::Ready] {
+        cards[0].state = state;
+        assert_eq!(automatic_choice(&cards, &[1]), None);
+        assert_eq!(enter_target(&cards, &[1], None, "旧"), None);
+    }
+    assert_eq!(automatic_choice(&cards, &[0, 1]), Some(0));
+    cards[0].state = PanelState::Disabled;
+    cards[0].binding.enabled = false;
+    assert_eq!(automatic_choice(&cards, &[1]), Some(0));
+    cards[0].state = PanelState::Unavailable;
+    cards[0].binding.enabled = true;
+    cards[0].binding.spec.activation = cards[2].binding.spec.activation;
+    assert_eq!(automatic_choice(&cards, &[1]), Some(0));
+}
+
+#[test]
+fn matching_gesture_uses_the_same_scoped_guard_for_a_renamed_card() {
+    use omnitrigger_core::{Activation, Button, GestureDirection, GestureShape, MouseButton};
+    let mut cards = scoped_pair();
+    cards[0].binding.spec.pointer_scope = Default::default();
+    cards[0].binding.spec.process_scope.allow = vec!["chrome.exe".into()];
+    for card in &mut cards[..2] {
+        card.binding.spec.held.clear();
+        card.binding.spec.activation = Activation::Gesture {
+            button: Button::Mouse(MouseButton::Right),
+            shape: GestureShape::from_directions(&[
+                GestureDirection::Down,
+                GestureDirection::Right,
+            ])
+            .unwrap(),
+        };
+    }
+    assert_eq!(enter_target(&cards, &[1], None, "旧"), None);
+    assert_eq!(enter_target(&cards, &[1], Some(0), "旧"), Some(71));
+}
+
 #[test]
 fn old_file_and_clipboard_cards_are_never_implicit_targets_or_skipped_over() {
     for title in [
@@ -292,7 +362,10 @@ fn check_legacy_choices(
                 .update(cx, |input, cx| input.set_text(term, cx));
             press(panel, "enter", false, window, cx);
             assert!(panel.is_visible() && rx.try_recv().is_err());
-            assert_eq!(panel.manual_choice(), Some(expected));
+            assert_eq!(
+                panel.manual_choice().and_then(PanelItem::legacy_direct),
+                Some(expected)
+            );
             assert!(panel.selected.is_none());
             drop(panel.footer(true));
             panel.set_group(Group::Global, cx);
@@ -321,7 +394,10 @@ fn check_legacy_choices(
             if daily {
                 panel.present(window, cx);
                 type_query(panel, partial, cx);
-                assert_eq!(panel.manual_choice(), Some(expected));
+                assert_eq!(
+                    panel.manual_choice().and_then(PanelItem::legacy_direct),
+                    Some(expected)
+                );
                 type_query(panel, title, cx);
                 assert!(panel.manual_choice().is_none());
                 press(panel, "enter", false, window, cx);
@@ -331,6 +407,69 @@ fn check_legacy_choices(
             }
         }
     }
+}
+
+fn check_scoped_refresh(
+    panel: &mut TriggerPanel,
+    rx: &std::sync::mpsc::Receiver<PanelRequest>,
+    window: &mut Window,
+    cx: &mut Context<TriggerPanel>,
+) {
+    let mut cards = scoped_pair();
+    let mut disabled = cards.clone();
+    disabled[0].state = PanelState::Disabled;
+    disabled[0].binding.enabled = false;
+    panel.present(window, cx);
+    panel.update_items(disabled.clone(), direct_context(), None, cx);
+    type_query(panel, "旧", cx);
+    assert_eq!(panel.selected, Some(0));
+    // 专属动作启用，原来自动选中的全局旧卡不能继续接收回车。
+    cards[0].state = PanelState::Ready;
+    panel.update_items(cards.clone(), direct_context(), None, cx);
+    assert!(panel.selected.is_none());
+    press(panel, "enter", false, window, cx);
+    panel.set_group(Group::Global, cx);
+    for state in [
+        PanelState::Ready,
+        PanelState::Running,
+        PanelState::Unavailable,
+    ] {
+        cards[0].state = state;
+        panel.update_items(cards.clone(), direct_context(), None, cx);
+        assert_eq!(panel.manual_choice().map(|card| card.id), Some(71));
+        drop(panel.footer(true));
+        panel.navigation_key(omnitrigger_windows::PanelKey::Enter, window, cx);
+        press(panel, "1", true, window, cx);
+        assert!(panel.is_visible() && rx.try_recv().is_err());
+    }
+    // 仍在当前筛选时，停用专属动作不能让旧卡自动获得回车。明确选择可跨刷新保留。
+    panel.update_items(disabled, direct_context(), None, cx);
+    press(panel, "enter", false, window, cx);
+    assert!(panel.selection_lost && rx.try_recv().is_err());
+    press(panel, "down", false, window, cx);
+    panel.update_items(cards.clone(), direct_context(), None, cx);
+    press(panel, "enter", true, window, cx);
+    assert!(panel.is_visible() && rx.try_recv().is_err());
+    press(panel, "enter", false, window, cx);
+    assert!(matches!(rx.try_recv(), Ok(PanelRequest::Run(b, _, 7)) if *b == cards[1].binding));
+
+    panel.present(window, cx);
+    type_query(panel, "剪贴", cx);
+    panel.press_tile(71, 7);
+    assert!(
+        matches!(panel.take_tile(71, 7), Some(PanelRequest::Run(b, _, 7)) if *b == cards[1].binding)
+    );
+    press(panel, "2", false, window, cx);
+    assert!(matches!(rx.try_recv(), Ok(PanelRequest::Run(b, _, 7)) if *b == cards[1].binding));
+    panel.present(window, cx);
+    panel.set_group(Group::Global, cx);
+    type_query(panel, "剪贴板", cx);
+    press(panel, "enter", false, window, cx);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(PanelRequest::Direct(PanelDirect::Clipboard, _, 7))
+    ));
+    assert!(rx.try_recv().is_err());
 }
 
 fn type_query(panel: &mut TriggerPanel, query: &str, cx: &mut Context<TriggerPanel>) {
@@ -376,6 +515,7 @@ fn isolated_direct_search() {
         handle.update(cx, |panel, window, cx| {
             check_legacy_choices(panel, &rx, window, cx);
             check_group_switches(panel, &rx, window, cx);
+            check_scoped_refresh(panel, &rx, window, cx);
             panel.update_items(items.clone(), direct_context(), None, cx);
             panel.present(window, cx);
             panel.search.update(cx, |input, cx| {

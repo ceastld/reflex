@@ -352,14 +352,13 @@ impl Workspace {
         }
         preview.verify(self.triggers.bindings())?;
         let mut targets = HashMap::new();
-        let mut bindings = Vec::new();
         // 临时编号不落盘，也不分配给任何动作。结束后到达的迟发事件无法执行已保存动作。
         let mut next = u64::MAX;
         for b in &preview.next {
             if !b.enabled {
                 continue;
             }
-            let mut spec = b.spec.clone();
+            let spec = &b.spec;
             if preview.ids.contains(&spec.id) {
                 if matches!(
                     spec.activation,
@@ -374,19 +373,21 @@ impl Workspace {
                     next -= 1;
                 }
                 targets.insert(next, spec.id);
-                spec.id = next;
                 next -= 1;
-            } else if !self.action_available(&b.action) {
-                continue;
             }
-            bindings.push(spec);
         }
         if targets.is_empty() {
             return Err("没有可以试按的启用项。".into());
         }
+        let (bindings, fallback_policy) = crate::service::listener_specs(
+            &preview.next,
+            |action| self.action_available(action),
+            &targets,
+        );
         omnitrigger_core::Engine::new(bindings.clone()).map_err(|e| e.to_string())?;
         if self.send(BackendCommand::SetTriggerConfiguration {
             bindings,
+            fallback_policy,
             excluded_applications: self.excluded_applications.saved().clone(),
         }) {
             self.home.trial = Some(Trial {

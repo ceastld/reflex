@@ -265,9 +265,9 @@ fn first_ready(items: &[PanelItem], visible: &[usize]) -> Option<usize> {
         .position(|&index| items[index].state == PanelState::Ready)
 }
 
-/// 首项是同名旧入口就等待明确选择，不越过它执行后面的其他动作。
+/// 首项需要用户明确选择时，不越过它执行后面的其他动作。
 fn automatic_choice(items: &[PanelItem], visible: &[usize]) -> Option<usize> {
-    first_ready(items, visible).filter(|&slot| items[visible[slot]].legacy_direct().is_none())
+    first_ready(items, visible).filter(|&slot| !items[visible[slot]].requires_choice(items))
 }
 
 fn ready_at(items: &[PanelItem], visible: &[usize], slot: usize) -> Option<u64> {
@@ -366,6 +366,8 @@ pub struct TriggerPanel {
     visible_items: Vec<usize>,
     /// 键盘选中项，元素为 `visible_items` 下标。
     selected: Option<usize>,
+    // 可用性刷新时，只有方向键明确选中的旧卡能保留回车目标。
+    selected_by_key: bool,
     // 刷新时若当前卡片被删除或改写，不能把回车交给相邻卡片或顶部按钮。
     selection_lost: bool,
     hovered: Option<u64>,
@@ -440,6 +442,7 @@ impl TriggerPanel {
             group: Group::All,
             visible_items,
             selected: None,
+            selected_by_key: false,
             selection_lost: false,
             hovered: None,
             tile_press: None,
@@ -478,6 +481,7 @@ impl TriggerPanel {
         self.query.clear();
         self.visible_items = filter_items(&self.items, self.group, "");
         self.selected = None;
+        self.selected_by_key = false;
         self.selection_lost = false;
         self.hovered = None;
         self.smooth_scroll.cancel("panel-items");
@@ -650,10 +654,12 @@ impl TriggerPanel {
         }
         self.visible_items = filter_items(&items, self.group, &self.query);
         self.selected = selected.filter(|_| same_opening).and_then(|binding| {
-            self.visible_items
-                .iter()
-                .position(|&index| &items[index].binding == binding)
+            self.visible_items.iter().position(|&index| {
+                let item = &items[index];
+                &item.binding == binding && (self.selected_by_key || !item.requires_choice(&items))
+            })
         });
+        self.selected_by_key &= self.selected.is_some();
         self.selection_lost |= selected.is_some() && self.selected.is_none();
         self.items = items;
         // 旧入口突然离线，回车也不能自动落到刚排上来的另一张卡片。
@@ -692,6 +698,7 @@ impl TriggerPanel {
         self.selection_lost = false;
         self.visible_items = filter_items(&self.items, self.group, &self.query);
         // 精确直连留给顶部按钮，旧调用不抢占默认回车，卡片编号与顺序不变。
+        self.selected_by_key = false;
         self.selected = if self.query.trim().is_empty() || self.exact_direct().is_some() {
             None
         } else {
@@ -791,6 +798,7 @@ impl TriggerPanel {
                 } else {
                     step(self.selected, self.visible_items.len(), direction)
                 };
+                self.selected_by_key = self.selected.is_some();
                 if let Some(slot) = self.selected {
                     self.smooth_scroll.cancel("panel-items");
                     self.scroll.scroll_to_item(slot);
@@ -1294,6 +1302,7 @@ impl TriggerPanel {
                     this.hovered = Some(id);
                     if this.exact_direct().is_none() {
                         this.selected = None;
+                        this.selected_by_key = false;
                     }
                     cx.notify();
                 } else if !*hovered && this.hovered == Some(id) && this.exact_direct().is_some() {
@@ -1387,8 +1396,8 @@ impl TriggerPanel {
         if let Some(action) = self.chosen_direct() {
             return self.direct_footer(base, action, window_hovered);
         }
-        if let Some(action) = self.manual_choice() {
-            return self.manual_footer(base, action);
+        if let Some(item) = self.manual_choice() {
+            return self.manual_footer(base, item);
         }
         if let Some(item) = self.active_item(window_hovered) {
             let ready = item.state == PanelState::Ready;

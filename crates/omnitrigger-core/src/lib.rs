@@ -34,6 +34,9 @@
 //! ```
 
 mod engine;
+mod fallback;
+#[cfg(test)]
+mod fallback_tests;
 mod gesture;
 mod model;
 mod mouse_dispatch_queue;
@@ -46,6 +49,7 @@ mod scene;
 mod wheel_input;
 
 pub use engine::Engine;
+pub use fallback::FallbackPolicy;
 pub use gesture::{
     GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN, GESTURE_DUPLICATE, GESTURE_MIN_LENGTH_PX,
     GESTURE_SHAPE_POINTS, GESTURE_START_MS, GESTURE_START_PX, GestureChoice, GestureDirection,

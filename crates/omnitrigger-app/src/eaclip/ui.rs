@@ -594,13 +594,16 @@ fn isolated_extension_ui() {
                         .simulate_eaclip_install(Err("缺少运行文件".into()));
                     v.eaclip_changing = true;
                     assert_eq!(v.eaclip_setup(), Some(Setup::Preparing));
+                    v.check_listener_fallback(false);
                     v.finish_eaclip(Err("连接失败".into()), cx);
                     assert_eq!(v.eaclip_setup(), Some(Setup::Repair));
+                    v.check_listener_fallback(false);
                     assert_eq!(v.eaclip_status.as_deref(), Some("连接失败"));
                     assert_eq!(v.wheel_cell, Some((1, 0)));
                     v.plugins
                         .simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
                     assert!(v.inline_eaclip_setup(cx).is_none());
+                    v.check_listener_fallback(true);
                     v.check_panel_direct_status();
                     for (index, verb) in [Verb::NewNote, Verb::SearchFavorites, Verb::OpenFavorites]
                         .into_iter()

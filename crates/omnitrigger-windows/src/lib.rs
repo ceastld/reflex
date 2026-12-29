@@ -350,6 +350,8 @@ pub enum BackendCommand {
     SetTriggerConfiguration {
         bindings: Vec<TriggerSpec>,
         excluded_applications: omnitrigger_core::ExcludedApplications,
+        /// 与本批绑定一起生效，不可用的专属入口仅用于阻止误触旧动作。
+        fallback_policy: omnitrigger_core::FallbackPolicy,
     },
     StartRecording,
     CancelRecording,

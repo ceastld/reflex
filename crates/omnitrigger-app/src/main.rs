@@ -1778,11 +1778,12 @@ impl Workspace {
             return;
         }
         self.bindings_need_sync = false;
-        let specs = self
+        let (specs, fallback_policy) = self
             .triggers
             .active_specs(|action| self.action_available(action));
         self.send(BackendCommand::SetTriggerConfiguration {
             bindings: specs,
+            fallback_policy,
             excluded_applications: self.excluded_applications.saved().clone(),
         });
     }
@@ -6515,6 +6516,7 @@ fn smoke_test(wheel_input_policy: WheelInputPolicy) -> Result<(), String> {
     }
     backend.send(BackendCommand::SetTriggerConfiguration {
         bindings: bindings.into_iter().map(|binding| binding.spec).collect(),
+        fallback_policy: Default::default(),
         excluded_applications: omnitrigger_core::ExcludedApplications::new(vec![
             "omnitrigger-hook-smoke-excluded.exe".into(),
         ])

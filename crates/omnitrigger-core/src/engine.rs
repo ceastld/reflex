@@ -81,6 +81,8 @@ enum Recognition {
 struct GestureSession {
     button: Button,
     candidates: PrefixOwners,
+    // 有其他可用手势时，保留按下时的受限形状，只参与比较，不能派发或单独认领按压。
+    blocked: PrefixOwners,
     /// 按下时位置未知则在首次移动时以该点为起点。
     tracker: Option<GestureTrace>,
     deadline_ms: u64,
@@ -97,6 +99,7 @@ struct PendingTapRestore {
 /// 默认组合要求当前按下集合与 held 完全一致；捕获集合模式须显式启用。
 pub struct Engine {
     bindings: Vec<TriggerSpec>,
+    guards: crate::fallback::Guards,
     excluded_applications: ExcludedApplications,
     pressed: BTreeMap<Button, PressState>,
     /// 一次物理按压在认领为末键后，直到释放都不能借给其他组合作前缀。
@@ -151,6 +154,7 @@ impl Engine {
     pub fn new(bindings: Vec<TriggerSpec>) -> Result<Self, RegistrationError> {
         let mut engine = Self {
             bindings: validate(bindings)?,
+            guards: Default::default(),
             excluded_applications: ExcludedApplications::default(),
             pressed: BTreeMap::new(),
             terminal_presses: BTreeSet::new(),
@@ -209,9 +213,33 @@ impl Engine {
         bindings: Vec<TriggerSpec>,
         excluded_applications: ExcludedApplications,
     ) -> Result<Decision, RegistrationError> {
-        let bindings = validate(bindings)?;
+        self.replace_with_fallback_policy(bindings, excluded_applications, Default::default())
+    }
+
+    /// 原子替换可执行规则与同组合的回退限制。两部分共用注册校验与总量上限。
+    pub fn replace_with_fallback_policy(
+        &mut self,
+        mut bindings: Vec<TriggerSpec>,
+        excluded_applications: ExcludedApplications,
+        mut policy: crate::FallbackPolicy,
+    ) -> Result<Decision, RegistrationError> {
+        let count = bindings.len();
+        // 失效项不能充当实际监听所需的引导层。先检查原始副本，不能对已规范化
+        // 的进程名再次去掉 .exe 后缀。
+        if !policy.unavailable.is_empty()
+            && bindings
+                .iter()
+                .any(|b| b.keyboard.matching.is_mouse_captured_leader())
+        {
+            validate(bindings.clone())?;
+        }
+        bindings.append(&mut policy.unavailable);
+        let mut bindings = validate(bindings)?;
+        policy.unavailable = bindings.split_off(count);
+        let guards = crate::fallback::Guards::compile(&bindings, policy);
         let decision = self.cancel();
         self.bindings = bindings;
+        self.guards = guards;
         self.excluded_applications = excluded_applications;
         self.compile_process_scopes();
         Ok(decision)
@@ -283,13 +311,16 @@ impl Engine {
     }
 
     pub fn needs_pointer_context(&self) -> bool {
-        self.bindings
-            .iter()
-            .any(|binding| !binding.pointer_scope.is_global())
+        self.guards.needs_pointer()
+            || self
+                .bindings
+                .iter()
+                .any(|binding| !binding.pointer_scope.is_global())
     }
 
     pub fn needs_process_context(&self) -> bool {
         !self.excluded_applications.names().is_empty()
+            || self.guards.needs_process()
             || self.bindings.iter().any(|binding| {
                 !binding.process_scope.is_global()
                     || !binding.keyboard.tap_scope.is_global()
@@ -315,15 +346,16 @@ impl Engine {
     }
 
     pub fn needs_shell_context(&self) -> bool {
-        self.bindings.iter().any(|binding| {
-            binding.process_scope.needs_role()
-                || binding.keyboard.tap_scope.needs_role()
-                || binding
-                    .keyboard
-                    .retained_prefix
-                    .as_ref()
-                    .is_some_and(|policy| policy.capture_scope.needs_role())
-        })
+        self.guards.needs_role()
+            || self.bindings.iter().any(|binding| {
+                binding.process_scope.needs_role()
+                    || binding.keyboard.tap_scope.needs_role()
+                    || binding
+                        .keyboard
+                        .retained_prefix
+                        .as_ref()
+                        .is_some_and(|policy| policy.capture_scope.needs_role())
+            })
     }
 
     fn compile_process_scopes(&mut self) {
@@ -396,6 +428,12 @@ impl Engine {
     }
 
     fn refresh_active_bindings(&mut self) {
+        self.guards.update(
+            self.process_name.as_deref(),
+            self.window_role,
+            self.pointer_process.as_deref(),
+            self.pointer_role,
+        );
         if !self.foreground_allows_triggers() {
             self.active_bindings.clear();
             self.retained_starters.clear();
@@ -827,8 +865,8 @@ impl Engine {
         };
         // 固定容量的前 KEPT 名，按相似度从高到低，同分按候选排序。
         let mut best: [Option<(u16, Key, u64, crate::GestureShape)>; KEPT] = [None; KEPT];
-        for (index, binding) in self.bindings.iter().enumerate() {
-            if !gesture.candidates.contains(index) {
+        for (index, binding) in self.bindings.iter().chain(self.guards.specs()).enumerate() {
+            if !gesture.candidates.contains(index) && !gesture.blocked.contains(index) {
                 continue;
             }
             let Activation::Gesture { shape, .. } = binding.activation else {
@@ -884,6 +922,12 @@ impl Engine {
                         && same(other)
                         && (other.1, other_position) < (entry.1, position)
                 });
+            // 最高分或近似并列的形状被保护时，不能把这次轨迹改派给较弱候选。
+            // 同形但作用域更具体的可用规则仍能按原优先级取胜。
+            let (_, _, index) = entry.1;
+            if !superseded && gesture.blocked.contains(index) {
+                return Recognition::None;
+            }
             if !superseded && len < kept.len() {
                 kept[len] = (entry.2, entry.0);
                 len += 1;
@@ -1122,6 +1166,7 @@ impl Engine {
                 _ => None,
             });
         let mut gesture_candidates = PrefixOwners::default();
+        let mut blocked = PrefixOwners::default();
         if drag.is_none() && matches!(button, Button::Mouse(_)) {
             // 各应用范围的手势同时参与：松开时同一路径按候选顺序取最具体的范围。
             for &index in &self.active_bindings {
@@ -1129,9 +1174,18 @@ impl Engine {
                 if matches!(binding.activation, Activation::Gesture { button: terminal, .. } if terminal == button)
                     && self.prefix_allows_binding(index)
                     && self.binding_held_matches(binding)
-                    && self.conditions_match(binding)
+                    && self.in_region(binding)
                 {
-                    gesture_candidates.insert(index);
+                    for i in self
+                        .guards
+                        .matching(binding.id, self.pointer_position, &self.screens)
+                    {
+                        blocked.insert(index);
+                        blocked.insert(self.bindings.len() + i);
+                    }
+                    if !blocked.contains(index) {
+                        gesture_candidates.insert(index);
+                    }
                 }
             }
         }
@@ -1167,6 +1221,7 @@ impl Engine {
             self.gesture = gesture.then(|| GestureSession {
                 button,
                 candidates: gesture_candidates,
+                blocked,
                 tracker: self.pointer_position.map(GestureTrace::new),
                 deadline_ms: self
                     .now_ms
@@ -1636,17 +1691,25 @@ impl Engine {
                 .all(|key| *key == leader || self.captured_presses.contains_key(key))
     }
 
-    fn conditions_match(&self, binding: &TriggerSpec) -> bool {
+    fn in_region(&self, binding: &TriggerSpec) -> bool {
         binding
             .conditions
             .iter()
             .all(|condition| condition.matches(self.pointer_position, &self.screens))
     }
 
+    fn conditions_match(&self, binding: &TriggerSpec) -> bool {
+        self.in_region(binding)
+            && !self
+                .guards
+                .blocks(binding.id, self.pointer_position, &self.screens)
+    }
+
     fn binding_keeps_wheel_remainder(&self, id: u64) -> bool {
         self.candidates().any(|binding| {
             binding.id == id
                 && (!binding.conditions.is_empty()
+                    || self.guards.tracks_pointer(binding.id)
                     || !binding.pointer_scope.is_global()
                     || binding.keyboard.matching.is_mouse_rule()
                     || binding.keyboard.prefix().is_some())
