@@ -9,17 +9,7 @@ impl PanelItem {
     /// 只在同屏有直连结果时区分旧入口。卡片名称、搜索词和动作参数都不能证明来源。
     pub(super) fn source_label(&self, direct: Option<PanelDirect>) -> Option<&'static str> {
         direct?;
-        match &self.binding.action {
-            ActionSpec::External(action) if crate::legacy_wheel::quicker_launcher(action) => {
-                Some("Quicker")
-            }
-            ActionSpec::External(_) => Some("外部动作"),
-            ActionSpec::Invoke(_) if crate::legacy_wheel::product_clip(&self.binding.action) => {
-                Some("旧动作包")
-            }
-            ActionSpec::Invoke(_) => Some("动作包"),
-            _ => None,
-        }
+        crate::legacy_wheel::source_label(&self.binding.action)
     }
 
     pub(super) fn source_hint(&self, label: &str) -> String {

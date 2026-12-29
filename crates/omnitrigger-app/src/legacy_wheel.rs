@@ -11,6 +11,17 @@ pub(crate) fn quicker_launcher(entry: &ExternalAction) -> bool {
         })
 }
 
+/// 轮盘和面板只展示已知类别，不拼接自由填写的来源、可执行文件路径或参数。
+pub(crate) fn source_label(action: &ActionSpec) -> Option<&'static str> {
+    match action {
+        ActionSpec::External(entry) if quicker_launcher(entry) => Some("Quicker"),
+        ActionSpec::External(_) => Some("外部动作"),
+        ActionSpec::Invoke(_) if product_clip(action) => Some("旧动作包"),
+        ActionSpec::Invoke(_) => Some("动作包"),
+        _ => None,
+    }
+}
+
 pub(crate) fn legacy_id(action: &ActionSpec) -> Option<uuid::Uuid> {
     let ActionSpec::External(entry) = action else {
         return None;
@@ -39,10 +50,20 @@ pub(crate) fn product_clip(action: &ActionSpec) -> bool {
                 && call.input.get("profile").is_none_or(|p| p == "product"))
 }
 
+/// 来源展示可以识别带参数的启动器，建议更换则只接受名称和调用格式都匹配的旧格。
+pub(crate) fn quicker_history(slot: &WheelSlot) -> Option<Verb> {
+    let verb = match slot.label.as_str() {
+        "文件菜单" => Verb::FileMenu,
+        "剪贴板" => Verb::ClipToggle,
+        _ => return None,
+    };
+    legacy_id(&slot.action).map(|_| verb)
+}
+
 pub(crate) fn recognize(slot: &WheelSlot) -> Option<Verb> {
-    match slot.label.as_str() {
-        "文件菜单" if legacy_id(&slot.action).is_some() => Some(Verb::FileMenu),
-        "剪贴板" if product_clip(&slot.action) => Some(Verb::ClipToggle),
-        _ => None,
+    if slot.label == "剪贴板" && product_clip(&slot.action) {
+        Some(Verb::ClipToggle)
+    } else {
+        quicker_history(slot)
     }
 }

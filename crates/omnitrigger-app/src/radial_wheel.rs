@@ -20,6 +20,8 @@ use crate::{
     wheels::{WheelAccent, WheelDefinition, WheelPosition},
 };
 
+mod source;
+
 pub const WHEEL_SIZE: f32 = 520.;
 const CENTER: f32 = WHEEL_SIZE / 2.;
 const ORBIT_RADIUS: f32 = 169.;
@@ -430,6 +432,7 @@ fn window_hwnd(window: &Window) -> Option<isize> {
 
 pub struct RadialWheel {
     definition: Option<WheelDefinition>,
+    test_data: bool,
     generation: u64,
     states: Vec<Option<String>>,
     requests: SyncSender<WheelRequest>,
@@ -458,6 +461,7 @@ impl RadialWheel {
         });
         Self {
             definition: None,
+            test_data: false,
             generation: 0,
             states: Vec::new(),
             requests,
@@ -478,6 +482,7 @@ impl RadialWheel {
         definition: WheelDefinition,
         generation: u64,
         states: Vec<Option<String>>,
+        test_data: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -485,6 +490,7 @@ impl RadialWheel {
             "轮盘布局无效：均分布局需要 1–8 个动作，显式布局最多 48 个且位置不能重复。".into()
         });
         self.definition = Some(definition);
+        self.test_data = test_data;
         self.generation = generation;
         self.states = states;
         self.selected = None;
@@ -853,18 +859,25 @@ impl RadialWheel {
             )
     }
 
-    /// 中心安全区：未选中时显示轮盘名称，选中后显示编号、动作名与确认方式。
+    /// 取已经按目标窗口和场景解析的那一格，避免同名动作显示了其他布局的来源。
+    fn selected_entry(&self) -> Option<(usize, &crate::wheels::WheelSlot)> {
+        let slot = self.selected.filter(|&slot| slot < self.count())?;
+        Some((slot, self.definition.as_ref()?.slots.get(slot)?))
+    }
+
     fn hub(&self, center: f32) -> Div {
-        let slot = self.selected.filter(|&slot| slot < self.count());
+        let selected = self.selected_entry();
+        let slot = selected.map(|(slot, _)| slot);
         let tone = slot.map_or(self.color(), |slot| self.tone(slot));
         let dragging = self.drag_origin.is_some();
-        let (caption, title, hint) = match slot {
-            Some(slot) => (
-                format!("{:02}", slot + 1),
-                self.definition
-                    .as_ref()
-                    .map(|definition| definition.slots[slot].label.clone())
-                    .unwrap_or_default(),
+        let (caption, title, hint) = match selected {
+            Some((slot, entry)) => (
+                format!(
+                    "{:02} · {}",
+                    slot + 1,
+                    source::label(&entry.action, self.test_data)
+                ),
+                entry.label.clone(),
                 if self.unavailable(slot).is_some() {
                     "暂不可用"
                 } else if dragging {
@@ -911,10 +924,10 @@ impl RadialWheel {
             .gap(px(3.))
             .child(
                 div()
-                    .font_family(theme::MONO_FONT)
                     .font_weight(FontWeight::BOLD)
-                    .text_size(px(if slot.is_some() { 22. } else { 10. }))
-                    .line_height(px(if slot.is_some() { 24. } else { 12. }))
+                    .text_size(px(if slot.is_some() { 12.5 } else { 10. }))
+                    .line_height(px(if slot.is_some() { 18. } else { 12. }))
+                    .whitespace_nowrap()
                     .text_color(theme::hsla(tone, if slot.is_some() { 1. } else { 0.8 }))
                     .child(caption),
             )
@@ -924,16 +937,16 @@ impl RadialWheel {
                     .line_clamp(2)
                     .text_ellipsis()
                     .text_center()
-                    .text_size(px(12.))
-                    .line_height(px(15.))
+                    .text_size(px(if slot.is_some() { 14. } else { 12. }))
+                    .line_height(px(if slot.is_some() { 18. } else { 15. }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme::TEXT))
                     .child(title),
             )
             .child(
                 div()
-                    .text_size(px(9.5))
-                    .text_color(rgb(theme::TEXT_DIM))
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme::TEXT_SOFT))
                     .child(hint),
             )
     }

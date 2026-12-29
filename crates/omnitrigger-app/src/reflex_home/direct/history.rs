@@ -9,6 +9,8 @@ use gpui::{point, FontWeight};
 
 #[cfg(test)]
 mod independent_tests;
+#[cfg(test)]
+mod quicker_tests;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -17,6 +19,7 @@ mod tests;
 struct Row {
     clips: usize,
     menus: usize,
+    external_clip: bool,
     with_clip: bool,
     with_menu: bool,
 }
@@ -62,6 +65,11 @@ impl Choice {
             let row = &mut rows[cell.row(layouts)];
             if cell.verb == Verb::ClipToggle {
                 row.clips += 1;
+                let slots = match cell.layout {
+                    0 => &plan.source.slots,
+                    n => &plan.source.app_overrides[n - 1].slots,
+                };
+                row.external_clip = matches!(slots[cell.index].action, ActionSpec::External(_));
             } else {
                 row.menus += 1;
             }
@@ -75,8 +83,16 @@ impl Choice {
             pending,
             rows,
         };
-        choice.choose_pairs(None);
+        // 新旧来源分布在不同布局时，由用户明确选择，不自动成对勾选。
+        if !choice.mixed_clipboards() {
+            choice.choose_pairs(None);
+        }
         choice
+    }
+
+    fn mixed_clipboards(&self) -> bool {
+        self.rows.iter().any(|r| r.external_clip)
+            && self.rows.iter().any(|r| r.clips > 0 && !r.external_clip)
     }
 
     // 快选重置为成对的普通布局，不隐含勾选单项、场景或 Chrome 新增格。
@@ -230,7 +246,14 @@ impl Choice {
         } else {
             ""
         };
-        format!("{layout}{scene}")
+        let source = if self.rows[index].external_clip {
+            " · Quicker 剪贴板"
+        } else if self.rows[index].clips > 0 && self.mixed_clipboards() {
+            " · 旧动作包"
+        } else {
+            ""
+        };
+        format!("{layout}{scene}{source}")
     }
 }
 
@@ -357,7 +380,7 @@ impl Workspace {
                     ),
             )
             .child(detail_line(
-                format!("仅替换 {names} 的普通格。不沿用旧数据目录参数，文件菜单会附带选中路径。"),
+                format!("仅替换 {names} 的普通格。不迁移旧数据，文件菜单会附带选中路径。"),
                 theme::TEXT_SOFT,
             ))
     }
@@ -477,7 +500,7 @@ impl Workspace {
             },
         ));
         let title = format!("「{}」文件菜单与剪贴板", choice.plan.source.name);
-        let notice = "改用日常 EaClip，不沿用旧数据目录参数。文件菜单会附带资源管理器或 Windows 原生桌面上的选中路径。";
+        let notice = "改用日常 EaClip，不沿用原调用参数或迁移旧数据。文件菜单会附带资源管理器或 Windows 原生桌面上的选中路径。";
         div()
             .flex_none()
             .flex()

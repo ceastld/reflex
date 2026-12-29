@@ -162,7 +162,7 @@ impl Workspace {
                     reason
                 } else if matches!(note, Some("同名" | "近似")) {
                     format!(
-                        "原布局中有同名或近似名称的动作。勾选会另占空格，原动作保留。{}",
+                        "已有同名或近似动作。勾选会另占空格，要替换请点原格。{}",
                         choice.hint
                     )
                 } else {

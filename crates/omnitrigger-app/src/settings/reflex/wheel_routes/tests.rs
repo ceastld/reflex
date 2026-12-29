@@ -48,6 +48,54 @@ fn check(config: &Path, request: Request, save: bool) -> Result<Preview, Rejecti
 }
 
 #[test]
+fn chrome_quicker_pair_replaces_in_place_and_never_exposes_old_commands() {
+    let (_dir, path, add) = fixture();
+    let mut wheel = Wheels::load(&path).unwrap().wheels.remove(0);
+    for (i, name) in ["文件菜单", "剪贴板"].into_iter().enumerate() {
+        let slot = &mut wheel.app_overrides[0].slots[i];
+        slot.label = name.into();
+        slot.action = ActionSpec::External(crate::external_action::ExternalAction {
+            provider: "Quicker".into(),
+            command: crate::execution::CommandAction {
+                program: r"C:\Private Tools\QuickerStarter.exe".into(),
+                args: vec![format!(
+                    "quicker:runaction:22345678-1234-4abc-8def-0123456789a{i}"
+                )],
+                working_directory: None,
+            },
+            disabled_reason: None,
+        });
+    }
+    let file = path.with_file_name("wheels.json");
+    let text = json!({"version":6,"wheels":[wheel]}).to_string();
+    fs::write(&file, &text).unwrap();
+    let catalog = list(&path, &wheel.id).unwrap();
+    assert!(!catalog.to_string().contains("Private Tools"));
+    assert!(!catalog.to_string().contains("22345678-"));
+    let changes = catalog["items"].as_array().unwrap().clone();
+    assert_eq!(changes.len(), 2);
+    assert!(changes
+        .iter()
+        .all(|item| item["wheel_route"]["operation"] == "replace"));
+    let mut request = Request {
+        title: "Chrome 文件菜单与剪贴板".into(),
+        base: Some(catalog["base"].as_str().unwrap().into()),
+        changes,
+    };
+    let preview = check(&path, request.clone(), false).unwrap();
+    let change = preview.routes.unwrap();
+    assert_eq!(change.before, wheel);
+    for (i, verb) in [Verb::FileMenu, Verb::ClipToggle].into_iter().enumerate() {
+        wheel.app_overrides[0].slots[i].action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+    }
+    assert_eq!(change.after, wheel);
+    request.changes = add.changes;
+    assert!(check(&path, request, true).is_err());
+    assert!(pending(&path, false).unwrap().is_none());
+    assert_eq!(fs::read_to_string(file).unwrap(), text);
+}
+
+#[test]
 fn editing_a_layout_is_local_even_when_available_note_choices_cannot_be_resolved() {
     let (_dir, path, _) = fixture();
     let mut wheel = Wheels::load(&path).unwrap().wheels.remove(0);

@@ -9,6 +9,7 @@ use gpui::{div, prelude::*, px, Context, Div};
 mod chrome;
 mod common;
 mod history;
+mod history_sources;
 mod layout;
 mod retire;
 mod route_review;
@@ -55,23 +56,27 @@ impl Plan {
         if !product_clip(old) {
             return None;
         }
-        Self::scan(wheel, Some(old)).filter(|plan| plan.clips > 0)
+        Self::scan(wheel, Some(old), false).filter(|plan| plan.clips > 0)
     }
 
     // 日常轮盘可以只剩一种动作。多份剪贴板输入只排除剪贴板，菜单仍单独核对。
     fn independent(wheel: &WheelDefinition) -> Option<Self> {
-        let mut sources = wheel.slots.iter()
-            .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
+        let mut sources = history_sources::slots(wheel)
             .filter(|slot| slot.label == "剪贴板" && matches!(&slot.action,
                 ActionSpec::Invoke(call) if call.package_id == "examples.n10-rust" && call.action_id == "toggle"))
             .map(|slot| &slot.action);
         let old = sources
             .next()
             .filter(|s| product_clip(s) && sources.all(|other| other == *s));
-        Self::scan(wheel, old)
+        Self::scan(wheel, old, true)
     }
 
-    fn scan(wheel: &WheelDefinition, old: Option<&ActionSpec>) -> Option<Self> {
+    fn scan(wheel: &WheelDefinition, old: Option<&ActionSpec>, independent: bool) -> Option<Self> {
+        let external = if independent {
+            history_sources::clipboard(wheel)
+        } else {
+            None
+        };
         let mut cells = Vec::new();
         let mut menu = None;
         let mut ambiguous = false;
@@ -79,11 +84,16 @@ impl Plan {
             .chain(wheel.app_overrides.iter().map(|app| &app.slots))
             .enumerate()
         {
+            let clip = if independent {
+                history_sources::for_layout(slots, old, external)
+            } else {
+                old
+            };
             for (index, slot) in slots.iter().enumerate() {
                 let Some(verb) = recognize(slot) else {
                     continue;
                 };
-                if verb == Verb::ClipToggle && Some(&slot.action) != old {
+                if verb == Verb::ClipToggle && Some(&slot.action) != clip {
                     continue;
                 }
                 if verb == Verb::FileMenu {
@@ -98,7 +108,9 @@ impl Plan {
                 });
             }
         }
-        if ambiguous {
+        if ambiguous
+            || menu.is_some_and(|source| history_sources::shares_clipboard_id(wheel, source))
+        {
             cells.retain(|cell| cell.verb != Verb::FileMenu);
         }
         let clips = cells

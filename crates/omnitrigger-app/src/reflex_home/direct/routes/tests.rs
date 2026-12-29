@@ -79,6 +79,43 @@ fn legacy(label: &str, id: u8) -> WheelSlot {
     slot(label, ActionSpec::External(entry))
 }
 
+#[test]
+fn quicker_clipboard_routes_use_exact_positions_and_refuse_ambiguous_or_stale_calls() {
+    let mut source = source();
+    source.slots[0].action = legacy("剪贴板", 7).action;
+    source
+        .copy_layout_to_application(None, "Editor.EXE")
+        .unwrap();
+    let bindings = trigger(&source);
+    let none = ExcludedApplications::default();
+    let entries = list(&source, &bindings, &none);
+    assert_eq!(entries.len(), 4);
+    let change = plan(&source, &bindings, &none, &entries[2..3]).unwrap();
+    let mut expected = source.clone();
+    expected.app_overrides[0].slots[0].action = plugin(Verb::ClipToggle);
+    assert_eq!(change.after, expected);
+    assert_eq!(change.rows[0].label, "剪贴板");
+    assert_eq!(change.rows[0].process.as_deref(), Some("Editor.EXE"));
+    let blocked = ExcludedApplications::new(vec!["editor".into()]).unwrap();
+    assert_eq!(list(&source, &bindings, &blocked), entries[..2]);
+    assert!(plan(&source, &bindings, &blocked, &entries[2..3]).is_err());
+    let mut hidden = slot("其他名称", plugin(Verb::ClipToggle));
+    hidden.scene = Some("work".into());
+    hidden.position = source.slots[1].position;
+    source.app_overrides[0].slots.push(hidden);
+    assert!(!list(&source, &bindings, &none).contains(&entries[2]));
+    assert!(plan(&source, &bindings, &none, &entries).is_err());
+    source.app_overrides[0].slots.pop();
+    source.app_overrides[0].slots[0].action = legacy("剪贴板", 8).action;
+    assert_eq!(
+        list(&source, &bindings, &none),
+        [entries[1].clone(), entries[3].clone()]
+    );
+    source.app_overrides.clear();
+    source.slots[0].action = source.slots[1].action.clone();
+    assert!(list(&source, &bindings, &none).is_empty());
+}
+
 fn common() -> WheelDefinition {
     let mut wheel = Wheels::default().wheels.remove(0);
     wheel.slots = vec![

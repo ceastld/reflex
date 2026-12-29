@@ -1584,6 +1584,9 @@ impl Workspace {
             ActionSpec::External(_) if change.verb == crate::eaclip::Verb::FileMenu => {
                 "替换后直接打开 EaClip 文件菜单，原外部命令和参数不再使用。"
             }
+            ActionSpec::External(_) if change.verb.is_clipboard() => {
+                "替换后改用 EaClip 剪贴板，不再调用原 Quicker 命令。"
+            }
             _ => return div(),
         };
         let destination = match (self.test_data, change.verb) {

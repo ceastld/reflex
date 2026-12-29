@@ -2019,7 +2019,7 @@ impl Workspace {
         let wheel_id = id.to_string();
         self.active_wheel = Some(wheel);
         let result = window.update(cx, |view, window, cx| {
-            view.present(definition, generation, states, window, cx);
+            view.present(definition, generation, states, self.test_data, window, cx);
             if let Some(drag) = placement {
                 view.begin_drag(
                     drag.origin,

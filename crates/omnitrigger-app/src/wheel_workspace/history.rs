@@ -1,4 +1,4 @@
-//! 在原格核对旧程序、动作包和外部菜单。确认后才替换明确选择的格子。
+//! 在原格核对旧程序、动作包和外部调用。确认后才替换明确选择的格子。
 use super::{
     editor_slot_key,
     replacements::{matching_cells, Cell},
@@ -34,6 +34,11 @@ pub(crate) struct Change {
 
 const CHANGED: &str = "格子或布局已变化，请重新选择要更换的动作。";
 
+fn legacy_replacement(source: &WheelSlot, verb: Verb) -> bool {
+    recognize(source)
+        .is_some_and(|old| old == verb || (old == Verb::ClipToggle && verb.is_clipboard()))
+}
+
 impl Change {
     fn new(
         wheel: &WheelDefinition,
@@ -55,9 +60,7 @@ impl Change {
         // 沿用格没有属于当前场景的原始槽位，只能在本场景新增覆盖。
         if !change.inherited() {
             if let Some(primary) = editor_slot_key(wheel, change.scope.as_ref(), &change.source) {
-                let legacy = recognize(&change.source).is_some_and(|old| {
-                    old == verb || (old == Verb::ClipToggle && verb.is_clipboard())
-                });
+                let legacy = legacy_replacement(&change.source, verb);
                 change.others = matching_cells(wheel, &change.source.action)
                     .filter(|cell| {
                         !legacy
@@ -214,13 +217,10 @@ impl Workspace {
         if !self.wheel_replacing {
             return true;
         }
-        let supported = if verb == Verb::FileMenu {
-            !self.test_data && recognize(source) == Some(verb)
-        } else {
-            matches!(
-                source.action,
-                ActionSpec::Invoke(_) | ActionSpec::Command(_)
-            )
+        let supported = match &source.action {
+            ActionSpec::External(_) => !self.test_data && legacy_replacement(source, verb),
+            ActionSpec::Invoke(_) | ActionSpec::Command(_) => verb != Verb::FileMenu,
+            _ => false,
         };
         if !supported {
             return false;
