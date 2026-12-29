@@ -169,6 +169,7 @@ fn combined_picks_limit_counts_only_checked_cells() {
     let change = collections(&wheel, &bindings);
     let mut extra = change.extras(&bindings, &none);
     assert_eq!(extra.rows.len(), 17);
+    assert!(change.quick_picks(extra.clone()).is_none());
     extra.selected.extend(0..16);
     let mut picks = Picks {
         extra: Some(extra),
@@ -183,4 +184,130 @@ fn combined_picks_limit_counts_only_checked_cells() {
         change.picked(&picks, &bindings, &none).unwrap().rows.len(),
         32
     );
+    wheel.app_overrides.pop();
+    let exact = collections(&wheel, &bindings);
+    let quick = exact.quick_picks(exact.extras(&bindings, &none)).unwrap();
+    assert_eq!(
+        exact.picked(&quick, &bindings, &none).unwrap().counts(),
+        (32, 0, 0)
+    );
+}
+
+#[test]
+fn quick_picks_use_only_confirmable_replacements_and_can_focus_one_exact_layout() {
+    let mut wheel = collection_and_extras();
+    // Chrome 只有设置菜单，云笔记在另一个应用。
+    let (first, rest) = wheel.app_overrides.split_at_mut(1);
+    std::mem::swap(&mut first[0].slots[5], &mut rest[2].slots[5]);
+    let bindings = trigger(&wheel);
+    let none = ExcludedApplications::default();
+    let change = collections(&wheel, &bindings);
+    let extra = change.extras(&bindings, &none);
+    let all = change.quick_picks(extra.clone()).unwrap();
+    assert_eq!(all.selected_rows(&change.rows).len(), 11);
+    assert_eq!(all.extra.as_ref().unwrap().selected.len(), 11);
+    let saved = change.picked(&all, &bindings, &none).unwrap();
+    assert_eq!(saved.counts(), (22, 0, 0));
+    assert!(!saved
+        .rows
+        .iter()
+        .any(|r| r.route == Route::EaClip(Verb::CollectCopy)));
+    let desktop = &saved.after.app_overrides[1].slots;
+    assert_eq!(desktop[0].action, plugin(Verb::SaveSelectedFiles));
+    assert_eq!(desktop[1].action, plugin(Verb::SaveTypedLink));
+    assert_eq!(desktop[6], wheel.app_overrides[1].slots[6]);
+    assert!(change.quick_layout(&all, Some("chrome.exe")).is_none());
+    let mut chrome = change.quick_layout(&all, Some("Chrome.EXE")).unwrap();
+    assert_eq!(chrome.alternatives, all.alternatives);
+    let mut expected = wheel.clone();
+    let slots = &mut expected.app_overrides[0].slots;
+    slots[0].action = plugin(Verb::CollectSelection);
+    slots[1].label = Verb::SavePageLink.wheel_label().into();
+    slots[1].action = plugin(Verb::SavePageLink);
+    slots[4].label = "编辑轮盘".into();
+    slots[4].action = ActionSpec::EditWheel {};
+    let saved = change.picked(&chrome, &bindings, &none).unwrap();
+    assert_eq!(saved.counts(), (3, 0, 0));
+    assert_eq!(saved.after, expected);
+    chrome.extra.as_mut().unwrap().selected.clear();
+    chrome.skipped.clear();
+    assert_eq!(
+        change.picked(&chrome, &bindings, &none).unwrap().counts(),
+        (11, 0, 0)
+    );
+
+    // 即使上一次选择手动切换至清空，也不能预选清空。
+    let mut switched = extra;
+    let page = switched.alternate_page.unwrap().0;
+    switched.switch_page(page);
+    switched.selected.extend(0..switched.rows.len());
+    let picks = change.quick_picks(switched).unwrap();
+    assert_eq!(
+        change.picked(&picks, &bindings, &none).unwrap().counts(),
+        (21, 0, 0)
+    );
+}
+
+#[test]
+fn quick_picks_skip_missing_copy_alternatives_without_expanding_scope() {
+    let mut wheel = collection_and_extras();
+    let mut hidden = slot("已有只读", plugin(Verb::CollectSelection));
+    hidden.scene = Some("work".into());
+    hidden.position = wheel.slots[2].position;
+    wheel.slots.push(hidden);
+    let bindings = trigger(&wheel);
+    let none = ExcludedApplications::default();
+    let all = collections(&wheel, &bindings);
+    let entry = all
+        .rows
+        .iter()
+        .find(|r| r.process.is_none() && r.route == Route::EaClip(Verb::CollectCopy))
+        .unwrap();
+    let only = plan(&wheel, &bindings, &none, &[entry.entry(&wheel.id)]).unwrap();
+    let picks = only.quick_picks(only.extras(&bindings, &none)).unwrap();
+    assert!(picks.selected_rows(&only.rows).is_empty());
+    assert!(only.quick_layout(&picks, Some("@desktop")).is_none());
+    let common = only.quick_layout(&picks, None).unwrap();
+    let saved = only.picked(&common, &bindings, &none).unwrap();
+    assert_eq!(saved.counts(), (2, 0, 0));
+    assert_eq!(saved.after.slots[0], wheel.slots[0]);
+    assert_eq!(saved.after.app_overrides, wheel.app_overrides);
+}
+
+#[test]
+fn quick_picks_require_a_unique_enabled_quicker_call_at_the_full_original_position() {
+    let wheel = source();
+    let bindings = trigger(&wheel);
+    let none = ExcludedApplications::default();
+    let mut change = plan(&wheel, &bindings, &none, &list(&wheel, &bindings, &none)).unwrap();
+    let extra = change.extras(&bindings, &none);
+    let picks = change.quick_picks(extra.clone()).unwrap();
+    assert_eq!(picks.skipped, BTreeSet::from([0])); // 旧动作包
+    assert_eq!(
+        change.picked(&picks, &bindings, &none).unwrap().counts(),
+        (1, 0, 0)
+    );
+    for mutation in 0..7 {
+        change.before.clone_from(&wheel);
+        let slots = &mut change.before.slots;
+        let slot = &mut slots[1];
+        let ActionSpec::External(call) = &mut slot.action else {
+            panic!()
+        };
+        match mutation {
+            0 => call.disabled_reason = Some("停用".into()),
+            1 => call.command.args.push("额外参数".into()),
+            2 => call.provider = "其他".into(),
+            3 => slot.label.push(' '),
+            4 => slot.position.as_mut().unwrap().half_step ^= true,
+            5 => slot.scene = Some("work".into()),
+            _ => {
+                let mut shadow = slot.clone();
+                shadow.scene = Some("work".into());
+                shadow.label = "同位".into();
+                slots.push(shadow);
+            }
+        }
+        assert!(change.quick_picks(extra.clone()).is_none());
+    }
 }

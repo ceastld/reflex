@@ -2,7 +2,15 @@ use super::*;
 use routes::Route;
 use std::collections::BTreeSet;
 
-fn expected(before: &Wheels, clear_page: bool) -> Wheels {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Case {
+    Manual,
+    ClearPage,
+    Quick,
+    Chrome,
+}
+
+fn expected(before: &Wheels, case: Case) -> Wheels {
     let mut result = before.clone();
     let wheel = &mut result.wheels[0];
     for (process, slots) in std::iter::once((None, &mut wheel.slots)).chain(
@@ -11,6 +19,9 @@ fn expected(before: &Wheels, clear_page: bool) -> Wheels {
             .iter_mut()
             .map(|app| (Some(app.process.as_str()), &mut app.slots)),
     ) {
+        if case == Case::Chrome && process != Some("Chrome.EXE") {
+            continue;
+        }
         let desktop = process == Some("@desktop");
         for slot in slots.iter_mut() {
             let verb = match slot.label.as_str() {
@@ -18,7 +29,7 @@ fn expected(before: &Wheels, clear_page: bool) -> Wheels {
                 "选中收藏" => Verb::CollectSelection,
                 "网页收藏" if process == Some("Chrome.EXE") => Verb::SavePageLink,
                 "网页收藏" if !desktop => Verb::SaveSelectedLink,
-                "网页收藏" if !clear_page => Verb::SaveTypedLink,
+                "网页收藏" if case != Case::ClearPage => Verb::SaveTypedLink,
                 "云笔记" => Verb::OpenFavorites,
                 "设置菜单" => {
                     slot.action = ActionSpec::EditWheel {};
@@ -30,7 +41,7 @@ fn expected(before: &Wheels, clear_page: bool) -> Wheels {
             slot.label = verb.wheel_label().into();
             slot.action = direct(verb);
         }
-        if desktop && clear_page {
+        if desktop && case == Case::ClearPage {
             slots.retain(|slot| slot.label != "网页收藏");
         }
     }
@@ -38,6 +49,91 @@ fn expected(before: &Wheels, clear_page: bool) -> Wheels {
 }
 
 impl Workspace {
+    fn check_quick_picks(&mut self, change: &Rc<Change>, cx: &mut Context<Self>) {
+        // 退回时连原来单独勾选的清空也应恢复，预选本身不能沿用这次清空。
+        let initial = self.home.route_picks.clone();
+        self.toggle_routes(change, &initial, &[0], cx);
+        self.show_route_extras(change, &self.home.route_picks.clone(), cx);
+        let shown = self.home.route_picks.clone();
+        let page = shown.extra.as_ref().unwrap().alternate_page.unwrap().0;
+        self.switch_route_page(change, &shown, page, cx);
+        self.toggle_route_extras(change, &self.home.route_picks.clone(), &[page], cx);
+        let previous = self.home.route_picks.clone();
+        assert_eq!(
+            routes::Row::counts(previous.all_selected(&change.rows)),
+            (10, 0, 1)
+        );
+        self.quick_route_review(change, &previous, Some(None), cx);
+        assert!(self.home.route_previous.is_none());
+        assert_eq!(self.home.route_picks, previous);
+
+        self.quick_route_review(change, &previous, None, cx);
+        let quick = self.home.route_picks.clone();
+        assert_eq!(self.home.route_previous.as_ref(), Some(&previous));
+        assert_eq!(self.home.route_quick.as_ref(), Some(&quick));
+        let effective = change.effective_rows(&quick);
+        let rows = quick.all_selected(&effective);
+        assert_eq!(routes::Row::counts(rows.iter().copied()), (22, 0, 0));
+        let count = |verb| {
+            rows.iter()
+                .filter(|row| row.route == Route::EaClip(verb))
+                .count()
+        };
+        assert_eq!(count(Verb::CollectSelection), 5);
+        assert_eq!(count(Verb::SaveSelectedFiles), 1);
+        assert_eq!(count(Verb::SaveTypedLink), 1);
+        assert_eq!(count(Verb::CollectCopy), 0);
+        assert_eq!(quick.extra.as_ref().unwrap().selected.len(), 11);
+
+        // 紧凑页不能套用逐格编辑事件、丢弃待确认文件或选中不存在的布局。
+        let text = (0..change.rows.len())
+            .find(|&i| change.allows_text(i))
+            .unwrap();
+        self.toggle_routes(change, &quick, &[0], cx);
+        self.set_route_mode(change, &quick, &[text], Verb::CollectCopy, cx);
+        self.select_route_layout(change, &quick, 0, cx);
+        self.toggle_route_extras(change, &quick, &[page], cx);
+        self.switch_route_page(change, &quick, page, cx);
+        self.show_route_extras(change, &quick, cx);
+        self.finish_route_review(change, &quick, false, cx);
+        self.quick_route_review(change, &quick, Some(Some("missing.exe")), cx);
+        assert_eq!(self.home.route_picks, quick);
+        assert!(self.home.draft.is_some());
+
+        // 通用布局不依赖 Chrome。此时套用上一页的保存回调会错误提交四格。
+        self.quick_route_review(change, &quick, Some(None), cx);
+        let common = self.home.route_picks.clone();
+        let rows = common.all_selected(&effective);
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|row| row.process.is_none()));
+        self.check_route_review(change).unwrap();
+        let plugin = self.plugin_settings_error.replace("插件未就绪".into());
+        assert!(self.close_route_review(change, true, cx).is_err());
+        self.plugin_settings_error = plugin;
+        self.finish_route_review(change, &quick, true, cx);
+        self.leave_quick_routes(change, &quick, true, cx);
+        assert_eq!(self.home.route_picks, common);
+        assert_eq!(self.home.route_previous.as_ref(), Some(&previous));
+        self.leave_quick_routes(change, &common, true, cx);
+        assert!(self.home.route_previous.is_none());
+        assert_eq!(self.home.route_picks, previous);
+        self.finish_route_review(change, &previous, false, cx);
+        assert!(self.home.draft.is_some());
+
+        // 另一种返回保留预选，可继续逐格调整。已退出的紧凑页不能放弃方案。
+        self.quick_route_review(change, &self.home.route_picks.clone(), None, cx);
+        let active = self.home.route_picks.clone();
+        self.leave_quick_routes(change, &active, false, cx);
+        assert!(self.home.route_previous.is_none());
+        assert_eq!(self.home.route_picks, quick);
+        self.finish_route_review(change, &active, false, cx);
+        assert!(self.home.draft.is_some());
+        self.toggle_routes(change, &self.home.route_picks.clone(), &[text], cx);
+        assert_eq!(self.home.route_picks.skipped, BTreeSet::from([text]));
+        self.quick_route_review(change, &self.home.route_picks.clone(), None, cx);
+        assert_eq!(self.home.route_picks, quick);
+    }
+
     fn pick_extra_routes(&mut self, change: &Rc<Change>, clear_page: bool, cx: &mut Context<Self>) {
         let all: Vec<_> = (0..change.rows.len()).collect();
         let text: Vec<_> = all
@@ -210,21 +306,50 @@ impl Workspace {
                 .collect(),
         };
         assert_eq!(request.changes.len(), 11);
-        for clear_page in [false, true] {
+        for case in [Case::Manual, Case::ClearPage, Case::Quick, Case::Chrome] {
             reflex::stage_checked(&path, request.clone(), true, |_| panic!()).unwrap();
             let pending = path.with_file_name("bindings.json.reflex-review");
             let bytes = std::fs::read(&pending).unwrap();
             self.reload_home(cx);
             let change = self.home.draft.as_ref().unwrap().routes.clone().unwrap();
             assert_eq!(change.rows.len(), 11);
-            self.pick_extra_routes(&change, clear_page, cx);
+            match case {
+                Case::Manual | Case::ClearPage => {
+                    self.pick_extra_routes(&change, case == Case::ClearPage, cx)
+                }
+                Case::Quick => self.check_quick_picks(&change, cx),
+                Case::Chrome => {
+                    self.quick_route_review(&change, &self.home.route_picks.clone(), None, cx);
+                    self.quick_route_review(
+                        &change,
+                        &self.home.route_picks.clone(),
+                        Some(Some("Chrome.EXE")),
+                        cx,
+                    );
+                    let effective = change.effective_rows(&self.home.route_picks);
+                    let rows = self.home.route_picks.all_selected(&effective);
+                    assert_eq!(rows.len(), 4);
+                    assert!(rows
+                        .iter()
+                        .all(|row| row.process.as_deref() == Some("Chrome.EXE")));
+                }
+            }
             let selected = self.home.route_picks.clone();
+            let previous = self.home.route_previous.clone();
+            assert_eq!(
+                previous.is_some(),
+                matches!(case, Case::Quick | Case::Chrome)
+            );
             self.reload_home(cx);
             assert_eq!(self.home.route_picks, selected);
+            assert_eq!(self.home.route_previous, previous);
             let loaded = self.home.draft.as_ref().unwrap();
             drop(self.home_review(loaded, cx));
             let current = loaded.routes.clone().unwrap();
             let picks = self.home.route_picks.clone();
+            self.leave_quick_routes(&change, &picks, true, cx);
+            self.quick_route_review(&change, &picks, None, cx);
+            assert_eq!(self.home.route_previous, previous);
             self.show_route_extras(&change, &picks, cx);
             assert!(Rc::ptr_eq(&self.home.route_picks, &picks));
             assert!(self
@@ -236,15 +361,20 @@ impl Workspace {
 
             self.browser_connector_ui.simulate_installed(true);
             drop(self.home_review(self.home.draft.as_ref().unwrap(), cx));
+            self.finish_route_review(&change, &picks, true, cx);
+            assert_eq!(std::fs::read(&pending).unwrap(), bytes);
+            assert_eq!(Wheels::load(&path).unwrap(), before);
             self.finish_route_review(&current, &picks, true, cx);
             self.browser_connector_ui.simulate_installed(false);
             assert!(reflex::pending(&path, false).unwrap().is_none());
             assert_eq!(*self.home.route_picks, Picks::default());
-            assert_eq!(self.wheels, expected(&before, clear_page));
+            assert!(self.home.route_quick.is_none() && self.home.route_previous.is_none());
+            assert_eq!(self.wheels, expected(&before, case));
             assert_eq!(Wheels::load(&path).unwrap(), self.wheels);
             assert_eq!(std::fs::read(&path).unwrap(), bindings);
             let undo = self.home.wheel_undo.clone().unwrap();
             self.undo_retirement(&undo, cx).unwrap();
+            assert!(self.home.route_quick.is_none() && self.home.route_previous.is_none());
             assert_eq!(self.wheels, before);
             assert_eq!(Wheels::load(&path).unwrap(), before);
             assert_eq!(std::fs::read(&path).unwrap(), bindings);

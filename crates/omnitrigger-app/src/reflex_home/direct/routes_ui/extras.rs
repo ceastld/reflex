@@ -24,9 +24,23 @@ impl Workspace {
             return None;
         }
         let draft = change.clone();
-        Some(div().flex().items_center().gap(px(8.))
+        Some(div().flex().flex_wrap().items_center().gap(px(8.))
             .when_some(summary, |el, text| el.child(detail_line(text, theme::TEXT_SOFT)))
             .child(div().flex_1())
+            .when_some(self.home.route_quick.as_ref(), |el, all| {
+                let draft = draft.clone();
+                let picks = picks.clone();
+                let count = all.all_selected(&change.rows).len();
+                el.child(
+                    small(button("routes-quick", format!("预选直连 {count} 格"), Tone::Secondary, true))
+                        .text_color(theme::rgb(theme::ACCENT))
+                        .border_color(theme::rgb(theme::ACCENT_LINE))
+                        .tooltip(theme::text_tooltip("重新预选这些布局中可原位替换的 Quicker 格。选中收藏用只读文字或文件路径，不新增或清空格子。可单独核对一个布局，确认后才保存。".into()))
+                        .on_click(cx.listener(move |this,_,_,cx| {
+                            this.quick_route_review(&draft, &picks, None, cx);
+                        }))
+                )
+            })
             .when_some(label, |el, label| el.child(
                 small(button("routes-extras", label, Tone::Secondary, true))
                     .tooltip(theme::text_tooltip("仅查看原方案所涉布局的设置、笔记和桌面旧入口。收起时取消这些补充选择。".into()))

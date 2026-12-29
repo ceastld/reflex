@@ -16,7 +16,10 @@ pub(super) struct Home {
     draft: Option<Preview>,
     // 勾选和收藏方式共用一个快照，均按原行号记录，仅在本窗口内有效。
     route_picks: std::rc::Rc<routes::Picks>,
-    // 载入时统计可由用户另选的普通格，避免逐帧扫描整份轮盘。
+    // 快选前的勾选只留在当前页面，返回时连同逐格选择的收藏方式一并还原。
+    route_previous: Option<std::rc::Rc<routes::Picks>>,
+    // 载入时生成可直连的组合和补选数量，避免逐帧扫描轮盘。
+    route_quick: Option<std::rc::Rc<routes::Picks>>,
     route_extra_count: usize,
     wheel_batch: Option<direct::Review>,
     wheel_undo: Option<std::rc::Rc<direct::Undo>>,
@@ -48,6 +51,8 @@ impl Home {
             input,
             draft: None,
             route_picks: Default::default(),
+            route_previous: None,
+            route_quick: None,
             route_extra_count: 0,
             wheel_batch: None,
             wheel_undo: None,
@@ -162,11 +167,19 @@ impl Workspace {
             .is_some_and(|(old, new)| old.same_route_proposal(new))
         {
             self.home.route_picks = Default::default();
+            self.home.route_previous = None;
         }
-        self.home.route_extra_count = next
+        let (count, quick) = next
             .as_ref()
             .and_then(|draft| draft.routes.as_deref())
-            .map_or(0, |change| self.route_extra_count(change));
+            .map_or((0, None), |change| self.route_options(change));
+        if self.home.route_previous.is_some() && self.home.route_quick != quick {
+            self.home.route_previous = None;
+            self.home.route_picks = Default::default();
+            self.home.notice = Some("可直连的格子发生变化，请重新核对。".into());
+        }
+        self.home.route_extra_count = count;
+        self.home.route_quick = quick;
         self.home.draft = next;
         cx.notify();
     }

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 mod extras;
+mod quick;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -75,10 +76,10 @@ impl Change {
         {
             return None;
         }
-        let (verb, slots) = match row.process.as_deref() {
-            None => (Verb::CollectSelection, &self.before.slots),
+        let verb = match row.process.as_deref() {
+            None => Verb::CollectSelection,
             Some(process) => {
-                let verb = if process.eq_ignore_ascii_case("@desktop") {
+                if process.eq_ignore_ascii_case("@desktop") {
                     Verb::SaveSelectedFiles
                 } else if process.starts_with('@') {
                     return None;
@@ -86,25 +87,10 @@ impl Change {
                     Verb::SaveSelectedFiles
                 } else {
                     Verb::CollectSelection
-                };
-                let app = self
-                    .before
-                    .app_overrides
-                    .iter()
-                    .find(|a| a.process == process)?;
-                (verb, &app.slots)
+                }
             }
         };
-        slots
-            .iter()
-            .enumerate()
-            .any(|(index, slot)| {
-                slot.position == Some(row.position)
-                    && slot.scene.is_none()
-                    && slot.label == row.label
-                    && super::legacy_id(&slot.action).is_some()
-                    && distinct_position(slots, index, Route::EaClip(verb))
-            })
+        row.replaces_quicker(&self.before, Route::EaClip(verb))
             .then_some(verb)
     }
 
@@ -224,6 +210,28 @@ pub(super) fn layout_name(process: Option<&str>) -> &str {
 }
 
 impl Row {
+    fn replaces_quicker(&self, wheel: &WheelDefinition, target: Route) -> bool {
+        if self.added || target.clears() {
+            return false;
+        }
+        let slots = match &self.process {
+            None => &wheel.slots,
+            Some(process) => {
+                let Some(app) = wheel.app_overrides.iter().find(|a| a.process == *process) else {
+                    return false;
+                };
+                &app.slots
+            }
+        };
+        slots.iter().enumerate().any(|(index, slot)| {
+            slot.position == Some(self.position)
+                && slot.scene.is_none()
+                && slot.label == self.label
+                && super::legacy_id(&slot.action).is_some()
+                && distinct_position(slots, index, target)
+        })
+    }
+
     pub(super) fn counts<'a>(rows: impl IntoIterator<Item = &'a Row>) -> (usize, usize, usize) {
         let (mut replaced, mut added, mut cleared) = (0, 0, 0);
         for row in rows {

@@ -7,6 +7,10 @@ mod tests;
 
 impl Workspace {
     fn current_route_selection(&self, change: &Rc<Change>, picks: &Rc<Picks>) -> bool {
+        self.home.route_previous.is_none() && self.current_route_snapshot(change, picks)
+    }
+
+    fn current_route_snapshot(&self, change: &Rc<Change>, picks: &Rc<Picks>) -> bool {
         Rc::ptr_eq(picks, &self.home.route_picks)
             && self
                 .home
@@ -16,11 +20,76 @@ impl Workspace {
                 .is_some_and(|current| Rc::ptr_eq(current, change))
     }
 
-    pub(in crate::reflex_home) fn route_extra_count(&self, change: &Change) -> usize {
-        change
-            .extras(self.triggers.bindings(), self.excluded_applications.saved())
-            .rows
-            .len()
+    pub(in crate::reflex_home) fn route_options(
+        &self,
+        change: &Change,
+    ) -> (usize, Option<Rc<Picks>>) {
+        let extra = change.extras(self.triggers.bindings(), self.excluded_applications.saved());
+        (extra.rows.len(), change.quick_picks(extra).map(Rc::new))
+    }
+
+    /// 预选只在当前窗口内生效。按布局切换总是从全量预选重新筛选。
+    pub(super) fn quick_route_review(
+        &mut self,
+        change: &Rc<Change>,
+        picks: &Rc<Picks>,
+        layout: Option<Option<&str>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.current_route_snapshot(change, picks)
+            || self.test_data
+            || self.page != crate::Page::Home
+            || self.home.invalid.is_some()
+            || self.home.wheel_batch.is_some()
+            || self.recording
+            || self.legacy_close_requested
+            || (self.home.route_previous.is_none() && layout.is_some())
+        {
+            return;
+        }
+        let Some(all) = self.home.route_quick.as_deref() else {
+            return;
+        };
+        let next = match layout {
+            Some(process) => {
+                let Some(scoped) = change.quick_layout(all, process) else {
+                    return;
+                };
+                scoped
+            }
+            None => all.clone(),
+        };
+        self.home
+            .route_previous
+            .get_or_insert_with(|| picks.clone());
+        self.home.route_picks = Rc::new(next);
+        self.home.notice = None;
+        self.home.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    pub(super) fn leave_quick_routes(
+        &mut self,
+        change: &Rc<Change>,
+        picks: &Rc<Picks>,
+        restore: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.current_route_snapshot(change, picks) {
+            return;
+        }
+        let Some(previous) = self.home.route_previous.take() else {
+            return;
+        };
+        // 即使返回了相同的选择，上一页仍在队列里的「保存」「放弃」也不能生效。
+        self.home.route_picks = Rc::new(if restore {
+            (*previous).clone()
+        } else {
+            (**picks).clone()
+        });
+        self.home.notice = None;
+        self.home.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        cx.notify();
     }
 
     /// 只展开可核对的旧入口，默认不选中任何一格。收回时只清除这部分选择。
@@ -305,7 +374,9 @@ impl Workspace {
         save: bool,
         cx: &mut Context<Self>,
     ) {
-        if !Rc::ptr_eq(picks, &self.home.route_picks) {
+        if !self.current_route_snapshot(change, picks)
+            || (!save && self.home.route_previous.is_some())
+        {
             return;
         }
         if let Err(reason) = self.close_route_review(change, save, cx) {

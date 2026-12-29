@@ -23,12 +23,20 @@ impl Extras {
 }
 
 impl Change {
+    pub(super) fn extra_position(&self, row: &Row) -> bool {
+        self.rows.iter().any(|old| old.process == row.process)
+            && !self.rows.iter().any(|old| {
+                old.process == row.process
+                    && old.position.ring == row.position.ring
+                    && old.position.sector == row.position.sector
+            })
+    }
+
     pub(in crate::reflex_home::direct) fn extras(
         &self,
         bindings: &[settings::Binding],
         excluded: &ExcludedApplications,
     ) -> Extras {
-        let layouts: HashSet<_> = self.rows.iter().map(|row| row.process.as_deref()).collect();
         let mut seen = HashSet::new();
         let mut clear_page = None;
         let rows: Vec<_> = candidates(&self.before, bindings, excluded)
@@ -41,12 +49,7 @@ impl Change {
                         | Route::EaClip(Verb::OpenFavorites | Verb::SaveTypedLink)
                         | Route::ClearDesktopPage
                         | Route::ClearDisabledHide
-                ) && layouts.contains(&row.process.as_deref())
-                    && !self.rows.iter().any(|old| {
-                        old.process == row.process
-                            && old.position.ring == row.position.ring
-                            && old.position.sector == row.position.sector
-                    })
+                ) && self.extra_position(row)
             })
             .filter(|candidate| {
                 let row = &candidate.row;

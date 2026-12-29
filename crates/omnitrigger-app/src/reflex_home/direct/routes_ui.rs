@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 
 mod extras;
 mod picker;
+mod quick;
+mod quick_summary;
 mod remaining;
 
 fn confirmation((replaced, added, cleared): (usize, usize, usize)) -> (String, Tone) {
@@ -401,6 +403,14 @@ impl Workspace {
         let rows = change.effective_rows(&self.home.route_picks);
         let picks = &self.home.route_picks;
         let selected = picks.all_selected(&rows);
+        if let Some(all) = self
+            .home
+            .route_quick
+            .as_deref()
+            .filter(|_| self.home.route_previous.is_some())
+        {
+            return self.quick_review_card(change, &selected, all, cx);
+        }
         let original_count = picks.selected_rows(&rows).len();
         let layout_count = selected
             .iter()

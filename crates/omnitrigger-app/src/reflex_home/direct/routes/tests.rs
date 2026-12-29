@@ -333,6 +333,9 @@ fn chrome_addition_needs_no_legacy_action_and_does_not_force_a_pair() {
     assert_eq!(routes[1]["wheel_route"]["action"], "clip-toggle");
     let change = plan(&source, &bindings, &none, &routes[1..]).unwrap();
     assert!(change.rows[0].added);
+    assert!(change
+        .quick_picks(change.extras(&bindings, &none))
+        .is_none());
     let mut expected = source.clone();
     expected.app_overrides[0].slots.push(WheelSlot {
         label: "剪贴板".into(),
