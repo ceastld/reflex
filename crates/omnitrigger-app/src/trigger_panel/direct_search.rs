@@ -59,8 +59,9 @@ pub(super) fn source_badge(label: &'static str) -> Div {
 }
 
 impl PanelContext {
-    pub(super) fn exact(&self, group: Group, query: &str) -> Option<PanelDirect> {
-        if !self.direct_queries || group != Group::All {
+    // 分组只筛选下方的卡片。切换分组不能让回车从页眉跳到同名的旧调用。
+    pub(super) fn exact(&self, query: &str) -> Option<PanelDirect> {
+        if !self.direct_queries {
             return None;
         }
         match Verb::panel_query(query)? {
@@ -89,7 +90,7 @@ impl PanelContext {
 
 impl TriggerPanel {
     pub(super) fn exact_direct(&self) -> Option<PanelDirect> {
-        self.context.exact(self.group, &self.query)
+        self.context.exact(&self.query)
     }
 
     pub(super) fn chosen_direct(&self) -> Option<PanelDirect> {

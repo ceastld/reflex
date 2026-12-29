@@ -666,6 +666,14 @@ impl TriggerPanel {
         true
     }
 
+    fn set_group(&mut self, group: Group, cx: &mut Context<Self>) {
+        if self.group != group {
+            self.group = group;
+            self.reset_results();
+            cx.notify();
+        }
+    }
+
     fn reset_results(&mut self) {
         self.hovered = None;
         self.tile_press = None;
@@ -1022,15 +1030,9 @@ impl TriggerPanel {
                                     self.group == group,
                                 )
                                 .px(px(10.))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        if this.group != group {
-                                            this.group = group;
-                                            this.reset_results();
-                                            cx.notify();
-                                        }
-                                    },
-                                ))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.set_group(group, cx)),
+                                )
                             }),
                         ),
                 )

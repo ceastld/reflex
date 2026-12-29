@@ -38,13 +38,13 @@ pub(super) fn legacy_card(id: u64, action: PanelDirect) -> PanelItem {
 fn source_labels_distinguish_same_named_bindings_without_exposing_arguments() {
     let context = direct_context();
     let mut menu = legacy_card(41, PanelDirect::FileMenu);
-    let direct = context.exact(Group::All, "wjcd");
+    let direct = context.exact("wjcd");
     assert_eq!(menu.source_label(direct), Some("Quicker"));
     assert_eq!(menu.source_hint("Quicker"), "点击运行 Quicker");
-    assert_eq!(menu.source_label(context.exact(Group::All, "文件")), None);
+    assert_eq!(menu.source_label(context.exact("文件")), None);
     assert_eq!(
-        menu.source_label(context.exact(Group::Scoped, "文件菜单")),
-        None
+        menu.source_label(context.exact("文件菜单")),
+        Some("Quicker")
     );
     let ActionSpec::External(external) = &mut menu.binding.action else {
         panic!()
@@ -56,7 +56,7 @@ fn source_labels_distinguish_same_named_bindings_without_exposing_arguments() {
     assert!(menu.source_label(direct).is_none());
 
     let mut clips = legacy_card(42, PanelDirect::Clipboard);
-    let direct = context.exact(Group::All, "剪贴板历史");
+    let direct = context.exact("剪贴板历史");
     assert_eq!(clips.source_label(direct), Some("旧动作包"));
     assert_eq!(
         clips.source_hint("旧动作包"),
@@ -73,13 +73,13 @@ fn source_labels_distinguish_same_named_bindings_without_exposing_arguments() {
     let old_show = legacy_card(43, PanelDirect::ClipShow);
     assert_eq!(old_show.title, "打开剪贴板历史");
     assert_eq!(
-        old_show.source_label(context.exact(Group::All, "dkjtb")),
+        old_show.source_label(context.exact("dkjtb")),
         Some("旧动作包")
     );
 }
 
 #[test]
-fn daily_aliases_require_the_all_group_and_never_generate_a_binding_request() {
+fn daily_aliases_select_the_header_independently_of_card_filters() {
     for (term, expected) in [
         ("文件菜单", PanelDirect::FileMenu),
         ("  WjcD ", PanelDirect::FileMenu),
@@ -92,9 +92,7 @@ fn daily_aliases_require_the_all_group_and_never_generate_a_binding_request() {
         ("  DKjtB ", PanelDirect::ClipShow),
     ] {
         let mut context = direct_context();
-        assert_eq!(context.exact(Group::All, term), Some(expected));
-        assert_eq!(context.exact(Group::Scoped, term), None);
-        assert_eq!(context.exact(Group::Global, term), None);
+        assert_eq!(context.exact(term), Some(expected));
         let Some(PanelRequest::Direct(action, target, 7)) = context.direct_request(expected) else {
             panic!("必须走直连入口");
         };
@@ -104,7 +102,7 @@ fn daily_aliases_require_the_all_group_and_never_generate_a_binding_request() {
         context.generation += 1;
         assert!(context.direct_request(expected).is_none());
         context.direct_queries = false;
-        assert!(context.exact(Group::All, term).is_none());
+        assert!(context.exact(term).is_none());
     }
     for other in [
         "",
@@ -115,7 +113,73 @@ fn daily_aliases_require_the_all_group_and_never_generate_a_binding_request() {
         "dkjtb1",
         "打开历史",
     ] {
-        assert!(direct_context().exact(Group::All, other).is_none());
+        assert!(direct_context().exact(other).is_none());
+    }
+}
+
+fn check_group_switches(
+    panel: &mut TriggerPanel,
+    rx: &std::sync::mpsc::Receiver<PanelRequest>,
+    window: &mut Window,
+    cx: &mut Context<TriggerPanel>,
+) {
+    for group in [Group::Scoped, Group::Global] {
+        for (term, action) in [
+            ("文件菜单", PanelDirect::FileMenu),
+            ("剪贴板", PanelDirect::Clipboard),
+            ("打开剪贴板历史", PanelDirect::ClipShow),
+        ] {
+            let mut scene = legacy_card(44, action);
+            scene.scope = Some("browser".into());
+            let global = legacy_card(45, action);
+            let cards = vec![scene, global];
+            let index = usize::from(group == Group::Global);
+            panel.present(window, cx);
+            panel.update_items(cards.clone(), direct_context(), None, cx);
+            type_query(panel, term, cx);
+            press(panel, "down", false, window, cx);
+            assert!(panel.selected.is_some());
+            panel.set_group(group, cx);
+            assert_eq!(panel.visible_items, [index]);
+            assert_eq!(panel.chosen_direct(), Some(action));
+            let badge = cards[index].source_label(panel.exact_direct());
+            assert_eq!(
+                badge,
+                Some(if action == PanelDirect::FileMenu {
+                    "Quicker"
+                } else {
+                    "旧动作包"
+                })
+            );
+            panel.hovered = Some(cards[index].id);
+            drop(panel.body(cx));
+            drop(panel.footer(true));
+            let mut missing = direct_context();
+            missing.direct = None;
+            panel.update_items(cards.clone(), missing, None, cx);
+            press(panel, "enter", false, window, cx);
+            assert!(panel.is_visible() && rx.try_recv().is_err());
+            panel.update_items(cards.clone(), direct_context(), None, cx);
+            panel.navigation_key(omnitrigger_windows::PanelKey::Enter, window, cx);
+            assert!(
+                matches!(rx.try_recv(), Ok(PanelRequest::Direct(sent, _, 7)) if sent == action)
+            );
+            // 先切分组再输入，方向键与数字键都能明确选择组内那张卡。
+            for key in ["enter", "1"] {
+                panel.present(window, cx);
+                panel.set_group(group, cx);
+                type_query(panel, term, cx);
+                assert_eq!(panel.chosen_direct(), Some(action));
+                if key == "enter" {
+                    press(panel, "down", false, window, cx);
+                }
+                press(panel, key, false, window, cx);
+                assert!(
+                    matches!(rx.try_recv(), Ok(PanelRequest::Run(b, _, 7)) if *b == cards[index].binding)
+                );
+                assert!(rx.try_recv().is_err());
+            }
+        }
     }
 }
 
@@ -160,6 +224,8 @@ fn isolated_direct_search() {
             cx.new(|cx| TriggerPanel::new(items.clone(), direct_context(), requests, UiWake::new(), window, cx))
         }).unwrap();
         handle.update(cx, |panel, window, cx| {
+            check_group_switches(panel, &rx, window, cx);
+            panel.update_items(items.clone(), direct_context(), None, cx);
             panel.present(window, cx);
             panel.search.update(cx, |input, cx| {
                 input.replace_and_mark_text_in_range(None, "jtb", None, window, cx);
