@@ -229,6 +229,14 @@ fn quick_picks_use_only_confirmable_replacements_and_can_focus_one_exact_layout(
     let saved = change.picked(&chrome, &bindings, &none).unwrap();
     assert_eq!(saved.counts(), (3, 0, 0));
     assert_eq!(saved.after, expected);
+    // 延续 11 格原方案与另外预选的 11 格，其他布局只保留余下 19 格。
+    let (rest, picks) = remaining_batch(&change, &all, &saved.after, &bindings, &none).unwrap();
+    assert_eq!(rest.counts(), (19, 0, 0));
+    assert!(picks.extra.is_none() && picks.skipped.is_empty());
+    assert_eq!(
+        rest.picked(&picks, &bindings, &none).unwrap().after,
+        change.picked(&all, &bindings, &none).unwrap().after
+    );
     chrome.extra.as_mut().unwrap().selected.clear();
     chrome.skipped.clear();
     assert_eq!(

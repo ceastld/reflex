@@ -12,10 +12,14 @@ use omnitrigger_core::{canonical_process_name, ExcludedApplications};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+mod batches;
+pub(in crate::reflex_home) use batches::{local_batches, remaining_batch};
 mod extras;
 mod quick;
 #[cfg(test)]
 pub(super) mod tests;
+
+const MAX_BATCH: usize = 32;
 
 /// 核对页里的临时选择，勾选和替代方式都以原方案的行号为准。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,7 +30,7 @@ pub(in crate::reflex_home) struct Picks {
 }
 
 /// 用户另行核对的旧入口。索引与原方案分开，只有主动勾选的行才参与保存。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::reflex_home) struct Extras {
     pub(super) rows: Vec<Row>,
     pub(super) selected: BTreeSet<usize>,
@@ -54,7 +58,7 @@ fn selected_rows<'a>(rows: &'a [Row], skipped: &BTreeSet<usize>) -> Vec<&'a Row>
         .collect()
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Change {
     pub before: WheelDefinition,
     pub after: WheelDefinition,
@@ -70,28 +74,13 @@ impl Change {
     /// 每个原「选中收藏」格只提供与其布局相符的一种免复制方式。
     pub(super) fn alternative(&self, i: usize) -> Option<Verb> {
         let row = self.rows.get(i)?;
-        if row.added
-            || row.route != Route::EaClip(Verb::CollectCopy)
-            || row.label != Verb::CollectSelection.wheel_label()
-        {
+        if row.route != Route::EaClip(Verb::CollectCopy) {
             return None;
         }
-        let verb = match row.process.as_deref() {
-            None => Verb::CollectSelection,
-            Some(process) => {
-                if process.eq_ignore_ascii_case("@desktop") {
-                    Verb::SaveSelectedFiles
-                } else if process.starts_with('@') {
-                    return None;
-                } else if canonical_process_name(process)? == "explorer" {
-                    Verb::SaveSelectedFiles
-                } else {
-                    Verb::CollectSelection
-                }
-            }
-        };
-        row.replaces_quicker(&self.before, Route::EaClip(verb))
-            .then_some(verb)
+        match row.quick_replacement(&self.before)?.1 {
+            Route::EaClip(verb) => Some(verb),
+            _ => None,
+        }
     }
 
     pub(super) fn allows_text(&self, i: usize) -> bool {
@@ -210,26 +199,39 @@ pub(super) fn layout_name(process: Option<&str>) -> &str {
 }
 
 impl Row {
-    fn replaces_quicker(&self, wheel: &WheelDefinition, target: Route) -> bool {
-        if self.added || target.clears() {
-            return false;
+    /// 返回精确的旧调用和免复制目标。直接核对和待确认方案共用同一套预选条件。
+    fn quick_replacement<'a>(&self, wheel: &'a WheelDefinition) -> Option<(&'a ActionSpec, Route)> {
+        if self.added || self.route.clears() {
+            return None;
         }
+        let target = if self.route == Route::EaClip(Verb::CollectCopy) {
+            if self.label != Verb::CollectSelection.wheel_label() {
+                return None;
+            }
+            Route::EaClip(match self.process.as_deref() {
+                Some(p) if p.eq_ignore_ascii_case("@desktop") => Verb::SaveSelectedFiles,
+                Some(p) if p.starts_with('@') => return None,
+                Some(p) if canonical_process_name(p)? == "explorer" => Verb::SaveSelectedFiles,
+                _ => Verb::CollectSelection,
+            })
+        } else {
+            self.route
+        };
         let slots = match &self.process {
             None => &wheel.slots,
             Some(process) => {
-                let Some(app) = wheel.app_overrides.iter().find(|a| a.process == *process) else {
-                    return false;
-                };
-                &app.slots
+                &wheel
+                    .app_overrides
+                    .iter()
+                    .find(|a| a.process == *process)?
+                    .slots
             }
         };
-        slots.iter().enumerate().any(|(index, slot)| {
-            slot.position == Some(self.position)
-                && slot.scene.is_none()
-                && slot.label == self.label
-                && super::legacy_id(&slot.action).is_some()
-                && distinct_position(slots, index, target)
-        })
+        let (index, slot) = slots.iter().enumerate().find(|(_, slot)| {
+            slot.position == Some(self.position) && slot.scene.is_none() && slot.label == self.label
+        })?;
+        super::legacy_id(&slot.action)?;
+        distinct_position(slots, index, target).then_some((&slot.action, target))
     }
 
     pub(super) fn counts<'a>(rows: impl IntoIterator<Item = &'a Row>) -> (usize, usize, usize) {
@@ -329,7 +331,7 @@ impl Route {
                     )
                 })
             }
-            _ => return true,
+            _ => true,
         };
         supported
             && application_binding(bindings, wheel_id, process)
@@ -394,7 +396,10 @@ pub(super) fn distinct_position(slots: &[WheelSlot], index: usize, route: Route)
         let duplicate = match route {
             Route::EditWheel => retire::edit_target(other),
             Route::EaClip(verb)
-                if verb == Verb::CollectSelection || route.replacement_label().is_some() =>
+                if matches!(
+                    verb,
+                    Verb::CollectSelection | Verb::FileMenu | Verb::ClipToggle | Verb::Bookmarks
+                ) || route.replacement_label().is_some() =>
             {
                 retire::plugin_target(other, verb)
             }

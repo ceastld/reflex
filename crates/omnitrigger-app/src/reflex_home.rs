@@ -21,6 +21,9 @@ pub(super) struct Home {
     // 载入时生成可直连的组合和补选数量，避免逐帧扫描轮盘。
     route_quick: Option<std::rc::Rc<routes::Picks>>,
     route_extra_count: usize,
+    // 仅在内存中保留可直接核对的轮盘和上一批尚未处理的原格。
+    local_routes: Vec<std::rc::Rc<direct::Local>>,
+    route_continue: Option<std::rc::Rc<direct::Local>>,
     wheel_batch: Option<direct::Review>,
     wheel_undo: Option<std::rc::Rc<direct::Undo>>,
     invalid: Option<String>,
@@ -54,6 +57,8 @@ impl Home {
             route_previous: None,
             route_quick: None,
             route_extra_count: 0,
+            local_routes: Vec::new(),
+            route_continue: None,
             wheel_batch: None,
             wheel_undo: None,
             invalid: None,
@@ -181,6 +186,7 @@ impl Workspace {
         self.home.route_extra_count = count;
         self.home.route_quick = quick;
         self.home.draft = next;
+        self.refresh_local_routes();
         cx.notify();
     }
 
@@ -432,7 +438,7 @@ impl Workspace {
 
     fn home_review(&self, preview: &Preview, cx: &mut Context<Self>) -> Div {
         if let Some(change) = &preview.routes {
-            return self.route_review(preview, change, cx);
+            return self.route_review(&preview.title, change, cx);
         }
         let undo = preview.undo;
         let trial = self.home.trial.is_some();
@@ -880,9 +886,11 @@ impl Workspace {
         }
         if self.home_idle() {
             body = body.children(self.undo_retirement_entry(cx));
+            body = body.children(self.local_route_entries(cx));
         }
         if let Some(batch) = &self.home.wheel_batch {
             body = body.child(match batch {
+                direct::Review::Local(local) => self.local_review(local, cx),
                 direct::Review::Chrome(choice) => self.chrome_review(choice, cx),
                 direct::Review::Common(batch) => self.wheel_batch_review(batch, cx),
                 direct::Review::History(choice) => self.history_review(choice, cx),

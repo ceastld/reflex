@@ -2,12 +2,15 @@ use super::*;
 use routes::Route;
 use std::collections::BTreeSet;
 
+mod local;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
     Manual,
     ClearPage,
     Quick,
     Chrome,
+    Continue,
 }
 
 fn expected(before: &Wheels, case: Case) -> Wheels {
@@ -19,7 +22,7 @@ fn expected(before: &Wheels, case: Case) -> Wheels {
             .iter_mut()
             .map(|app| (Some(app.process.as_str()), &mut app.slots)),
     ) {
-        if case == Case::Chrome && process != Some("Chrome.EXE") {
+        if matches!(case, Case::Chrome | Case::Continue) && process != Some("Chrome.EXE") {
             continue;
         }
         let desktop = process == Some("@desktop");
@@ -306,7 +309,13 @@ impl Workspace {
                 .collect(),
         };
         assert_eq!(request.changes.len(), 11);
-        for case in [Case::Manual, Case::ClearPage, Case::Quick, Case::Chrome] {
+        for case in [
+            Case::Manual,
+            Case::ClearPage,
+            Case::Quick,
+            Case::Chrome,
+            Case::Continue,
+        ] {
             reflex::stage_checked(&path, request.clone(), true, |_| panic!()).unwrap();
             let pending = path.with_file_name("bindings.json.reflex-review");
             let bytes = std::fs::read(&pending).unwrap();
@@ -318,7 +327,7 @@ impl Workspace {
                     self.pick_extra_routes(&change, case == Case::ClearPage, cx)
                 }
                 Case::Quick => self.check_quick_picks(&change, cx),
-                Case::Chrome => {
+                Case::Chrome | Case::Continue => {
                     self.quick_route_review(&change, &self.home.route_picks.clone(), None, cx);
                     self.quick_route_review(
                         &change,
@@ -338,7 +347,7 @@ impl Workspace {
             let previous = self.home.route_previous.clone();
             assert_eq!(
                 previous.is_some(),
-                matches!(case, Case::Quick | Case::Chrome)
+                matches!(case, Case::Quick | Case::Chrome | Case::Continue)
             );
             self.reload_home(cx);
             assert_eq!(self.home.route_picks, selected);
@@ -372,8 +381,19 @@ impl Workspace {
             assert_eq!(self.wheels, expected(&before, case));
             assert_eq!(Wheels::load(&path).unwrap(), self.wheels);
             assert_eq!(std::fs::read(&path).unwrap(), bindings);
-            let undo = self.home.wheel_undo.clone().unwrap();
-            self.undo_retirement(&undo, cx).unwrap();
+            if case == Case::Continue {
+                self.check_local_after_chrome(&before, cx);
+                // 撤销接续批次后保留 Chrome。只在此隔离夹具中手动恢复首批之前的轮盘。
+                before
+                    .save_changes(&path, &self.wheels, &self.wheel_scenes)
+                    .unwrap();
+                self.replace_wheels(before.clone(), cx);
+                self.select_wheel(id.clone(), cx);
+                self.reload_home(cx);
+            } else {
+                let undo = self.home.wheel_undo.clone().unwrap();
+                self.undo_retirement(&undo, cx).unwrap();
+            }
             assert!(self.home.route_quick.is_none() && self.home.route_previous.is_none());
             assert_eq!(self.wheels, before);
             assert_eq!(Wheels::load(&path).unwrap(), before);

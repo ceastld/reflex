@@ -11,6 +11,7 @@ mod common;
 mod history;
 mod history_sources;
 mod layout;
+mod local;
 mod retire;
 mod route_review;
 pub(crate) mod routes;
@@ -18,10 +19,12 @@ mod routes_ui;
 mod running;
 #[cfg(test)]
 mod tests;
+pub(super) use local::Local;
 pub(super) use retire::Undo;
 use std::rc::Rc;
 
 pub(super) enum Review {
+    Local(Rc<Local>),
     Chrome(Rc<chrome::Choice>),
     Common(Rc<common::Batch>),
     History(Rc<history::Choice>),

@@ -980,7 +980,8 @@ impl Workspace {
     }
 
     pub(super) fn replace_wheels(&mut self, wheels: Wheels, cx: &mut Context<Self>) {
-        if self.wheels != wheels {
+        let changed = self.wheels != wheels;
+        if changed {
             self.forget_wheel_undo();
         }
         self.chrome_picker = None;
@@ -992,6 +993,9 @@ impl Workspace {
         remap_wheel_runtime_ids(&self.wheels, &wheels, &mut self.wheel_runtime_ids);
         self.wheels = wheels;
         self.wheels_error = None;
+        if changed && self.page == Page::Home {
+            self.refresh_local_routes();
+        }
         self.error = None;
     }
 

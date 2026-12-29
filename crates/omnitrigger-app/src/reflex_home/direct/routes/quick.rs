@@ -11,7 +11,7 @@ impl Change {
                 } else {
                     picks.skipped.insert(i);
                 }
-            } else if !row.replaces_quicker(&self.before, row.route) {
+            } else if row.quick_replacement(&self.before).is_none() {
                 picks.skipped.insert(i);
             }
         }
@@ -21,7 +21,7 @@ impl Change {
                 row.route,
                 Route::EditWheel | Route::EaClip(Verb::OpenFavorites | Verb::SaveTypedLink)
             ) && self.extra_position(row)
-                && row.replaces_quicker(&self.before, row.route)
+                && row.quick_replacement(&self.before).is_some()
             {
                 extra.selected.insert(i);
             }
@@ -29,7 +29,7 @@ impl Change {
         if !extra.selected.is_empty() {
             picks.extra = Some(extra);
         }
-        (1..=32)
+        (1..=MAX_BATCH)
             .contains(&picks.all_selected(&self.rows).len())
             .then_some(picks)
     }

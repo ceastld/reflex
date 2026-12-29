@@ -85,7 +85,8 @@ impl Change {
         if picks.skipped.last().is_some_and(|&i| i >= self.rows.len()) {
             return Err(stale.into());
         }
-        if self.rows.len() - picks.skipped.len() + extra.map_or(0, |e| e.selected.len()) > 32 {
+        if self.rows.len() - picks.skipped.len() + extra.map_or(0, |e| e.selected.len()) > MAX_BATCH
+        {
             return Err("一次最多保存 32 个轮盘格，请减少勾选。".into());
         }
         let Some(extra) = extra else {

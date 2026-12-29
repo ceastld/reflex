@@ -225,3 +225,56 @@ fn route_proposal_holds_the_review_lock_and_rejects_changes_in_either_file() {
         assert!(pending(&path, false).unwrap().is_none());
     }
 }
+
+#[test]
+fn local_wheel_save_blocks_proposals_only_until_the_guard_is_dropped() {
+    let (_dir, config, request) = fixture();
+    let draft = path_for(&config, false).unwrap();
+    let undo = path_for(&config, true).unwrap();
+    fs::write(&undo, b"previous undo").unwrap();
+
+    let guard = lock_without_proposal(&config).unwrap();
+    assert!(lock_without_proposal(&config).is_err());
+    assert!(check(&config, request.clone(), true).is_err());
+    assert!(!draft.try_exists().unwrap());
+    assert_eq!(fs::read(&undo).unwrap(), b"previous undo");
+    // 保存方仍可按原顺序锁定并复核两个配置文件。
+    {
+        let _bindings = lock_config(&config, "热键").unwrap();
+        let _wheels = lock_config(&config.with_file_name("wheels.json"), "轮盘").unwrap();
+    }
+    drop(guard);
+    check(&config, request, true).unwrap();
+    let original = fs::read(&draft).unwrap();
+    assert!(lock_without_proposal(&config).is_err());
+    assert_eq!(fs::read(&draft).unwrap(), original);
+}
+
+#[test]
+fn local_wheel_save_preserves_invalid_drafts_and_releases_the_lock_on_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("bindings.json");
+    let draft = path_for(&config, false).unwrap();
+    fs::write(&draft, b"invalid draft").unwrap();
+    assert!(lock_without_proposal(&config).is_err());
+    assert_eq!(fs::read(&draft).unwrap(), b"invalid draft");
+    let _guard = lock_config(&draft, "定制方案").unwrap();
+    assert!(!path_for(&config, true).unwrap().try_exists().unwrap());
+}
+
+#[test]
+fn local_wheel_save_rejects_non_file_draft_or_lock() {
+    for invalid_lock in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("bindings.json");
+        let draft = path_for(&config, false).unwrap();
+        let invalid = if invalid_lock {
+            config_lock_path(&draft).unwrap()
+        } else {
+            draft
+        };
+        fs::create_dir(&invalid).unwrap();
+        assert!(lock_without_proposal(&config).is_err());
+        assert!(invalid.is_dir());
+    }
+}

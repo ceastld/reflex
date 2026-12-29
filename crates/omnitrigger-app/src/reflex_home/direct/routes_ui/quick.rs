@@ -76,8 +76,13 @@ impl Workspace {
         let problem = self.check_route_review(change).err();
         let ready = problem.is_none();
         let mut actions = div().flex().flex_wrap().items_center().gap(px(8.));
+        let back = if self.quick_from_local_list() {
+            "取消核对"
+        } else {
+            "返回原选择"
+        };
         for (id, label, restore) in [
-            ("quick-back", "返回原选择", true),
+            ("quick-back", back, true),
             ("quick-adjust", "逐格调整", false),
         ] {
             let draft = change.clone();
@@ -110,23 +115,57 @@ impl Workspace {
                 this.finish_route_review(&draft, &picks, true, cx);
             }))
         });
-        div().flex_none().flex().flex_col().gap(px(12.)).p(px(18.))
-            .bg(theme::rgb(theme::ROW)).rounded(px(12.))
-            .child(div().flex().items_center().gap(px(8.))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("核对直连 · {}",change.before.name)))
-                .child(detail_line("尚未保存",theme::ACCENT)))
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(18.))
+            .bg(theme::rgb(theme::ROW))
+            .rounded(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("核对直连 · {}", change.before.name)),
+                    )
+                    .child(detail_line("尚未保存", theme::ACCENT)),
+            )
             .child(self.quick_layouts(change, all, selected, cx))
-            .when_some(remaining::summary(change,selected),|el,text|
-                el.child(div().flex().flex_wrap().items_center().gap(px(8.))
-                    .child(detail_line(text, theme::TEXT_SOFT))
-                    .child(div().flex_1())
-                    .child(detail_line("悬停查看布局和方位",theme::TEXT_MUTED))))
+            .when_some(remaining::summary(change, selected), |el, text| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(detail_line(text, theme::TEXT_SOFT))
+                        .child(div().flex_1())
+                        .child(detail_line("悬停查看布局和方位", theme::TEXT_MUTED)),
+                )
+            })
             .child(quick_summary::summary(selected))
-            .child(detail_line("仅原位替换上列格子，不清空、不新增，快捷键不变。确认后整份方案结束，未选的格子保持原样。",theme::TEXT_SOFT))
-            .when(self.home.wheel_undo.is_some(),|el|el.child(detail_line(
-                "保存后，之前的轮盘撤销记录将失效。",theme::TEXT_SOFT)))
-            .when_some(problem,|el,reason|el.child(detail_line(reason,theme::DANGER)))
+            .child(detail_line(
+                "只原位替换上列格子，快捷键不变。未选的格子保持原样，可回到「我的操作」继续核对。",
+                theme::TEXT_SOFT,
+            ))
+            .when(self.home.wheel_undo.is_some(), |el| {
+                el.child(detail_line(
+                    "保存后，之前的轮盘撤销记录将失效。",
+                    theme::TEXT_SOFT,
+                ))
+            })
+            .when_some(problem, |el, reason| {
+                el.child(detail_line(reason, theme::DANGER))
+            })
             .child(actions.child(div().flex_1()).child(save))
     }
 }

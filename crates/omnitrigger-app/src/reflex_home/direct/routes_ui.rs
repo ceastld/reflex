@@ -396,7 +396,7 @@ impl Workspace {
 impl Workspace {
     pub(in crate::reflex_home) fn route_review(
         &self,
-        preview: &Preview,
+        title: &str,
         change: &Rc<routes::Change>,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -437,7 +437,13 @@ impl Workspace {
         });
         let picks = self.home.route_picks.clone();
         let draft = change.clone();
-        let cancel = button("routes-discard", "放弃方案", Tone::Ghost, true).on_click(
+        let local = self.active_local().is_some();
+        let exit = if local {
+            "取消核对"
+        } else {
+            "放弃方案"
+        };
+        let cancel = button("routes-discard", exit, Tone::Ghost, true).on_click(
             cx.listener(move |this, _, _, cx| this.finish_route_review(&draft, &picks, false, cx)),
         );
         div()
@@ -458,23 +464,25 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(preview.title.clone()),
+                            .child(title.to_owned()),
                     )
                     .child(detail_line(target, theme::ACCENT).flex_none()),
             )
             .child(detail_line(
-                format!(
+                if local {
+                    format!("轮盘「{}」 · 已选 {original_count}/{} 格，涉及 {layout_count} 个布局。未选项可以稍后继续核对。", change.before.name,change.rows.len())
+                } else { format!(
                     "轮盘「{}」 · 原方案已选 {original_count}/{} 格{also}，涉及 {layout_count} 个布局。呼出方式和快捷键不变。",
                     change.before.name,
                     change.rows.len()
-                ),
+                ) },
                 theme::TEXT_SOFT,
             ))
             .when_some(self.extra_header(change, &selected, cx), |el, header| el.child(header))
             .when(change.rows.len() > 1, |el| el.child(self.route_groups(change, cx)))
             .when_some(self.extra_groups(change, cx), |el, groups| el.child(groups))
             .child(list)
-            .when(!selected.is_empty() && original_count < change.rows.len(), |el| {
+            .when(!local && !selected.is_empty() && original_count < change.rows.len(), |el| {
                 el.child(detail_line("未选的格子保持原样。保存后本次方案结束。", theme::TEXT_SOFT))
             })
             .when(cleared > 0, |el| {

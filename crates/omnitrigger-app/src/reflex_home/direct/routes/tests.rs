@@ -5,6 +5,7 @@ use crate::{
     wheels::{WheelActionRef, Wheels},
 };
 
+mod batches;
 mod cleanup;
 mod collections;
 mod extras;

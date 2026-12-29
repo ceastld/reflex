@@ -124,6 +124,27 @@ pub(super) fn prepare_routes(config: &Path, record: Record) -> Result<Preview, S
     })
 }
 
+/// 本机直接保存时持有到轮盘写完。只在方案锁内检查文件是否缺失，不解析或清理草稿。
+pub(crate) fn lock_without_proposal(config: &Path) -> Result<fs::File, String> {
+    const UNAVAILABLE: &str = "无法安全检查待确认方案，请检查本地文件和访问权限后重试。";
+    let path = path_for(config, false).map_err(|_| UNAVAILABLE)?;
+    let lock_path = config_lock_path(&path)?;
+    crate::script_runtime::check_local_path(&lock_path).map_err(|_| UNAVAILABLE)?;
+    match lock_path.symlink_metadata() {
+        Ok(meta) if meta.is_file() && crate::local_files::is_plain(&meta) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err(UNAVAILABLE.into()),
+    }
+    let lock = lock_config(&path, "定制方案")?;
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(lock),
+        Ok(meta) if meta.is_file() && crate::local_files::is_plain(&meta) => {
+            Err("已有待确认方案，请先回到首页处理。".into())
+        }
+        _ => Err(UNAVAILABLE.into()),
+    }
+}
+
 /// 从核对当前草稿到写完轮盘一直持有方案锁。轮盘自身仍执行保存时的并发检查。
 pub(crate) struct ReviewGuard {
     _lock: fs::File,

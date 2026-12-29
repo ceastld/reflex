@@ -41,7 +41,7 @@ pub(super) fn summary(change: &routes::Change, selected: &[&routes::Row]) -> Opt
     let [enabled, disabled] = before;
     let [enabled_left, disabled_left] = remaining;
     (enabled + disabled > 0).then(|| {
-        format!("原方案布局内的 Quicker 普通格 · 启用 {enabled} → {enabled_left}，停用 {disabled} → {disabled_left}")
+        format!("本批布局内的 Quicker 普通格 · 启用 {enabled} → {enabled_left}，停用 {disabled} → {disabled_left}")
     })
 }
 
@@ -119,7 +119,7 @@ mod tests {
         ] {
             assert_eq!(
                 summary(&change, &selected).unwrap(),
-                format!("原方案布局内的 Quicker 普通格 · {expected}")
+                format!("本批布局内的 Quicker 普通格 · {expected}")
             );
         }
         let mut stale = extra;
@@ -168,7 +168,7 @@ mod tests {
         change.before.app_overrides[0].slots.push(original);
         assert_eq!(
             summary(&change, &[&add]).unwrap(),
-            "原方案布局内的 Quicker 普通格 · 启用 1 → 1，停用 0 → 0"
+            "本批布局内的 Quicker 普通格 · 启用 1 → 1，停用 0 → 0"
         );
     }
 }

@@ -219,9 +219,11 @@ impl Choice {
 impl Workspace {
     pub(crate) fn forget_wheel_undo(&mut self) {
         self.home.wheel_undo = None;
+        self.home.route_continue = None;
+        self.home.local_routes.clear();
     }
 
-    fn retirement_bindings(&self, wheel: &WheelDefinition) -> Vec<Binding> {
+    pub(super) fn retirement_bindings(&self, wheel: &WheelDefinition) -> Vec<Binding> {
         self.triggers.bindings().iter()
             .filter(|b|matches!(&b.action,ActionSpec::ShowWheel(reference) if reference.wheel_id == wheel.id))
             .cloned().collect()

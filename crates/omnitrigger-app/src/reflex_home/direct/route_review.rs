@@ -13,10 +13,7 @@ impl Workspace {
     fn current_route_snapshot(&self, change: &Rc<Change>, picks: &Rc<Picks>) -> bool {
         Rc::ptr_eq(picks, &self.home.route_picks)
             && self
-                .home
-                .draft
-                .as_ref()
-                .and_then(|d| d.routes.as_ref())
+                .active_routes()
                 .is_some_and(|current| Rc::ptr_eq(current, change))
     }
 
@@ -40,7 +37,7 @@ impl Workspace {
             || self.test_data
             || self.page != crate::Page::Home
             || self.home.invalid.is_some()
-            || self.home.wheel_batch.is_some()
+            || (self.home.wheel_batch.is_some() && self.active_local().is_none())
             || self.recording
             || self.legacy_close_requested
             || (self.home.route_previous.is_none() && layout.is_some())
@@ -78,6 +75,10 @@ impl Workspace {
         if !self.current_route_snapshot(change, picks) {
             return;
         }
+        if restore && self.quick_from_local_list() {
+            self.reload_home(cx);
+            return;
+        }
         let Some(previous) = self.home.route_previous.take() else {
             return;
         };
@@ -99,7 +100,7 @@ impl Workspace {
         picks: &Rc<Picks>,
         cx: &mut Context<Self>,
     ) {
-        if !self.current_route_selection(change, picks) {
+        if !self.current_route_selection(change, picks) || self.active_local().is_some() {
             return;
         }
         let next = if picks.extra.is_some() {
@@ -276,7 +277,7 @@ impl Workspace {
         if self.page != crate::Page::Home
             || self.home.invalid.is_some()
             || self.recording
-            || self.home.wheel_batch.is_some()
+            || (self.home.wheel_batch.is_some() && self.active_local().is_none())
             || self.home.trial.is_some()
             || self.home.job.is_some()
             || self.home.edit.is_some()
@@ -285,6 +286,11 @@ impl Workspace {
         }
         if !self.wheels.wheels.contains(&change.before) || !self.uses_wheel(&change.before) {
             return Err("当前轮盘或呼出组合已变化，请重新载入。".into());
+        }
+        if self.active_local().is_some_and(|local| {
+            !std::ptr::eq(local.change.as_ref(), change) || !self.local_routes_current(local)
+        }) {
+            return Err("当前布局或呼出组合已变化，请刷新后重新核对。".into());
         }
         let picks = &self.home.route_picks;
         let rows = change.effective_rows(picks);
@@ -318,27 +324,36 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let path = settings::path();
-        let draft = self
-            .home
-            .draft
-            .as_ref()
-            .filter(|draft| {
-                draft
-                    .routes
-                    .as_ref()
-                    .is_some_and(|current| Rc::ptr_eq(current, change))
-            })
-            .ok_or("方案已更新，请重新核对。")?;
+        if !self
+            .active_routes()
+            .is_some_and(|active| Rc::ptr_eq(change, active))
+        {
+            return Err("方案已更新，请重新核对。".into());
+        }
+        let draft = self.home.draft.as_ref();
         if !save {
-            settings::reflex::discard(&path, Some(draft))?;
+            if let Some(draft) = draft {
+                settings::reflex::discard(&path, Some(draft))?;
+            }
             self.reload_home(cx);
             return Ok(());
         }
         self.check_route_review(change)?;
-        if self.has_wheel_draft(cx) {
+        if self.has_wheel_editor_draft(cx) {
             return Err("请先完成或取消未保存的轮盘编辑。".into());
         }
-        let locked = draft.lock_routes(&path, self.triggers.bindings())?;
+        let locked = draft
+            .map(|draft| draft.lock_routes(&path, self.triggers.bindings()))
+            .transpose()?;
+        let local_lock = if draft.is_none() {
+            Some(settings::reflex::wheel_routes::lock_without_proposal(
+                &path,
+            )?)
+        } else {
+            None
+        };
+        let previous = change.clone();
+        let quick = self.home.route_quick.clone();
         // 原方案负责版本检查。原行与另选行共同复核，一次写入，共用同一条撤销记录。
         let change = change.picked(
             &self.home.route_picks,
@@ -347,7 +362,10 @@ impl Workspace {
         )?;
         let counts = change.counts();
         self.commit_history_change(&change.before, &change.after, counts, cx)?;
-        let warning = locked.finish();
+        drop(local_lock);
+        let warning = locked.and_then(|guard| guard.finish());
+        self.home.route_continue =
+            quick.and_then(|picks| self.remaining_routes(&previous, &picks, &change.after));
         self.reload_home(cx);
         self.home.notice = Some(warning.unwrap_or_else(|| {
             if counts.2 > 0 {

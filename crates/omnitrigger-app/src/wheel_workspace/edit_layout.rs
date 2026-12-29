@@ -55,8 +55,12 @@ fn destination(
 
 impl Workspace {
     pub(crate) fn has_wheel_draft(&self, cx: &gpui::App) -> bool {
-        if self.reviewing_home_wheel()
-            || self.home.trial.is_some()
+        self.reviewing_home_wheel() || self.has_wheel_editor_draft(cx)
+    }
+
+    // 首页核对页提交自身批次时，仍要保护轮盘页的编辑内容。
+    pub(crate) fn has_wheel_editor_draft(&self, cx: &gpui::App) -> bool {
+        if self.home.trial.is_some()
             || self.wheel_replacements.is_some()
             || self.wheel_layout_copy.is_some()
             || self.chrome_picker.is_some()
