@@ -55,7 +55,9 @@ impl Change {
         // 沿用格没有属于当前场景的原始槽位，只能在本场景新增覆盖。
         if !change.inherited() {
             if let Some(primary) = editor_slot_key(wheel, change.scope.as_ref(), &change.source) {
-                let legacy = recognize(&change.source) == Some(verb);
+                let legacy = recognize(&change.source).is_some_and(|old| {
+                    old == verb || (old == Verb::ClipToggle && verb.is_clipboard())
+                });
                 change.others = matching_cells(wheel, &change.source.action)
                     .filter(|cell| {
                         !legacy
@@ -190,7 +192,7 @@ impl Workspace {
             return false;
         };
         let Some(verb) = Verb::from_reference(reference)
-            .filter(|v| HISTORY_VERBS.contains(v) || *v == Verb::FileMenu)
+            .filter(|v| HISTORY_VERBS.contains(v) || matches!(v, Verb::ClipShow | Verb::FileMenu))
         else {
             return false;
         };

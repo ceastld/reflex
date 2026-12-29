@@ -43,7 +43,7 @@ fn direct(source: HitSource) -> bool {
 
 fn host_notice(verb: Verb, source: HitSource) -> bool {
     direct(source)
-        || (source == HitSource::Panel && matches!(verb, Verb::FileMenu | Verb::ClipToggle))
+        || (source == HitSource::Panel && (verb == Verb::FileMenu || verb.is_clipboard()))
 }
 
 pub(crate) enum Issue {
@@ -299,6 +299,7 @@ fn local_failure_hint(error: &str) -> Option<&'static str> {
         collect_copy::EMPTY => collect_copy::EMPTY,
         eaclip::MENU_WRONG_WINDOW => eaclip::MENU_WRONG_WINDOW,
         eaclip::HOST_BUSY => eaclip::HOST_BUSY,
+        eaclip::CLIP_SHOW_VERSION => eaclip::CLIP_SHOW_VERSION,
         eaclip::PATH_DELIMITER => "路径含分号或末尾空白，未提交。",
         FILES_REQUIRED => FILES_REQUIRED,
         DESKTOP_UNCONFIRMED => DESKTOP_UNCONFIRMED,

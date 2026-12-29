@@ -81,6 +81,7 @@ impl PanelContext {
         match Verb::panel_query(query)? {
             Verb::FileMenu => Some(PanelDirect::FileMenu),
             Verb::ClipToggle => Some(PanelDirect::Clipboard),
+            Verb::ClipShow => Some(PanelDirect::ClipShow),
             _ => None,
         }
     }
@@ -180,7 +181,7 @@ impl TriggerPanel {
     // 直连并不要求有同名绑定，只有直连结果时避免显示“没有匹配的动作”。
     pub(super) fn direct_result(&self, action: PanelDirect) -> Div {
         let glyph = match action {
-            PanelDirect::Clipboard => Icon::Clipboard,
+            PanelDirect::Clipboard | PanelDirect::ClipShow => Icon::Clipboard,
             PanelDirect::FileMenu => Icon::Grid,
         };
         div()

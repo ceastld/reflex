@@ -1497,6 +1497,7 @@ mod tests {
             ("收藏网页链接", Verb::SavePageLink),
             ("收藏选中网址", Verb::SaveSelectedLink),
             ("重开列表", Verb::ReopenList),
+            ("打开剪贴板历史", Verb::ClipShow),
         ] {
             let mut wheels = plugin_wheel(name);
             let original = wheels.clone();
@@ -1521,7 +1522,15 @@ mod tests {
             assert_eq!(review.apply(&mut wheels, 0, &[], |_| None).unwrap(), 1);
             assert_eq!(wheels.wheels[0].slots[0].action, expected);
         }
-        for label in ["重开其他窗口", "云笔记", "同步笔记", "新建笔记并分享"] {
+        for label in [
+            "重开其他窗口",
+            "云笔记",
+            "同步笔记",
+            "新建笔记并分享",
+            "剪贴板",
+            "剪贴板历史",
+            "切换剪贴板历史",
+        ] {
             let wheels = plugin_wheel(label);
             let group = ReplacementScope::All
                 .external_groups(&wheels.wheels[0])

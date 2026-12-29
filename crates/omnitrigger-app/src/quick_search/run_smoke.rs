@@ -89,14 +89,15 @@ fn isolated_eaclip_search() {
             crate::message_input::init(cx);
             let hidden = || WindowOptions { show: false, focus: false, ..Default::default() };
             let main = open_test_workspace(cx, hidden());
-            let (workspace, theme, index, missing, updating) = main.update(cx, |v, _, cx| {
+            let (workspace, theme, index, missing, missing_show, updating) = main.update(cx, |v, _, cx| {
                 // 仅在建立索引时模拟日常插件。输入搜索词不会执行任何动作。
                 let original_plugins = v.plugins.clone();
                 v.test_data = false;
                 v.plugins.simulate_eaclip_install(Err(r"D:\private\example.exe".into()));
                 let missing = SearchIndex::from_workspace(v);
+                let missing_show = SearchIndex::from_workspace(v);
                 for verb in [
-                    Verb::FileMenu, Verb::ClipToggle, Verb::SearchToggle, Verb::NewNote,
+                    Verb::FileMenu, Verb::ClipToggle, Verb::ClipShow, Verb::SearchToggle, Verb::NewNote,
                     Verb::OpenFavorites, Verb::SearchFavorites, Verb::SaveSelectedLink,
                 ] {
                     let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
@@ -112,7 +113,7 @@ fn isolated_eaclip_search() {
                 v.test_data = true;
                 v.browser_connector_ui.simulate_installed(false);
                 v.plugins = original_plugins;
-                (cx.weak_entity(), v.theme_mode, index, missing, updating)
+                (cx.weak_entity(), v.theme_mode, index, missing, missing_show, updating)
             }).unwrap();
             let search = cx.open_window(hidden(), |window, cx| {
                 let initial = index.results("");
@@ -120,7 +121,11 @@ fn isolated_eaclip_search() {
             }).unwrap();
             for (term, verb) in [
                 ("剪贴板", Verb::ClipToggle),
+                ("剪贴板历史", Verb::ClipToggle),
                 ("JTB", Verb::ClipToggle),
+                ("打开剪贴板", Verb::ClipShow),
+                ("打开剪贴板历史", Verb::ClipShow),
+                ("DkJtB", Verb::ClipShow),
                 ("文件菜单", Verb::FileMenu),
                 ("wjcd", Verb::FileMenu),
                 ("聚合搜索", Verb::SearchToggle),
@@ -152,6 +157,7 @@ fn isolated_eaclip_search() {
             no_target.eaclip_shortcuts.missing_target();
             for (index, term, hint) in [
                 (missing, "WjCd", "扩展页"),
+                (missing_show, "DKJTB", "扩展页"),
                 (updating, "文件菜单", "准备"),
                 (no_target, "JTB", "原窗口"),
             ] {

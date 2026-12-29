@@ -690,6 +690,13 @@ impl Workspace {
 
     pub(super) fn plugin_action_fields(&self, cx: &mut Context<Self>) -> Div {
         let action = self.draft_action.clone();
+        let clipboard_hint = match &action {
+            ActionSpec::Plugin(reference) if !self.test_data => {
+                crate::eaclip::Verb::from_reference(reference)
+                    .and_then(crate::eaclip::Verb::clipboard_hint)
+            }
+            _ => None,
+        };
         let needs_target = matches!(&action, ActionSpec::Plugin(reference)
             if crate::eaclip::Verb::from_wheel_action(reference)
                 .is_some_and(crate::eaclip::Verb::needs_target));
@@ -741,7 +748,8 @@ impl Workspace {
                                         _ => String::new(),
                                     }),
                             )
-                            .child(caption("运行依赖由插件统一管理，保存绑定不执行动作。")),
+                            .child(caption("运行依赖由插件统一管理，保存绑定不执行动作。"))
+                            .when_some(clipboard_hint, |el, hint| el.child(caption(hint))),
                     ),
             )
             .when(alternatives.len() > 1, |el| {

@@ -289,9 +289,9 @@ impl CommandExecutor {
         target: Option<omnitrigger_windows::ShortcutTarget>,
         source: crate::HitSource,
     ) -> Result<(u64, Option<crate::eaclip::page_link::Session>), String> {
-        // 动作库的试运行没有外部目标。其余入口切换剪贴板时不得补抓另一个窗口。
-        let needs_origin = verb.needs_target()
-            || (verb == crate::eaclip::Verb::ClipToggle && source != crate::HitSource::Preview);
+        // 动作库的试运行没有外部目标。其余剪贴板入口不得补抓另一个窗口。
+        let needs_origin =
+            verb.needs_target() || (verb.is_clipboard() && source != crate::HitSource::Preview);
         let target = match target {
             Some(target) => target,
             None if needs_origin => {
@@ -866,7 +866,7 @@ mod tests {
             HitSource::Wheel,
             HitSource::Input,
         ] {
-            for verb in [Verb::FileMenu, Verb::ClipToggle] {
+            for verb in [Verb::FileMenu, Verb::ClipToggle, Verb::ClipShow] {
                 let error = executor
                     .submit_eaclip(42, verb, None, source)
                     .err()

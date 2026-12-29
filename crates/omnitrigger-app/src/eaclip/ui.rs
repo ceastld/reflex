@@ -412,22 +412,24 @@ impl Workspace {
 #[test]
 fn clipboard_rechecks_foreground_without_reading_selection() {
     use super::InvocationSource;
-    assert!(!Verb::ClipToggle.needs_target());
-    for source in [
-        InvocationSource::QuickSearch,
-        InvocationSource::PanelButton,
-        InvocationSource::Action,
-    ] {
-        let mut checks = [Ok(()), Err("私有窗口信息".to_owned())].into_iter();
-        let mut guard = || source.check_target(Verb::ClipToggle, || checks.next().unwrap());
-        guard().unwrap();
-        let error = guard().unwrap_err();
-        let expected = if source == InvocationSource::PanelButton {
-            crate::panel_direct::TARGET_CHANGED
-        } else {
-            crate::selection_actions::MENU_TARGET_CHANGED
-        };
-        assert_eq!(error, expected);
+    for verb in [Verb::ClipToggle, Verb::ClipShow] {
+        assert!(!verb.needs_target());
+        for source in [
+            InvocationSource::QuickSearch,
+            InvocationSource::PanelButton,
+            InvocationSource::Action,
+        ] {
+            let mut checks = [Ok(()), Err("私有窗口信息".to_owned())].into_iter();
+            let mut guard = || source.check_target(verb, || checks.next().unwrap());
+            guard().unwrap();
+            let error = guard().unwrap_err();
+            let expected = if source == InvocationSource::PanelButton {
+                crate::panel_direct::TARGET_CHANGED
+            } else {
+                crate::selection_actions::MENU_TARGET_CHANGED
+            };
+            assert_eq!(error, expected);
+        }
     }
     InvocationSource::Action
         .check_target(Verb::SearchToggle, || panic!("不扩大其他动词的限制"))

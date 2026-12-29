@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "hostApiVersion": 1,
   "id": "eaclip",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "name": "EaClip",
   "description": "在本机使用 EaClip 的剪贴板、搜索、菜单、选区和网页链接收藏。",
   "settings": [],
@@ -18,6 +18,20 @@
         "activation": { "kind": "press", "value": { "kind": "key", "value": 81 } }
       },
       "runner": { "kind": "eaclip", "verb": "clip-toggle" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["clipboard_history"]
+    },
+    {
+      "id": "clip-show",
+      "version": 1,
+      "title": "打开剪贴板历史",
+      "description": "显示 EaClip 剪贴板历史，再次触发仍保持打开。需要 EaClip 0.34.13 或更新的独立桌面版（GPUI）。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 86 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "clip-show" },
       "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
       "effects": ["clipboard_history"]
     },

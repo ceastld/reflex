@@ -1589,7 +1589,12 @@ impl Workspace {
         let destination = match (self.test_data, change.verb) {
             (false, crate::eaclip::Verb::FileMenu) =>
                 "在资源管理器或 Windows 原生桌面触发时，会将选中路径传给 EaClip。其他应用打开普通菜单。",
+            (false, crate::eaclip::Verb::ClipShow) =>
+                "日常 EaClip 0.34.13+（GPUI）再次触发仍保持打开。数据来源可能不同，不会迁移或删除旧数据。",
+            (false, crate::eaclip::Verb::ClipToggle) =>
+                "切换日常 EaClip 剪贴板，窗口已展开并处于活动状态时会收起。数据来源可能不同，不会迁移或删除旧数据。",
             (true, crate::eaclip::Verb::ClipToggle) => "只打开本档文本历史，不连接日常 EaClip。",
+            (true, crate::eaclip::Verb::ClipShow) => "测试档不连接日常 EaClip，无法更换为此动作。",
             (true, _) => "只筛选本档文本历史，不连接日常 EaClip。",
             _ => "使用日常 EaClip，数据来源可能不同。不会迁移或删除旧数据。",
         };
@@ -1668,15 +1673,15 @@ impl Workspace {
         let mut buttons = div().flex().flex_wrap().gap(px(6.));
         let mut verbs = HISTORY_VERBS.to_vec();
         verbs.extend(WHEEL_VERBS);
-        if self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome) {
-            verbs.sort_by_key(|verb| match verb {
-                Verb::SavePageLink => 0,
-                Verb::CollectPage => 1,
-                Verb::CollectSelection => 2,
-                Verb::CollectCopy => 3,
-                _ => 4,
-            });
-        }
+        let chrome = self.wheel_scope.as_ref().is_some_and(WheelScope::is_chrome);
+        verbs.sort_by_key(|verb| match verb {
+            Verb::SavePageLink if chrome => 0,
+            Verb::CollectPage if chrome => 1,
+            Verb::CollectSelection if chrome => 2,
+            Verb::CollectCopy if chrome => 3,
+            Verb::ClipToggle | Verb::ClipShow => 4,
+            _ => 5,
+        });
         for (index, verb) in verbs.into_iter().enumerate() {
             let reference = crate::plugins::PluginActionRef::eaclip(verb);
             let reason = self.wheel_editor_unavailable(&ActionSpec::Plugin(reference));
@@ -1684,7 +1689,11 @@ impl Workspace {
             let hint = reason.or_else(|| chrome_links::eaclip_hint(verb).map(str::to_owned));
             let button = small(button(
                 ("wheel-eaclip", index as u64),
-                verb.wheel_label(),
+                if verb == Verb::ClipToggle {
+                    "切换剪贴板历史"
+                } else {
+                    verb.wheel_label()
+                },
                 Tone::Secondary,
                 enabled,
             ))

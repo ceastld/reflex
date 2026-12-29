@@ -1,4 +1,4 @@
-//! 仅用于 --check-eaclip。运行实例可能与安装清单所指的版本不同。
+//! 运行实例可能与安装清单所指的版本不同。诊断和切页共用同一份核验规则。
 use super::{Host, Verb, HISTORY_VERBS, WHEEL_VERBS};
 use crate::{
     plugins::{PluginActionRef, Plugins},
@@ -61,44 +61,73 @@ struct Build {
     runtime: String,
 }
 
+struct VerifiedBuild {
+    version: Version,
+    runtime: &'static str,
+    registered: bool,
+}
+
+impl VerifiedBuild {
+    fn summary(&self) -> Value {
+        let kind = if self.registered {
+            "registeredDev"
+        } else {
+            "installed"
+        };
+        json!({"kind": kind, "version": self.version.to_string(), "runtime": self.runtime})
+    }
+
+    fn supports_clip_show(&self) -> bool {
+        // 0.34.13 起，GPUI 在处理跨页请求前检查未保存的收藏和短语。
+        self.runtime == "gpui+rust" && self.version >= Version::new(0, 34, 13)
+    }
+}
+
+pub(super) fn require_clip_show(host: &Host) -> Result<(), String> {
+    if query(host).is_some_and(|build| build.supports_clip_show()) {
+        Ok(())
+    } else {
+        Err(super::CLIP_SHOW_VERSION.into())
+    }
+}
+
 pub(super) fn read(host: &Host) -> Value {
-    // ready 已核验进程及开发登记。可选诊断失败不改变已完成的就绪检查。
+    // 可选诊断失败不改变已完成的就绪检查。
+    query(host).map_or(Value::Null, |build| build.summary())
+}
+
+fn query(host: &Host) -> Option<VerifiedBuild> {
     let info = host.get::<AppInfo>("health/app-info").ok();
-    summary(
+    verified(
         info,
         host.peer.registration.is_some(),
         host.check_owner().is_ok(),
     )
 }
 
-fn summary(info: Option<AppInfo>, registered: bool, same_owner: bool) -> Value {
-    let Some(AppInfo { host }) = info else {
-        return Value::Null;
-    };
+fn verified(info: Option<AppInfo>, registered: bool, same_owner: bool) -> Option<VerifiedBuild> {
+    let host = info?.host;
     if !same_owner
         || registered != host.is_debug_configuration
         || host.assembly_version != host.file_version
     {
-        return Value::Null;
+        return None;
     }
-    let Ok(version) = Version::parse(&host.file_version) else {
-        return Value::Null;
-    };
+    let version = Version::parse(&host.file_version).ok()?;
     // 不回显任意预发布或构建元数据，只输出受支持的版本和运行时。
     if !version.pre.is_empty() || !version.build.is_empty() {
-        return Value::Null;
+        return None;
     }
     let runtime = match host.runtime.as_str() {
         "gpui+rust" => "gpui+rust",
         "tauri+rust" => "tauri+rust",
-        _ => return Value::Null,
+        _ => return None,
     };
-    let kind = if registered {
-        "registeredDev"
-    } else {
-        "installed"
-    };
-    json!({"kind": kind, "version": version.to_string(), "runtime": runtime})
+    Some(VerifiedBuild {
+        version,
+        runtime,
+        registered,
+    })
 }
 
 #[cfg(test)]
@@ -123,6 +152,7 @@ mod tests {
         let mut invalid = PluginActionRef::eaclip(Verb::SavePageLink);
         invalid.action_version += 1;
         slots[2].action = ActionSpec::Plugin(invalid);
+        slots[3].action = plugin(Verb::ClipShow);
         let mut binding = crate::settings::defaults().remove(0);
         binding.action = plugin(Verb::SaveSelectedLink);
         binding.enabled = true;
@@ -137,7 +167,7 @@ mod tests {
             let row = rows.iter().find(|r| r["action"] == verb.id()).unwrap();
             let slots = match verb {
                 Verb::CollectCopy => 2,
-                Verb::SavePageLink => 1,
+                Verb::SavePageLink | Verb::ClipShow => 1,
                 _ => 0,
             };
             assert_eq!(
@@ -165,18 +195,50 @@ mod tests {
     }
 
     #[test]
+    fn explicit_clipboard_navigation_requires_a_verified_gpui_with_draft_protection() {
+        for registered in [false, true] {
+            let supports = |version: &str, runtime: &str, same_owner| {
+                let mut value = info(registered);
+                value["clipHost"]["fileVersion"] = json!(version);
+                value["clipHost"]["assemblyVersion"] = json!(version);
+                value["clipHost"]["runtime"] = json!(runtime);
+                verified(serde_json::from_value(value).ok(), registered, same_owner)
+                    .is_some_and(|build| build.supports_clip_show())
+            };
+            assert!(supports("0.34.13", "gpui+rust", true));
+            assert!(supports("0.35.0", "gpui+rust", true));
+            assert!(!supports("0.34.12", "gpui+rust", true));
+            assert!(!supports("0.34.14", "tauri+rust", true));
+            assert!(!supports("0.34.14", "gpui+rust", false));
+            assert!(!supports("0.34.14-beta", "gpui+rust", true));
+        }
+    }
+
+    #[test]
+    #[ignore = "只读核对运行中 EaClip 的版本和运行时，不打开窗口或读取历史"]
+    fn running_host_supports_clip_show() {
+        let dir = crate::eaclip::root().unwrap();
+        let peer = crate::eaclip::listener(&dir, true).unwrap().unwrap();
+        let host = Host::new(&dir, peer);
+        assert!(host.ready().unwrap());
+        require_clip_show(&host).unwrap();
+    }
+
+    #[test]
     fn only_verified_host_fields_are_reported() {
         for (registered, kind) in [(false, "installed"), (true, "registeredDev")] {
             let data = serde_json::from_value(info(registered)).unwrap();
             assert_eq!(
-                summary(Some(data), registered, true),
+                verified(Some(data), registered, true).unwrap().summary(),
                 json!({"kind":kind,"version":"0.34.11","runtime":"gpui+rust"})
             );
         }
         let mut release = info(false);
         release["clipHost"]["runtime"] = json!("tauri+rust");
         assert_eq!(
-            summary(serde_json::from_value(release).ok(), false, true)["runtime"],
+            verified(serde_json::from_value(release).ok(), false, true)
+                .unwrap()
+                .summary()["runtime"],
             "tauri+rust"
         );
     }
@@ -184,9 +246,9 @@ mod tests {
     #[test]
     fn changed_owner_incomplete_or_untrusted_build_metadata_never_leaks() {
         let read = |value| serde_json::from_value::<AppInfo>(value).ok();
-        assert!(summary(read(info(true)), true, false).is_null());
-        assert!(summary(read(info(true)), false, true).is_null());
-        assert!(summary(None, true, true).is_null());
+        assert!(verified(read(info(true)), true, false).is_none());
+        assert!(verified(read(info(true)), false, true).is_none());
+        assert!(verified(None, true, true).is_none());
         for (field, value) in [
             ("assemblyVersion", json!("0.34.10")),
             ("fileVersion", Value::Null),
@@ -195,13 +257,13 @@ mod tests {
         ] {
             let mut payload = info(true);
             payload["clipHost"][field] = value;
-            assert!(summary(read(payload), true, true).is_null());
+            assert!(verified(read(payload), true, true).is_none());
         }
         for bad in ["0.34", "PRIVATE", "1.2.3-PRIVATE", "1.2.3+PRIVATE"] {
             let mut payload = info(false);
             payload["clipHost"]["fileVersion"] = json!(bad);
             payload["clipHost"]["assemblyVersion"] = json!(bad);
-            assert!(summary(read(payload), false, true).is_null());
+            assert!(verified(read(payload), false, true).is_none());
         }
     }
 }

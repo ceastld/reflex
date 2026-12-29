@@ -35,11 +35,14 @@ pub(crate) const PATH_DELIMITER: &str =
 pub(crate) const ACCESS_DENIED: &str = "EaClip 拒绝本机访问，请检查用户和权限设置。";
 pub(crate) const INCOMPATIBLE: &str = "EaClip 未接受该动作，请检查版本。";
 pub(crate) const HOST_BUSY: &str = "EaClip 仍在忙，本次未提交。请稍后重试。";
+pub(crate) const CLIP_SHOW_VERSION: &str =
+    "未确认 EaClip 为 0.34.13 或更新的 GPUI 版，未请求切页。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Verb {
     ClipToggle,
+    ClipShow,
     SearchToggle,
     NewNote,
     SearchFavorites,
@@ -57,7 +60,7 @@ pub(crate) enum Verb {
 
 pub(crate) const HISTORY_VERBS: [Verb; 2] = [Verb::ClipToggle, Verb::SearchToggle];
 
-pub(crate) const WHEEL_VERBS: [Verb; 12] = [
+pub(crate) const WHEEL_VERBS: [Verb; 13] = [
     Verb::NewNote,
     Verb::SearchFavorites,
     Verb::OpenFavorites,
@@ -70,6 +73,7 @@ pub(crate) const WHEEL_VERBS: [Verb; 12] = [
     Verb::CollectCopy,
     Verb::SaveSelectedLink,
     Verb::ReopenList,
+    Verb::ClipShow,
 ];
 
 impl Verb {
@@ -82,6 +86,10 @@ impl Verb {
             || query.eq_ignore_ascii_case("jtb")
         {
             Some(Self::ClipToggle)
+        } else if matches!(query, "打开剪贴板" | "打开剪贴板历史")
+            || query.eq_ignore_ascii_case("dkjtb")
+        {
+            Some(Self::ClipShow)
         } else {
             None
         }
@@ -94,6 +102,7 @@ impl Verb {
             Some(
                 Self::FileMenu
                     | Self::ClipToggle
+                    | Self::ClipShow
                     | Self::SearchToggle
                     | Self::NewNote
                     | Self::SearchFavorites
@@ -121,6 +130,7 @@ impl Verb {
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::ClipToggle => "clip-toggle",
+            Self::ClipShow => "clip-show",
             Self::SearchToggle => "search-toggle",
             Self::NewNote => "new-note",
             Self::SearchFavorites => "search-favorites",
@@ -140,6 +150,7 @@ impl Verb {
     pub(crate) fn wheel_label(self) -> &'static str {
         match self {
             Self::ClipToggle => "剪贴板历史",
+            Self::ClipShow => "打开剪贴板历史",
             Self::SearchToggle => "聚合搜索",
             Self::NewNote => "新建笔记",
             Self::SearchFavorites => "搜索收藏",
@@ -172,6 +183,20 @@ impl Verb {
         matches!(self, Self::CollectPage | Self::SavePageLink)
     }
 
+    pub(crate) fn is_clipboard(self) -> bool {
+        matches!(self, Self::ClipToggle | Self::ClipShow)
+    }
+
+    pub(crate) fn clipboard_hint(self) -> Option<&'static str> {
+        match self {
+            Self::ClipToggle => Some("切换剪贴板历史。窗口已展开并处于活动状态时会收起。"),
+            Self::ClipShow => {
+                Some("从收藏切到历史，已打开时保持显示。需 EaClip 0.34.13 或更新的 GPUI 版。")
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn needs_target(self) -> bool {
         matches!(
             self,
@@ -196,6 +221,8 @@ impl Verb {
         let line = match (self, text) {
             // 不指定页签时，启用“记住页签”的宿主可能会回到收藏页。
             (Self::ClipToggle, None) => "clip toggle --tab clip".into(),
+            // 收藏和历史共用窗口。toggle 可能直接收起收藏，show 才会请求切页。
+            (Self::ClipShow, None) => "clip show --tab clip".into(),
             (Self::SearchToggle, None) => "search show_or_hide".into(),
             // 不使用默认的剪贴板来源。空白草稿必须明确指定 text 且不传正文。
             (Self::NewNote, None) => "collect text".into(),
@@ -607,13 +634,13 @@ impl InvocationSource {
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         // 剪贴板会使用原窗口作为粘贴目标，但不需要抓取选区。
-        if !verb.needs_target() && verb != Verb::ClipToggle && self != Self::PanelButton {
+        if !verb.needs_target() && !verb.is_clipboard() && self != Self::PanelButton {
             return Ok(());
         }
         check().map_err(|error| {
             if self == Self::PanelButton {
                 crate::panel_direct::TARGET_CHANGED.to_owned()
-            } else if verb == Verb::ClipToggle {
+            } else if verb.is_clipboard() {
                 crate::selection_actions::MENU_TARGET_CHANGED.to_owned()
             } else {
                 error
@@ -644,6 +671,9 @@ pub(crate) fn invoke(
     }
     let dir = root()?;
     let host = connect(&dir)?;
+    if verb == Verb::ClipShow {
+        running_host::require_clip_show(&host)?;
+    }
     let snapshot = target.snapshot()?;
     verb.check_origin(snapshot.process_id, host.peer.pid)?;
     let hwnd = if snapshot.process_id == host.peer.pid || snapshot.process_id == std::process::id()
@@ -756,6 +786,7 @@ mod tests {
         );
         for (verb, line) in [
             (Verb::FileMenu, "menu file"),
+            (Verb::ClipShow, "clip show --tab clip"),
             (Verb::Bookmarks, "menu bookmarks"),
             (Verb::Reopen, "menu reopen"),
             (Verb::ReopenList, "menu reopen --show true"),
@@ -879,6 +910,8 @@ mod tests {
                 true,
             ),
             (Verb::NewNote, "collect text", 200, accepted, true),
+            (Verb::ClipShow, "clip show --tab clip", 200, accepted, true),
+            (Verb::ClipShow, "clip show --tab clip", 307, "{}", false),
             (Verb::SearchFavorites, "search favor", 200, accepted, true),
             (
                 Verb::ReopenList,

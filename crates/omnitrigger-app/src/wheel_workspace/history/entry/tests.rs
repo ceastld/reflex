@@ -67,6 +67,36 @@ fn exact_source_and_label_limit_each_offer_even_when_the_other_command_is_valid(
     assert!(recognize(&source.slots[2]).is_none());
 }
 
+#[test]
+fn showing_history_preserves_the_legacy_label_boundary_and_requires_explicit_picks() {
+    let mut wheel = fixture();
+    let mut alias = wheel.slots[1].clone();
+    alias.label = "另一个入口".into();
+    alias.position.as_mut().unwrap().sector = 3;
+    wheel.slots.push(alias);
+    let mut change = Change::new(&wheel, None, wheel.slots[1].clone(), Verb::ClipShow, false);
+    assert_eq!((change.others.len(), change.count()), (1, 1));
+    let mut expected = wheel.clone();
+    let scenes = CompiledScenes::default();
+    assert!(change
+        .apply(&mut wheel, None, Some((1, 1)), &scenes, true)
+        .is_err());
+    assert_eq!(wheel, expected);
+    for picked in [false, true] {
+        let mut actual = wheel.clone();
+        change.select_all(picked);
+        change
+            .apply(&mut actual, None, Some((1, 1)), &scenes, false)
+            .unwrap();
+        let show = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::ClipShow));
+        expected.slots[1].action = show.clone();
+        if picked {
+            expected.app_overrides[0].slots[1].action = show;
+        }
+        assert_eq!(actual, expected);
+    }
+}
+
 impl Workspace {
     /// 临时窗口、空动作库、模拟日常 EaClip，不启动外部程序。
     pub(crate) fn check_legacy_entries(&mut self, cx: &mut Context<Self>) {
@@ -113,6 +143,25 @@ impl Workspace {
             assert!(self.legacy_entry(&expected.wheels[0].slots[i]).is_none());
             assert!(self.wheel_history_change.is_none());
         }
+        // 主布局仍是切换。应用内旧动作包改为只打开，先取消一次再确认。
+        self.set_wheel_scope(Some(WheelScope::App("example.exe".into())), cx);
+        self.select_wheel_cell((1, 1), cx);
+        for save in [false, true] {
+            self.set_wheel_replacing(true, cx);
+            self.put_wheel_eaclip(Verb::ClipShow, cx);
+            let change = self.wheel_history_change.clone().unwrap();
+            assert_eq!(change.verb, Verb::ClipShow);
+            assert_eq!(Wheels::load(&path).unwrap(), expected);
+            if save {
+                expected.wheels[0].app_overrides[0].slots[1].action = change.action();
+            } else {
+                self.set_wheel_replacing(false, cx);
+            }
+            self.confirm_history_change(&change, cx);
+            assert_eq!(Wheels::load(&path).unwrap(), expected);
+            assert!(self.wheel_history_change.is_none());
+        }
+        self.set_wheel_scope(None, cx);
         assert_eq!(settings::load_from(&path).unwrap(), bindings);
         assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
     }

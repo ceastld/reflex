@@ -74,7 +74,7 @@ fn ordinary_panel_bindings_report_only_file_menu_and_clipboard_failures() {
         assert!(pending.panel_reply(&event).is_none());
         assert!(pending.search_reply(&event).is_none());
         let notice = pending.host_reply(&event);
-        if matches!(verb, Verb::FileMenu | Verb::ClipToggle) {
+        if matches!(verb, Verb::FileMenu | Verb::ClipToggle | Verb::ClipShow) {
             check(rejected.unwrap(), source, verb.wheel_label(), "未提交");
             check(busy.unwrap(), source, verb.wheel_label(), "上次操作");
             check(notice.unwrap(), source, verb.wheel_label(), "EaClip");
@@ -342,6 +342,7 @@ fn only_local_preflight_errors_skip_the_trigger_reset() {
         eaclip::PATH_DELIMITER,
         eaclip::PATHS_INVALID,
         eaclip::EDIT_PENDING,
+        eaclip::CLIP_SHOW_VERSION,
         collect_copy::BUSY,
         collect_copy::FOCUS,
         collect_copy::UNSAFE,

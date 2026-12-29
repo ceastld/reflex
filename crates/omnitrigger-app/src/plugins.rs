@@ -1529,6 +1529,7 @@ mod tests {
                 85,
             ),
             (Verb::ReopenList, "reopen-list", "重开列表", 72),
+            (Verb::ClipShow, "clip-show", "打开剪贴板历史", 86),
         ] {
             let mut action = PluginActionRef::eaclip(verb);
             assert_eq!(action.action_id, id);

@@ -18,6 +18,7 @@ impl PanelDirect {
         match self {
             Self::FileMenu => Verb::FileMenu,
             Self::Clipboard => Verb::ClipToggle,
+            Self::ClipShow => Verb::ClipShow,
         }
     }
 }
@@ -49,7 +50,7 @@ impl Workspace {
             && !self.mode.history_only()
             && !self.recording
             && !self.legacy_close_requested
-            && [Verb::FileMenu, Verb::ClipToggle]
+            && [Verb::FileMenu, Verb::ClipToggle, Verb::ClipShow]
                 .into_iter()
                 .all(|verb| self.eaclip_verb(&PluginActionRef::eaclip(verb)) == Ok(verb))
     }
@@ -149,7 +150,11 @@ mod tests {
             assert_eq!(context.generation, self.panel_show_generation);
             assert!(context.direct_queries);
             assert!(self.panel_direct_buttons(&PanelTarget::default()).is_none());
-            for action in [PanelDirect::Clipboard, PanelDirect::FileMenu] {
+            for action in [
+                PanelDirect::Clipboard,
+                PanelDirect::FileMenu,
+                PanelDirect::ClipShow,
+            ] {
                 assert_eq!(
                     self.submit_panel_direct(action, &PanelTarget::default()),
                     Err(TARGET_CHANGED)
@@ -215,10 +220,11 @@ mod tests {
     }
 
     #[test]
-    fn panel_clicks_select_only_the_two_window_actions() {
+    fn panel_clicks_select_only_the_fixed_window_actions() {
         for (action, verb, command) in [
             (PanelDirect::FileMenu, Verb::FileMenu, "file-menu"),
             (PanelDirect::Clipboard, Verb::ClipToggle, "clip-toggle"),
+            (PanelDirect::ClipShow, Verb::ClipShow, "clip-show"),
         ] {
             assert_eq!(action.verb(), verb);
             assert_eq!(action.verb().id(), command);

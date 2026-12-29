@@ -21,12 +21,14 @@ pub(super) fn legacy_card(id: u64, action: PanelDirect) -> PanelItem {
             },
             disabled_reason: None,
         }),
-        PanelDirect::Clipboard => ActionSpec::Invoke(omnitrigger_actions::ActionCall {
-            package_id: "examples.n10-rust".into(),
-            action_id: "toggle".into(),
-            action_version: 1,
-            input: serde_json::json!({"dataRoot":"PRIVATE"}),
-        }),
+        PanelDirect::Clipboard | PanelDirect::ClipShow => {
+            ActionSpec::Invoke(omnitrigger_actions::ActionCall {
+                package_id: "examples.n10-rust".into(),
+                action_id: "toggle".into(),
+                action_version: 1,
+                input: serde_json::json!({"dataRoot":"PRIVATE"}),
+            })
+        }
     };
     tile.detail = crate::action_detail(&tile.binding.action);
     tile
@@ -67,6 +69,13 @@ fn source_labels_distinguish_same_named_bindings_without_exposing_arguments() {
     clips.state = PanelState::Unavailable;
     assert_eq!(clips.source_label(direct), Some("动作包"));
     assert_eq!(clips.source_hint("动作包"), "未就绪 动作包 · other");
+
+    let old_show = legacy_card(43, PanelDirect::ClipShow);
+    assert_eq!(old_show.title, "打开剪贴板历史");
+    assert_eq!(
+        old_show.source_label(context.exact(Group::All, "dkjtb")),
+        Some("旧动作包")
+    );
 }
 
 #[test]
@@ -78,6 +87,9 @@ fn daily_aliases_require_the_all_group_and_never_generate_a_binding_request() {
         ("剪贴板历史", PanelDirect::Clipboard),
         ("切换剪贴板历史", PanelDirect::Clipboard),
         ("JTB", PanelDirect::Clipboard),
+        ("打开剪贴板", PanelDirect::ClipShow),
+        ("打开剪贴板历史", PanelDirect::ClipShow),
+        ("  DKjtB ", PanelDirect::ClipShow),
     ] {
         let mut context = direct_context();
         assert_eq!(context.exact(Group::All, term), Some(expected));
@@ -94,7 +106,15 @@ fn daily_aliases_require_the_all_group_and_never_generate_a_binding_request() {
         context.direct_queries = false;
         assert!(context.exact(Group::All, term).is_none());
     }
-    for other in ["", "剪贴", "文件菜单设置", "动作 wjcd", "jtb1"] {
+    for other in [
+        "",
+        "剪贴",
+        "文件菜单设置",
+        "动作 wjcd",
+        "jtb1",
+        "dkjtb1",
+        "打开历史",
+    ] {
         assert!(direct_context().exact(Group::All, other).is_none());
     }
 }
@@ -134,6 +154,7 @@ fn isolated_direct_search() {
         let items = vec![
             legacy_card(41, PanelDirect::FileMenu),
             legacy_card(42, PanelDirect::Clipboard),
+            legacy_card(43, PanelDirect::ClipShow),
         ];
         let handle = cx.open_window(WindowOptions { show: false, focus: false, ..Default::default() }, |window, cx| {
             cx.new(|cx| TriggerPanel::new(items.clone(), direct_context(), requests, UiWake::new(), window, cx))
@@ -152,9 +173,22 @@ fn isolated_direct_search() {
             press(panel, "escape", false, window, cx);
             assert!(panel.search.read(cx).text_ref().is_empty());
             assert!(rx.try_recv().is_err() && panel.is_visible());
-            for (term, verb) in [("文件菜单", PanelDirect::FileMenu), (" JTB ", PanelDirect::Clipboard), ("剪贴板", PanelDirect::Clipboard)] {
+            for (term, verb) in [
+                ("文件菜单", PanelDirect::FileMenu),
+                (" JTB ", PanelDirect::Clipboard),
+                ("剪贴板", PanelDirect::Clipboard),
+                ("打开剪贴板", PanelDirect::ClipShow),
+                ("打开剪贴板历史", PanelDirect::ClipShow),
+                ("dkjtb", PanelDirect::ClipShow),
+            ] {
                 panel.present(window, cx);
+                assert_eq!(panel.clipboard_button(), PanelDirect::Clipboard);
                 type_query(panel, term, cx);
+                if verb == PanelDirect::ClipShow {
+                    assert_eq!(panel.clipboard_button().button(), ("panel-clip-show", "打开历史"));
+                } else {
+                    assert_eq!(panel.clipboard_button().button(), ("panel-clipboard", "剪贴板"));
+                }
                 // 悬停旧卡只提示点击来源，不能把默认回车从直连切到旧绑定。
                 panel.hovered = panel.visible_items.first().map(|&i| panel.items[i].id);
                 assert_eq!(panel.chosen_direct(), Some(verb));
@@ -178,6 +212,16 @@ fn isolated_direct_search() {
                     if sent == verb && target.foreground == direct_context().target.foreground));
                 assert!(rx.try_recv().is_err());
             }
+            // 同一位置从切换变为打开时，不沿用按下旧按钮的动作。
+            panel.present(window,cx);
+            panel.direct_press = Some((PanelDirect::Clipboard, 7));
+            panel.search.update(cx, |input, cx| input.set_text("打开剪贴板历史", cx));
+            assert!(panel.release_direct(PanelDirect::Clipboard, 7, cx).is_none());
+            panel.set_query("打开剪贴板历史".into());
+            assert!(panel.direct_press.is_none());
+            assert_eq!(panel.visible_items, vec![2]);
+            press(panel,"1",false,window,cx);
+            assert!(matches!(rx.try_recv(), Ok(PanelRequest::Run(binding, _, 7)) if *binding == items[2].binding));
             // 明确选卡片可以执行同名绑定。上移可切回页眉，直连不占数字编号。
             for key in ["enter", "1"] {
                 panel.present(window,cx);

@@ -13,6 +13,7 @@ use super::{title_rank, Destination};
 pub(super) struct EaClipShortcuts {
     panel_notice: Option<&'static str>,
     clipboard: bool,
+    clipboard_show: bool,
     search_toggle: bool,
     files: bool,
     page_link: bool,
@@ -39,6 +40,7 @@ impl EaClipShortcuts {
         Self {
             panel_notice: Some("EaClip 暂不可用，请在扩展页检查。"),
             clipboard: available(Verb::ClipToggle),
+            clipboard_show: available(Verb::ClipShow),
             search_toggle: available(Verb::SearchToggle),
             files: available(Verb::FileMenu),
             page_link: available(Verb::SavePageLink),
@@ -93,6 +95,7 @@ impl EaClipShortcuts {
             _ => Verb::panel_query(query).filter(|verb| match verb {
                 Verb::FileMenu => self.files,
                 Verb::ClipToggle => self.clipboard,
+                Verb::ClipShow => self.clipboard_show,
                 _ => false,
             })?,
         };
@@ -474,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn panel_queries_share_only_the_two_exact_daily_shortcuts() {
+    fn panel_queries_share_only_exact_daily_shortcuts() {
         let mut plugins = Plugins::default();
         plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
         let index = shortcut_index(&plugins, false);
@@ -485,6 +488,9 @@ mod tests {
             (" 剪贴板历史", Verb::ClipToggle),
             ("切换剪贴板历史 ", Verb::ClipToggle),
             ("\tJtB\u{3000}", Verb::ClipToggle),
+            (" 打开剪贴板", Verb::ClipShow),
+            ("打开剪贴板历史 ", Verb::ClipShow),
+            ("\tDkJtB\u{3000}", Verb::ClipShow),
         ] {
             assert_eq!(Verb::panel_query(query), Some(verb));
             assert!(matches!(&destinations(&index, query)[0],
@@ -499,6 +505,10 @@ mod tests {
             "打开文件菜单",
             "剪贴板查看器",
             "剪贴板 历史",
+            "打开剪贴板设置",
+            "打开 剪贴板",
+            "dkjtbx",
+            "动作：dkjtb",
             "wjc",
             "jtbx",
             "wjcd 1",
@@ -515,12 +525,48 @@ mod tests {
         for (allowed, enabled, disabled) in [
             (Verb::ClipToggle, "jtb", "wjcd"),
             (Verb::FileMenu, "wjcd", "jtb"),
+            (Verb::ClipShow, "dkjtb", "jtb"),
+            (Verb::ClipToggle, "jtb", "dkjtb"),
         ] {
             let shortcuts = EaClipShortcuts::new(true, false, |reference| {
                 Verb::from_reference(reference).filter(|verb| *verb == allowed)
             });
             assert!(shortcuts.find(&index.actions, enabled).is_some());
             assert!(shortcuts.find(&index.actions, disabled).is_none());
+        }
+    }
+
+    #[test]
+    fn open_clipboard_keeps_namesakes_and_never_falls_back_to_toggle() {
+        let mut plugins = Plugins::default();
+        plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 9)));
+        let mut index = shortcut_index(&plugins, false);
+        let legacy = package("legacy", "打开剪贴板历史");
+        index.actions.insert(0, SearchAction::from_package(&legacy));
+        let old = ActionSpec::Invoke(default_call(&legacy));
+        let show = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::ClipShow));
+        let toggle = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::ClipToggle));
+        for query in ["打开剪贴板", "打开剪贴板历史"] {
+            let items = destinations(&index, query);
+            assert!(matches!(&items[0], Destination::RunAction { action, .. } if **action == show));
+            assert!(items[1..].iter().any(|item| matches!(item,
+                Destination::RunAction { action, .. } if **action == old)));
+            assert!(!items[1..].iter().any(|item| matches!(item,
+                Destination::RunAction { action, .. } if **action == show)));
+        }
+        index.actions.retain(|entry| entry.action != show);
+        for query in ["打开剪贴板", "打开剪贴板历史", "dkjtb"] {
+            assert!(matches!(
+                &destinations(&index, query)[0],
+                Destination::EaClipUnavailable {
+                    verb: Verb::ClipShow,
+                    ..
+                }
+            ));
+        }
+        for query in ["剪贴板", "剪贴板历史", "jtb"] {
+            assert!(matches!(&destinations(&index, query)[0],
+                Destination::RunAction { action, .. } if **action == toggle));
         }
     }
 
@@ -532,6 +578,7 @@ mod tests {
         let original = shortcut_index(&plugins, true);
         for (query, verb) in [
             ("JtB", Verb::ClipToggle),
+            ("DKJTB", Verb::ClipShow),
             ("WJCD", Verb::FileMenu),
             (" JhSs ", Verb::SearchToggle),
             ("WySc", Verb::SavePageLink),
@@ -556,6 +603,10 @@ mod tests {
             "jt",
             "wjc",
             "jtbx",
+            "dkjt",
+            "dkjtb 1",
+            "动作：打开剪贴板历史",
+            "应用: dkjtb",
             "wjcd 1",
             "聚合",
             "聚合搜索框",
@@ -614,7 +665,7 @@ mod tests {
                 destinations(index, "剪贴板")[0],
                 Destination::Page(Page::TextHistory)
             );
-            for query in ["jtb", "wjcd"] {
+            for query in ["jtb", "wjcd", "dkjtb"] {
                 assert!(matches!(index.results(query), Results::ApplicationsLoading));
             }
         }
@@ -630,7 +681,7 @@ mod tests {
                     ..
                 ]
             ));
-            for query in ["jtb", "wjcd"] {
+            for query in ["jtb", "wjcd", "dkjtb"] {
                 assert!(matches!(destinations(index, query).as_slice(),
                     [Destination::EaClipUnavailable { reason, .. }] if reason.contains("扩展页")));
             }
@@ -655,6 +706,9 @@ mod tests {
             ("剪贴板历史", Verb::ClipToggle),
             ("切换剪贴板历史", Verb::ClipToggle),
             ("JtB", Verb::ClipToggle),
+            ("打开剪贴板", Verb::ClipShow),
+            ("打开剪贴板历史", Verb::ClipShow),
+            ("DkJtB", Verb::ClipShow),
         ] {
             for catalog in [&mut index, &mut original] {
                 catalog
