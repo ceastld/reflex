@@ -136,6 +136,23 @@ impl Shortcut<'_> {
                 items.insert(0, Destination::EaClipUnavailable { verb, reason });
             }
         }
+        // 缩写可能只匹配到动作包，直连是随后补入的。混排时不用包自填的名称证明来源。
+        for item in items {
+            let Destination::RunAction {
+                provider, action, ..
+            } = item
+            else {
+                continue;
+            };
+            if let ActionSpec::Invoke(call) = action.as_ref() {
+                let source = crate::legacy_wheel::source_label(action).unwrap_or("动作包");
+                *provider = if call.validate().is_ok() {
+                    format!("{source} · {} / {}", call.package_id, call.action_id)
+                } else {
+                    source.into()
+                };
+            }
+        }
     }
 }
 
@@ -407,6 +424,85 @@ mod tests {
             panic!("应返回可选条目：{query}")
         };
         items
+    }
+
+    #[test]
+    fn direct_aliases_label_packages_even_when_only_the_package_matches_the_abbreviation() {
+        let mut plugins = Plugins::default();
+        plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 13)));
+        let mut index = shortcut_index(&plugins, false);
+        let mut package = package("examples.wjcd", "文件菜单");
+        package.package_name = "EaClip".into();
+        index
+            .actions
+            .insert(0, SearchAction::from_package(&package));
+        let old = ActionSpec::Invoke(default_call(&package));
+        let direct = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::FileMenu));
+        for blocked in [false, true] {
+            if blocked {
+                index.eaclip_shortcuts.missing_target();
+            }
+            for query in [" WjCd ", "文件菜单"] {
+                let items = destinations(&index, query);
+                if blocked {
+                    assert!(matches!(
+                        items[0],
+                        Destination::EaClipUnavailable {
+                            verb: Verb::FileMenu,
+                            ..
+                        }
+                    ));
+                } else {
+                    assert!(
+                        matches!(&items[0], Destination::RunAction { action, .. } if **action == direct)
+                    );
+                }
+                assert!(items[1..].iter().any(|item| matches!(item,
+                    Destination::RunAction { title, action, provider }
+                        if title == "文件菜单" && **action == old
+                        && provider == "动作包 · examples.wjcd / format-json")));
+            }
+            for query in ["wjc", "动作：wjcd"] {
+                assert!(destinations(&index, query).iter().any(|item| matches!(item,
+                    Destination::RunAction { action, provider, .. }
+                        if **action == old && provider == "EaClip")));
+            }
+        }
+    }
+
+    #[test]
+    fn direct_clipboard_results_keep_call_order_and_never_use_parameters_or_paths_as_source() {
+        let mut plugins = Plugins::default();
+        plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 13)));
+        let mut index = shortcut_index(&plugins, false);
+        for id in ["examples.n10-rust", "another", "invalid/path"] {
+            let mut entry = package(id, "JTB");
+            entry.definition.id = "toggle".into();
+            entry.definition.version = 1;
+            let mut action = SearchAction::from_package(&entry);
+            let ActionSpec::Invoke(call) = &mut action.action else {
+                unreachable!()
+            };
+            call.input = serde_json::json!({"dataRoot": "private/path"});
+            index.actions.push(action);
+        }
+        let items = destinations(&index, "jtb");
+        let providers: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                Destination::RunAction { provider, .. } => Some(provider.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            providers,
+            [
+                "EaClip",
+                "旧动作包 · examples.n10-rust / toggle",
+                "动作包 · another / toggle",
+                "动作包",
+            ]
+        );
     }
 
     #[test]

@@ -76,6 +76,61 @@ fn open_test_workspace(cx: &mut App, options: WindowOptions) -> WindowHandle<Wor
     .unwrap()
 }
 
+// 输入、点击和回车留在同一次 GPUI 更新里，令输入框通知尚未送达。
+// 用不可用项观察点击是否生效。整个序列不访问剪贴板，也不向宿主发出动作。
+fn check_late_search_events(
+    search: &mut QuickSearch,
+    window: &mut Window,
+    cx: &mut Context<QuickSearch>,
+) {
+    use crate::eaclip::Verb;
+    let key = |name, is_held| KeyDownEvent {
+        keystroke: gpui::Keystroke::parse(name).unwrap(),
+        is_held,
+    };
+    search.application_refresh = ApplicationRefresh::Loading;
+    for (term, expected) in [
+        ("wjcd", Verb::FileMenu),
+        ("JtB", Verb::ClipToggle),
+        ("打开剪贴板历史", Verb::ClipShow),
+    ] {
+        let old = Destination::EaClipUnavailable {
+            verb: Verb::CollectSelection,
+            reason: "上一轮",
+        };
+        search.results = Results::Destinations(vec![old.clone(), old.clone()]);
+        let shown = search.input_revision;
+        search.selected = 1;
+        search.fill_query(term, window, cx);
+        assert_ne!(shown, search.input.read(cx).edit_revision());
+        search.click_destination(shown, 0, &old, window, cx);
+        assert_eq!(search.selected, 1);
+        search.key_down(&key("enter", true), window, cx);
+        assert_eq!(search.selected, 1);
+        search.key_down(&key("enter", false), window, cx);
+        assert_eq!(search.input_revision, search.input.read(cx).edit_revision());
+        assert_eq!(search.selected, 0);
+        let Results::Destinations(items) = &search.results else {
+            panic!("应保留直连提示")
+        };
+        let notice = items[0].clone();
+        assert!(
+            matches!(&notice, Destination::EaClipUnavailable {verb, reason}
+            if *verb == expected && reason.contains("准备"))
+        );
+
+        // 改写同一别名后，新旧结果内容相同。旧回调不能再改变当前选择。
+        let stale = search.input_revision;
+        search.fill_query(format!(" {term} "), window, cx);
+        search.sync_input(window, cx);
+        search.selected = 1;
+        search.click_destination(stale, 0, &notice, window, cx);
+        assert_eq!(search.selected, 1);
+        search.click_destination(search.input_revision, 0, &notice, window, cx);
+        assert_eq!(search.selected, 0);
+    }
+}
+
 #[test]
 #[ignore = "独立隐藏 GPUI 窗口，不安装 Hook 或访问日常 EaClip"]
 fn isolated_eaclip_search() {
@@ -181,6 +236,11 @@ fn isolated_eaclip_search() {
                 }).unwrap();
                 search.update(cx, |v, _, _| assert_eq!(v.selected, 0)).unwrap();
             }
+            let updating = search.update(cx, |v, w, cx| {
+                let ready = std::mem::replace(&mut v.index, updating);
+                check_late_search_events(v,w,cx);
+                std::mem::replace(&mut v.index, ready)
+            }).unwrap();
             let mut no_target = search.update(cx, |v, _, _| {
                 std::mem::take(&mut v.index)
             }).unwrap();

@@ -2825,42 +2825,8 @@ impl QuickSearch {
             input.set_placeholder(SEARCH_PLACEHOLDER);
             input
         });
-        let input_changes = cx.observe_in(&input, window, |this, input, window, cx| {
-            let input = input.read(cx);
-            let revision = input.edit_revision();
-            let selection = input.selection_position();
-            if this.input_revision == revision {
-                if !this.has_temporary_query() && this.bookmark_name_edit.is_none() {
-                    let mut last = this.index.recent.last_input.borrow_mut();
-                    if !last.query.is_empty() && last.query == input.text_ref() {
-                        last.selection = Some(selection);
-                    }
-                }
-                return;
-            }
-            this.input_revision = revision;
-            if this.bookmark_name_edit.is_some() {
-                this.results = Results::BookmarkNameInput(None);
-                cx.notify();
-                return;
-            }
-            let query = input.text();
-            this.result_copied = false;
-            this.copied_file_path = None;
-            if matches!(&this.result_save, ResultSaveState::Finished { query: saved, .. } if saved != &query) {
-                this.result_save = ResultSaveState::Ready;
-            }
-            if matches!(this.input_file_load, InputFileLoadState::Failed(_)) {
-                this.input_file_load = InputFileLoadState::Ready;
-            }
-            this.bookmark_limit_reached = false;
-            this.bookmark_save_error = None;
-            this.refresh_results(&query, window, cx);
-            // 改写别名可能得到完全相同的结果，不能沿用上次手选的同名项。
-            if this.index.eaclip_shortcuts.protected_query(&query).is_some() {
-                this.selected = 0;
-            }
-            this.remember_search_input(query, selection);
+        let input_changes = cx.observe_in(&input, window, |this, _, window, cx| {
+            this.sync_input(window, cx);
         });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -3235,6 +3201,50 @@ impl QuickSearch {
         cx.notify();
     }
 
+    fn sync_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        let revision = input.edit_revision();
+        let selection = input.selection_position();
+        if self.input_revision == revision {
+            if !self.has_temporary_query() && self.bookmark_name_edit.is_none() {
+                let mut last = self.index.recent.last_input.borrow_mut();
+                if !last.query.is_empty() && last.query == input.text_ref() {
+                    last.selection = Some(selection);
+                }
+            }
+            return;
+        }
+        self.input_revision = revision;
+        if self.bookmark_name_edit.is_some() {
+            self.results = Results::BookmarkNameInput(None);
+            cx.notify();
+            return;
+        }
+        let query = input.text();
+        self.result_copied = false;
+        self.copied_file_path = None;
+        if matches!(&self.result_save, ResultSaveState::Finished { query: saved, .. } if saved != &query)
+        {
+            self.result_save = ResultSaveState::Ready;
+        }
+        if matches!(self.input_file_load, InputFileLoadState::Failed(_)) {
+            self.input_file_load = InputFileLoadState::Ready;
+        }
+        self.bookmark_limit_reached = false;
+        self.bookmark_save_error = None;
+        self.refresh_results(&query, window, cx);
+        // 改写别名可能得到完全相同的结果，不能沿用上次手选的同名项。
+        if self
+            .index
+            .eaclip_shortcuts
+            .protected_query(&query)
+            .is_some()
+        {
+            self.selected = 0;
+        }
+        self.remember_search_input(query, selection);
+    }
+
     fn refresh_results(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.bookmark_name_edit.is_some() {
             return;
@@ -3512,6 +3522,33 @@ impl QuickSearch {
             });
         })
         .detach();
+    }
+
+    // 鼠标确认属于点击时看到的结果，不能在输入变化后按相同的行号复用。
+    fn current_result(&self, shown: u64, cx: &App) -> bool {
+        let input = self.input.read(cx);
+        self.input_revision == shown && input.edit_revision() == shown && !input.is_composing()
+    }
+
+    fn confirm_displayed_value(&mut self, shown: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current_result(shown, cx) && matches!(self.results, Results::Value(Ok(_))) {
+            self.confirm(window, cx);
+        }
+    }
+
+    fn click_destination(
+        &mut self,
+        shown: u64,
+        index: usize,
+        destination: &Destination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_result(shown, cx)
+            && matches!(&self.results, Results::Destinations(items) if items.get(index) == Some(destination))
+        {
+            self.open_destination(destination.clone(), window, cx);
+        }
     }
 
     fn open_destination(
@@ -5610,6 +5647,13 @@ impl QuickSearch {
             }
             return;
         }
+        // 输入观察通知可能晚于回车。先按最新文本刷新，避免打开旧动作或复制旧结果。
+        if keystroke.key == "enter"
+            && !event.is_held
+            && self.input.read(cx).edit_revision() != self.input_revision
+        {
+            self.sync_input(window, cx);
+        }
         if modifiers != 0 {
             if modifiers == 1
                 && keystroke.modifiers.control
@@ -6489,6 +6533,7 @@ impl QuickSearch {
         footer: Div,
         cx: &mut Context<Self>,
     ) -> Div {
+        let shown = self.input_revision;
         div()
             .flex()
             .flex_col()
@@ -6508,7 +6553,11 @@ impl QuickSearch {
                             true,
                         )
                         .flex_none()
-                        .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.confirm_displayed_value(shown, window, cx)
+                            },
+                        )),
                     ),
             )
             .child(preview)
@@ -6729,6 +6778,7 @@ impl QuickSearch {
     }
 
     fn render_result(&self, cx: &mut Context<Self>) -> Div {
+        let shown = self.input_revision;
         let row = div().h(px(38.)).flex().items_center().gap(px(12.));
         let query = self.input.read(cx).text_ref();
         let scope = scoped_query(query);
@@ -6923,7 +6973,11 @@ impl QuickSearch {
                             true,
                         )
                         .flex_none()
-                        .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.confirm_displayed_value(shown, window, cx)
+                            },
+                        )),
                     );
                 div()
                     .flex()
@@ -7465,11 +7519,13 @@ impl QuickSearch {
                                         )
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        if matches!(&this.results, Results::Destinations(items)
-                                            if items.get(index) == Some(&destination))
-                                        {
-                                            this.open_destination(destination.clone(), window, cx);
-                                        }
+                                        this.click_destination(
+                                            shown,
+                                            index,
+                                            &destination,
+                                            window,
+                                            cx,
+                                        );
                                     })),
                             )
                         }),

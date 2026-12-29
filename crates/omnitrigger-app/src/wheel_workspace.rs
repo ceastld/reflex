@@ -134,6 +134,21 @@ pub(super) struct ActiveWheel {
     file_selection: bool,
 }
 
+/// 快拖可在首帧前松开。布局识别失败时不能把通用格当成用户已看过的选择。
+fn wheel_layout_process(
+    wheel: &WheelDefinition,
+    dragging: bool,
+    context: Result<String, String>,
+) -> Result<Option<String>, &'static str> {
+    match context {
+        Ok(process) => Ok(Some(process)),
+        Err(_) if dragging && !wheel.app_overrides.is_empty() => {
+            Err("无法识别前台应用，已取消快拖。请回到原窗口重试。")
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 impl ActiveWheel {
     fn for_target(
         wheel: &WheelDefinition,
@@ -1984,7 +1999,18 @@ impl Workspace {
                 return;
             }
         };
-        let process = omnitrigger_windows::shortcut_target_context(target).ok();
+        let process = match wheel_layout_process(
+            &definition,
+            placement.is_some(),
+            omnitrigger_windows::shortcut_target_context(target),
+        ) {
+            Ok(process) => process,
+            Err(hint) => {
+                self.error = Some(hint.into());
+                self.show_toast(Vec::new(), hint.into(), HitSource::Wheel, cx);
+                return;
+            }
+        };
         let (scene_process, role) = omnitrigger_windows::shortcut_target_scene_context(target)
             .map_or(
                 (None, omnitrigger_core::WindowRole::Unknown),
@@ -2191,8 +2217,12 @@ impl Workspace {
                     });
                     return;
                 };
+                let previous_generation = self.wheel_generation;
                 self.open_wheel_placed(&reference.wheel_id, Some(placement), Some(target), cx);
-                if self.wheel_active.as_deref() != Some(reference.wheel_id.as_str()) {
+                // 早期失败也不能沿用刚才已经打开的同名轮盘。
+                if self.wheel_generation == previous_generation
+                    || self.wheel_active.as_deref() != Some(reference.wheel_id.as_str())
+                {
                     self.send(BackendCommand::CancelDrag {
                         session: event.session,
                     });
@@ -2426,6 +2456,48 @@ mod tests {
         let options = wheel_window_options(Bounds::default());
         assert!(!options.show, "创建时显示会在不激活样式生效前打断拖拽");
         assert!(!options.focus);
+    }
+
+    #[test]
+    fn fast_drag_does_not_select_a_shared_slot_when_the_application_is_unknown() {
+        use crate::{eaclip::Verb, plugins::PluginActionRef, wheel_scenes::TargetContext};
+        let mut wheel = wheel(&[at(0, 0, 8)]);
+        wheel.app_overrides.clear();
+        let shared = wheel.slots[0].action.clone();
+        let direct = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::FileMenu));
+        let mut triggers =
+            crate::service::TriggerService::new(Vec::new(), crate::service::SettingsFile);
+        let mut select = |definition: &WheelDefinition, drag, context| {
+            let process = wheel_layout_process(definition, drag, context)?;
+            // 即使场景没有识别结果，已确定的应用布局也依旧可用。
+            let active = ActiveWheel::for_target(
+                definition,
+                &none(),
+                process.as_deref(),
+                TargetContext {
+                    process: None,
+                    role: omnitrigger_core::WindowRole::Unknown,
+                },
+                &mut HashMap::new(),
+                &mut triggers,
+            )
+            .unwrap();
+            active.selection(0).map(|(_, _, slot)| slot.action)
+        };
+        let unknown = || Err("PRIVATE".to_owned());
+        assert_eq!(select(&wheel, true, unknown()).unwrap(), shared);
+        wheel
+            .copy_layout_to_application(None, "Chrome.EXE")
+            .unwrap();
+        wheel.app_overrides[0].slots[0].action = direct.clone();
+        let hint = select(&wheel, true, unknown()).unwrap_err();
+        assert!(hint.contains("已取消快拖") && !hint.contains("PRIVATE"));
+        assert_eq!(select(&wheel, false, unknown()).unwrap(), shared);
+        assert_eq!(select(&wheel, true, Ok("Code.exe".into())).unwrap(), shared);
+        assert_eq!(
+            select(&wheel, true, Ok("chrome.exe".into())).unwrap(),
+            direct
+        );
     }
 
     #[test]
