@@ -1,4 +1,4 @@
-//! 单独核对要留空的原「设置菜单」格。进入和返回均不改变紧凑页的原勾选。
+//! 核对清空、替换与保留的旧入口。进入和返回均不改变上页的原勾选。
 use super::*;
 use routes::SettingsCleanup;
 
@@ -79,13 +79,66 @@ impl Workspace {
             if i >= next.targets.len() {
                 return;
             }
+            next.editing.remove(&i);
             if !next.selected.insert(i) {
                 next.selected.remove(&i);
             }
         } else if next.selected.len() == next.targets.len() {
             next.selected.clear();
         } else {
+            next.editing.clear();
             next.selected.extend(0..next.targets.len());
+        }
+        self.update_settings_cleanup(Some(next), cx);
+    }
+
+    pub(in crate::reflex_home::direct) fn toggle_cleanup_edit(
+        &mut self,
+        change: &Rc<Change>,
+        shown: &Rc<SettingsCleanup>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.showing_settings_cleanup(change, shown) || index >= shown.targets.len() {
+            return;
+        }
+        let mut next = (**shown).clone();
+        next.selected.remove(&index);
+        if !next.editing.insert(index) {
+            next.editing.remove(&index);
+        }
+        self.update_settings_cleanup(Some(next), cx);
+    }
+
+    pub(in crate::reflex_home::direct) fn toggle_cleanup_optional(
+        &mut self,
+        change: &Rc<Change>,
+        shown: &Rc<SettingsCleanup>,
+        indices: &[usize],
+        cx: &mut Context<Self>,
+    ) {
+        if !self.showing_settings_cleanup(change, shown) {
+            return;
+        }
+        let Some(first) = indices.first().and_then(|&i| shown.optional.get(i)) else {
+            return;
+        };
+        if indices
+            .iter()
+            .any(|&i| shown.optional.get(i).is_none_or(|r| r.label != first.label))
+        {
+            return;
+        }
+        let mut next = (**shown).clone();
+        if indices.iter().all(|i| next.removed.contains(i)) {
+            next.removed.retain(|i| !indices.contains(i));
+            // 取消清空会扩展「同时替换」的范围，请用户重新核对。
+            next.also_replace = false;
+        } else {
+            next.removed.extend(indices.iter().copied());
+        }
+        if next.other_count() == 0 {
+            next.also_replace = false;
         }
         self.update_settings_cleanup(Some(next), cx);
     }
@@ -96,7 +149,7 @@ impl Workspace {
         shown: &Rc<SettingsCleanup>,
         cx: &mut Context<Self>,
     ) {
-        if !self.showing_settings_cleanup(change, shown) || shown.others == 0 {
+        if !self.showing_settings_cleanup(change, shown) || shown.other_count() == 0 {
             return;
         }
         let mut next = (**shown).clone();

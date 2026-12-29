@@ -188,7 +188,7 @@ impl Workspace {
             actions = actions.child(
                 button(
                     "quick-settings-cleanup",
-                    "清空设置菜单…",
+                    "精简旧入口…",
                     Tone::Secondary,
                     true,
                 )

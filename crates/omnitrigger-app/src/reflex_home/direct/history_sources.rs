@@ -12,8 +12,8 @@ pub(super) fn slots(wheel: &WheelDefinition) -> impl Iterator<Item = &WheelSlot>
         .chain(wheel.app_overrides.iter().flat_map(|app| &app.slots))
 }
 
-fn named_clipboard(slot: &WheelSlot) -> bool {
-    slot.label.trim() == "剪贴板"
+fn named_launcher(slot: &WheelSlot, label: &str) -> bool {
+    slot.label.trim() == label
         && matches!(&slot.action, ActionSpec::External(call) if quicker_launcher(call))
 }
 
@@ -33,14 +33,19 @@ fn shares_id(slot: &WheelSlot, source: &ActionSpec) -> bool {
 }
 
 pub(super) fn shares_clipboard_id(wheel: &WheelDefinition, menu: &ActionSpec) -> bool {
-    slots(wheel).any(|slot| named_clipboard(slot) && shares_id(slot, menu))
+    slots(wheel).any(|slot| named_launcher(slot, "剪贴板") && shares_id(slot, menu))
 }
 
 pub(super) fn clipboard(wheel: &WheelDefinition) -> Option<&ActionSpec> {
-    let first = slots(wheel).find(|slot| quicker_history(slot) == Some(Verb::ClipToggle))?;
+    history(wheel, Verb::ClipToggle)
+}
+
+/// 同名启动器必须是同一完整调用，其他用途不能复用该编号。
+pub(super) fn history(wheel: &WheelDefinition, verb: Verb) -> Option<&ActionSpec> {
+    let first = slots(wheel).find(|slot| quicker_history(slot) == Some(verb))?;
     slots(wheel)
         .all(|slot| {
-            if named_clipboard(slot) {
+            if named_launcher(slot, &first.label) {
                 slot.label == first.label && slot.action == first.action
             } else {
                 !shares_id(slot, &first.action)
@@ -54,7 +59,7 @@ pub(super) fn for_layout<'a>(
     package: Option<&'a ActionSpec>,
     external: Option<&'a ActionSpec>,
 ) -> Option<&'a ActionSpec> {
-    let Some(index) = slots.iter().position(named_clipboard) else {
+    let Some(index) = slots.iter().position(|slot| named_launcher(slot, "剪贴板")) else {
         return package;
     };
     let source = external?;

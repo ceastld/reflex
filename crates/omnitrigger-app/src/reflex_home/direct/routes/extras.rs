@@ -1,4 +1,9 @@
 use super::*;
+use crate::reflex_home::direct::history_sources;
+
+#[cfg(test)]
+#[path = "tests/extras/history.rs"]
+mod history_tests;
 
 impl Extras {
     /// 同一格只展示一种处理方式。切换后需重新勾选，不能沿用另一种操作的同意。
@@ -39,17 +44,28 @@ impl Change {
     ) -> Extras {
         let mut seen = HashSet::new();
         let mut clear_page = None;
+        // 剪贴板已在 Plan::independent 核对编号。补选文件菜单也须排除其他用途复用编号。
+        let menu = history_sources::history(&self.before, Verb::FileMenu);
         let rows: Vec<_> = candidates(&self.before, bindings, excluded)
             .into_iter()
             .filter(|candidate| {
                 let row = &candidate.row;
-                matches!(
-                    row.route,
+                if !self.extra_position(row) {
+                    return false;
+                }
+                match row.route {
+                    // 不补空位，也不把动作包或手填命令作为旧 Quicker 格。
+                    Route::EaClip(verb @ (Verb::FileMenu | Verb::ClipToggle)) => row
+                        .quick_replacement(&self.before)
+                        .is_some_and(|(source, _)| {
+                            verb == Verb::ClipToggle || menu == Some(source)
+                        }),
                     Route::EditWheel
-                        | Route::EaClip(Verb::OpenFavorites | Verb::SaveTypedLink)
-                        | Route::ClearDesktopPage
-                        | Route::ClearDisabledHide
-                ) && self.extra_position(row)
+                    | Route::EaClip(Verb::OpenFavorites | Verb::SaveTypedLink)
+                    | Route::ClearDesktopPage
+                    | Route::ClearDisabledHide => true,
+                    _ => false,
+                }
             })
             .filter(|candidate| {
                 let row = &candidate.row;

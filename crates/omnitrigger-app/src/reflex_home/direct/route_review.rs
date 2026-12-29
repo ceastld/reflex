@@ -380,8 +380,13 @@ impl Workspace {
             return Ok(picks);
         }
         for row in selected {
-            // 这些临时的编辑目标仅用于复核原格身份，最终不会写入编辑动作。
-            if self.home.settings_cleanup.is_some() && row.route == routes::Route::EditWheel {
+            // 清空的格子只复核原格身份，不要求安装不会写入的替代动作。
+            if self
+                .home
+                .settings_cleanup
+                .as_ref()
+                .is_some_and(|cleanup| cleanup.clears(row))
+            {
                 continue;
             }
             if let Some(reason) = row
@@ -438,7 +443,7 @@ impl Workspace {
             None
         };
         let previous = change.clone();
-        // 接续用整批预选，保留在逐格调整或清空设置前选好的笔记用途。
+        // 接续用整批预选，保留在逐格调整或精简前选好的笔记用途。
         let mut filter = routes::QuickFilter::default();
         filter.restore_note_targets(&self.home.route_picks);
         let quick = self
@@ -454,7 +459,7 @@ impl Workspace {
         )?;
         let (after, counts) = if let Some(cleanup) = &self.home.settings_cleanup {
             let after = cleanup.apply(&change)?;
-            let cleared = cleanup.selected.len();
+            let cleared = cleanup.cleared_count();
             (
                 after,
                 (

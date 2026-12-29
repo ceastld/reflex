@@ -20,28 +20,36 @@ pub(super) fn summary(change: &routes::Change, selected: &[&routes::Row]) -> Opt
         .map(|app| (Some(app.process.as_str()), &app.slots));
     let mut before = [0usize; 2];
     let mut remaining = [0usize; 2];
+    let mut commands = 0;
     for (process, slots) in std::iter::once((None, &wheel.slots)).chain(applications) {
         let Some(positions) = layouts.get(&process) else {
             continue;
         };
         for slot in slots.iter().filter(|slot| slot.scene.is_none()) {
-            let ActionSpec::External(entry) = &slot.action else {
-                continue;
-            };
-            if !crate::legacy_wheel::quicker_launcher(entry) {
+            if !crate::legacy_wheel::calls_quicker(&slot.action) {
                 continue;
             }
-            let state = usize::from(entry.disabled_reason.is_some());
+            let state = usize::from(matches!(
+                &slot.action, ActionSpec::External(entry) if entry.disabled_reason.is_some()
+            ));
             before[state] += 1;
-            if !slot.position.is_some_and(|p| positions.contains(&p)) {
-                remaining[state] += 1;
+            if matches!(slot.action, ActionSpec::Command(_)) {
+                // 手填命令只计入依赖，不属于本批可替换的旧格。
+                commands += 1;
+            } else if slot.position.is_some_and(|p| positions.contains(&p)) {
+                continue;
             }
+            remaining[state] += 1;
         }
     }
     let [enabled, disabled] = before;
     let [enabled_left, disabled_left] = remaining;
     (enabled + disabled > 0).then(|| {
-        format!("本批布局内的 Quicker 普通格 · 启用 {enabled} → {enabled_left}，停用 {disabled} → {disabled_left}")
+        let mut text = format!("本批布局内的 Quicker 普通格 · 启用 {enabled} → {enabled_left}，停用 {disabled} → {disabled_left}");
+        if commands > 0 {
+            text.push_str(&format!(" · {commands} 格手填命令需逐格核对"));
+        }
+        text
     })
 }
 
@@ -128,6 +136,37 @@ mod tests {
     }
 
     #[test]
+    fn manual_quicker_commands_remain_enabled_after_all_offered_replacements() {
+        let mut wheel = Wheels::default().wheels.remove(0);
+        let mut command = launcher().command;
+        command.args[0] = "quicker:runaction:12345678-1234-4abc-8def-0123456789ac".into();
+        let mut disabled = launcher();
+        disabled.disabled_reason = Some("PRIVATE".into());
+        wheel.slots = vec![
+            slot("文件菜单", ActionSpec::External(launcher())),
+            slot("剪贴板", ActionSpec::Command(command)),
+            slot("停用", ActionSpec::External(disabled)),
+        ];
+        crate::wheel_workspace::position_slots(&mut wheel.slots);
+        let mut trigger = crate::settings::defaults().remove(0);
+        trigger.enabled = true;
+        trigger.action = ActionSpec::ShowWheel(crate::wheels::WheelActionRef {
+            wheel_id: wheel.id.clone(),
+        });
+        let bindings = [trigger];
+        let excluded = Default::default();
+        let entries = routes::list(&wheel, &bindings, &excluded);
+        let change = routes::plan(&wheel, &bindings, &excluded, &entries).unwrap();
+        assert_eq!(change.rows.len(), 1);
+        assert_eq!(change.rows[0].route, Route::EaClip(Verb::FileMenu));
+        assert_eq!(change.after.slots[1..], wheel.slots[1..]);
+        assert_eq!(
+            summary(&change, &[&change.rows[0]]).unwrap(),
+            "本批布局内的 Quicker 普通格 · 启用 2 → 1，停用 1 → 1 · 1 格手填命令需逐格核对"
+        );
+    }
+
+    #[test]
     fn launcher_with_arguments_counts_without_becoming_a_migration_candidate() {
         let mut add = row(Some("Chrome.EXE"), 0, Route::EaClip(Verb::FileMenu));
         add.added = true;
@@ -138,9 +177,11 @@ mod tests {
         renamed.command.program.push_str(".bak");
         let mut relative = launcher();
         relative.command.program = "QuickerStarter.exe".into();
+        let mut custom_command = launcher().command;
+        custom_command.args.push("PRIVATE".into());
         let mut slots = vec![
             slot("Quicker", clipboard(serde_json::json!({}))),
-            slot("Quicker", ActionSpec::Command(launcher().command)),
+            slot("Quicker", ActionSpec::Command(custom_command)),
         ];
         for entry in [fake, renamed, relative] {
             slots.push(slot("Quicker", ActionSpec::External(entry)));

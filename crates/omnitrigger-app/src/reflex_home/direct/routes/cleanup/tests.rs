@@ -149,3 +149,100 @@ fn settings_cleanup_rejects_invalid_choices_and_changes_to_verified_source_or_re
     cleanup.targets[0].position.half_step ^= true;
     assert!(cleanup.picks(&change, &all).is_err());
 }
+
+#[test]
+fn clearing_an_extra_note_uses_the_projected_target_without_also_replacing_anything() {
+    let original = collection_and_extras();
+    let (change, all, bindings) = sample(&original);
+    let mut filter = QuickFilter::default();
+    assert!(filter.set_note_target(&change, &all, Verb::OpenFavorites, Verb::SearchFavorites));
+    assert!(filter.toggle(&change, &all, "设置菜单", Route::EditWheel));
+    let scope = filter.picked(&change, &all).unwrap();
+    let mut cleanup = SettingsCleanup::new(&change, &scope).unwrap();
+    assert!(cleanup.targets.is_empty());
+    assert_eq!(cleanup.optional.len(), 9);
+    let note = cleanup
+        .optional
+        .iter()
+        .position(|row| row.process.is_none() && row.route == Route::EaClip(Verb::SearchFavorites))
+        .unwrap();
+    cleanup.removed.insert(note);
+    assert!(cleanup.picks(&change, &all).is_err());
+    let picks = cleanup.picks(&change, &scope).unwrap();
+    let verified = change
+        .picked(&picks, &bindings, &ExcludedApplications::default())
+        .unwrap();
+    assert_eq!(verified.rows, [cleanup.optional[note].clone()]);
+    let mut expected = original.clone();
+    assert_eq!(expected.slots.remove(5).label, "云笔记");
+    assert_eq!(cleanup.apply(&verified).unwrap(), expected);
+    cleanup.removed.insert(cleanup.optional.len());
+    assert!(cleanup.picks(&change, &scope).is_err());
+    assert!(cleanup.apply(&verified).is_err());
+    cleanup.removed.remove(&cleanup.optional.len());
+    cleanup.optional[note].position.half_step ^= true;
+    assert!(cleanup.picks(&change, &scope).is_err());
+    assert!(cleanup.apply(&verified).is_err());
+}
+
+#[test]
+fn removing_different_groups_cannot_empty_a_layout_even_when_it_has_a_scene() {
+    let mut wheel = collection_and_extras();
+    let slots = &mut wheel.app_overrides[0].slots;
+    let mut scene = slots[2].clone();
+    scene.scene = Some("work".into());
+    *slots = vec![slots[4].clone(), slots[5].clone(), scene.clone()];
+    let (change, all, bindings) = sample(&wheel);
+    let chrome = change.quick_layout(&all, Some("Chrome.EXE")).unwrap();
+    let mut cleanup = SettingsCleanup::new(&change, &chrome).unwrap();
+    assert_eq!((cleanup.targets.len(), cleanup.optional.len()), (1, 1));
+    cleanup.selected.insert(0);
+    cleanup.removed.insert(0);
+    assert!(cleanup
+        .picks(&change, &chrome)
+        .unwrap_err()
+        .contains("至少"));
+    cleanup.editing.insert(0);
+    assert!(cleanup.picks(&change, &chrome).is_err());
+    cleanup.selected.clear();
+    let picks = cleanup.picks(&change, &chrome).unwrap();
+    let verified = change
+        .picked(&picks, &bindings, &ExcludedApplications::default())
+        .unwrap();
+    let after = cleanup.apply(&verified).unwrap();
+    assert_eq!(after.app_overrides[0].slots.len(), 2);
+    assert_eq!(
+        after.app_overrides[0].slots[0].action,
+        ActionSpec::EditWheel {}
+    );
+    assert_eq!(after.app_overrides[0].slots[1], scene);
+    assert_eq!(after.app_overrides[1..], wheel.app_overrides[1..]);
+}
+
+#[test]
+fn chrome_page_is_never_offered_for_removal_including_its_fallback_layout() {
+    let mut wheel = collection_and_extras();
+    for chrome in [true, false] {
+        if !chrome {
+            wheel.app_overrides.remove(0);
+        }
+        let (change, all, _) = sample(&wheel);
+        let cleanup = SettingsCleanup::new(&change, &all).unwrap();
+        assert!(cleanup
+            .optional
+            .iter()
+            .all(|row| matches!(row.label.as_str(), "云笔记" | "网页收藏")));
+        let pages: Vec<_> = cleanup
+            .optional
+            .iter()
+            .filter(|row| row.label == "网页收藏")
+            .collect();
+        assert_eq!(pages.iter().any(|r| r.process.is_none()), chrome);
+        assert!(pages
+            .iter()
+            .all(|row| row.process.as_deref() != Some("Chrome.EXE")));
+        assert!(pages
+            .iter()
+            .any(|row| row.process.as_deref() == Some("@desktop")));
+    }
+}

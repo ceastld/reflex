@@ -6,6 +6,8 @@ enum Run {
     ClearOnly,
     Combined,
     OneSetting,
+    ClearOptional,
+    Mixed,
 }
 
 fn saved(before: &Wheels, run: Run) -> Wheels {
@@ -17,7 +19,9 @@ fn saved(before: &Wheels, run: Run) -> Wheels {
     let wheel = &mut after.wheels[0];
     // 合成轮盘各布局的第五格都是独立的旧设置菜单。
     assert_eq!(before.wheels[0].slots[4].label, "设置菜单");
-    wheel.slots.remove(4);
+    if run != Run::Mixed {
+        wheel.slots.remove(4);
+    }
     for (app, original) in wheel
         .app_overrides
         .iter_mut()
@@ -28,6 +32,23 @@ fn saved(before: &Wheels, run: Run) -> Wheels {
             app.slots[4].clone_from(&original.slots[4]);
         } else {
             app.slots.remove(4);
+        }
+        if run == Run::Mixed && app.process == "@desktop" {
+            assert_eq!(app.slots.remove(1).action, direct(Verb::SaveTypedLink));
+        }
+    }
+    if run == Run::ClearOptional {
+        // 按用途构造预期结果，不依赖核对页的候选顺序。Chrome 仍应保留原位网页收藏。
+        let removed = [
+            Verb::OpenFavorites,
+            Verb::SaveSelectedLink,
+            Verb::SaveTypedLink,
+        ]
+        .map(direct);
+        for slots in std::iter::once(&mut wheel.slots)
+            .chain(wheel.app_overrides.iter_mut().map(|app| &mut app.slots))
+        {
+            slots.retain(|slot| !removed.contains(&slot.action));
         }
     }
     after
@@ -42,6 +63,7 @@ fn open(
     view.open_settings_cleanup(change, &picks, cx);
     let cleanup = view.home.settings_cleanup.clone().unwrap();
     assert!(cleanup.selected.is_empty() && !cleanup.also_replace);
+    assert!(cleanup.editing.is_empty() && cleanup.removed.is_empty());
     assert!(cleanup
         .targets
         .iter()
@@ -68,12 +90,17 @@ impl Workspace {
         let empty = open(self, &change, cx);
         assert_eq!((empty.targets.len(), empty.others), (1, 3));
         assert_eq!(empty.targets[0].process.as_deref(), Some("Chrome.EXE"));
+        assert_eq!(empty.optional.len(), 1);
+        assert_eq!(empty.optional[0].label, "云笔记");
+        assert_eq!(empty.optional[0].process.as_deref(), Some("Chrome.EXE"));
         self.finish_settings_cleanup(&change, &empty, true, cx);
         assert!(self.home.settings_cleanup.is_some());
         self.toggle_settings_cleanup(&change, &empty, Some(1), cx);
         self.toggle_settings_cleanup(&change, &empty, Some(0), cx);
         let one = self.home.settings_cleanup.clone().unwrap();
         assert_eq!(one.selected, BTreeSet::from([0]));
+        self.toggle_cleanup_optional(&change, &empty, &[0], cx);
+        self.toggle_cleanup_edit(&change, &empty, 0, cx);
         self.include_cleanup_replacements(&change, &empty, cx);
         self.finish_settings_cleanup(&change, &empty, false, cx);
         assert!(Rc::ptr_eq(
@@ -96,13 +123,25 @@ impl Workspace {
             Route::EditWheel,
             cx,
         );
-        self.open_settings_cleanup(&change, &self.home.route_picks.clone(), cx);
+        // 暂缓 Chrome 的设置菜单后，只允许单独清空 Chrome 的云笔记，不能动网页收藏。
+        let deferred = self.home.route_picks.clone();
+        let notes_only = open(self, &change, cx);
+        assert!(notes_only.targets.is_empty());
+        assert_eq!(notes_only.optional, empty.optional);
+        self.toggle_cleanup_optional(&change, &notes_only, &[0], cx);
+        let note = self.home.settings_cleanup.clone().unwrap();
+        assert_eq!(note.removed, BTreeSet::from([0]));
+        self.check_route_review(&change).unwrap();
+        self.finish_settings_cleanup(&change, &note, false, cx);
+        self.finish_settings_cleanup(&change, &note, true, cx);
         assert!(self.home.settings_cleanup.is_none());
+        assert_eq!(self.home.route_picks, deferred);
 
-        // Chrome 已暂缓，回到全部后只应列出另五个布局。
+        // 只有 Chrome 的设置菜单已暂缓，切回全部仍能独立处理该布局的笔记。
         self.quick_route_review(&change, &self.home.route_picks.clone(), None, cx);
         let five = open(self, &change, cx);
         assert_eq!((five.targets.len(), five.others), (5, 16));
+        assert!(five.optional.contains(&notes_only.optional[0]));
         assert!(five
             .targets
             .iter()
@@ -124,6 +163,9 @@ impl Workspace {
         let current = self.home.draft.as_ref().unwrap().routes.clone().unwrap();
         self.finish_settings_cleanup(&change, &stale, true, cx);
         self.finish_settings_cleanup(&current, &stale, true, cx);
+        self.toggle_cleanup_edit(&current, &stale, 0, cx);
+        self.toggle_cleanup_optional(&current, &stale, &[0], cx);
+        assert!(self.home.settings_cleanup.is_none());
         assert_eq!(std::fs::read(&pending).unwrap(), bytes);
         assert_eq!(Wheels::load(&path).unwrap(), self.wheels);
         self.toggle_quick_group(
@@ -137,6 +179,95 @@ impl Workspace {
         current
     }
 
+    fn choose_cleanup_targets(
+        &mut self,
+        change: &Rc<Change>,
+        run: Run,
+        cx: &mut Context<Self>,
+    ) -> Rc<SettingsCleanup> {
+        let cleanup = open(self, change, cx);
+        assert_eq!((cleanup.targets.len(), cleanup.others), (6, 16));
+        let common = cleanup
+            .targets
+            .iter()
+            .position(|row| row.process.is_none())
+            .unwrap();
+        self.toggle_settings_cleanup(
+            change,
+            &cleanup,
+            (run == Run::OneSetting).then_some(common),
+            cx,
+        );
+        let chosen = self.home.settings_cleanup.clone().unwrap();
+        assert_eq!(
+            chosen.selected.len(),
+            if run == Run::OneSetting { 1 } else { 6 }
+        );
+        let group = |label: &str| {
+            chosen
+                .optional
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| (row.label == label).then_some(i))
+                .collect::<Vec<_>>()
+        };
+        let notes = group("云笔记");
+        let pages = group("网页收藏");
+        assert_eq!((chosen.optional.len(), notes.len(), pages.len()), (9, 4, 5));
+        assert!(pages
+            .iter()
+            .all(|&i| chosen.optional[i].process.as_deref() != Some("Chrome.EXE")));
+        let desktop = *pages
+            .iter()
+            .find(|&&i| chosen.optional[i].process.as_deref() == Some("@desktop"))
+            .unwrap();
+        match run {
+            Run::ClearOptional => {
+                // 不同用途不能靠一次组操作一起清空。
+                self.toggle_cleanup_optional(change, &chosen, &[notes[0], desktop], cx);
+                assert_eq!(self.home.settings_cleanup.as_ref(), Some(&chosen));
+                self.toggle_cleanup_optional(change, &chosen, &notes, cx);
+                let first = self.home.settings_cleanup.clone().unwrap();
+                assert_eq!(first.removed, notes.into_iter().collect::<BTreeSet<_>>());
+                self.toggle_cleanup_optional(change, &first, &pages, cx);
+                let all = self.home.settings_cleanup.clone().unwrap();
+                assert_eq!(all.removed, (0..9).collect::<BTreeSet<_>>());
+                assert_eq!((all.cleared_count(), all.other_count()), (15, 7));
+                self.finish_settings_cleanup(change, &first, true, cx);
+                assert!(Rc::ptr_eq(
+                    self.home.settings_cleanup.as_ref().unwrap(),
+                    &all
+                ));
+                all
+            }
+            Run::Mixed => {
+                // 通用布局原位改成编辑轮盘，另外五格清空。两种决定互斥且可反复改选。
+                self.toggle_cleanup_edit(change, &chosen, common, cx);
+                let edit = self.home.settings_cleanup.clone().unwrap();
+                assert_eq!(edit.editing, BTreeSet::from([common]));
+                assert!(!edit.selected.contains(&common) && edit.selected.len() == 5);
+                self.toggle_settings_cleanup(change, &edit, Some(common), cx);
+                let cleared = self.home.settings_cleanup.clone().unwrap();
+                assert_eq!(cleared, chosen);
+                self.toggle_cleanup_edit(change, &chosen, common, cx);
+                assert!(Rc::ptr_eq(
+                    self.home.settings_cleanup.as_ref().unwrap(),
+                    &cleared
+                ));
+                self.toggle_cleanup_edit(change, &cleared, common, cx);
+                let current = self.home.settings_cleanup.clone().unwrap();
+                self.toggle_cleanup_optional(change, &current, &[desktop], cx);
+                let mixed = self.home.settings_cleanup.clone().unwrap();
+                assert_eq!(mixed.removed, BTreeSet::from([desktop]));
+                assert_eq!(mixed.editing, edit.editing);
+                assert_eq!(mixed.selected, edit.selected);
+                assert_eq!((mixed.cleared_count(), mixed.other_count()), (6, 15));
+                mixed
+            }
+            _ => chosen,
+        }
+    }
+
     pub(super) fn check_settings_cleanup_flow(
         &mut self,
         before: &Wheels,
@@ -146,7 +277,13 @@ impl Workspace {
         let path = settings::path();
         assert!(path.starts_with(std::env::temp_dir()));
         let bindings = std::fs::read(&path).unwrap();
-        for run in [Run::ClearOnly, Run::Combined, Run::OneSetting] {
+        for run in [
+            Run::ClearOnly,
+            Run::Combined,
+            Run::OneSetting,
+            Run::ClearOptional,
+            Run::Mixed,
+        ] {
             let change = if run == Run::ClearOnly {
                 self.check_cleanup_scope(request, cx)
             } else {
@@ -155,18 +292,7 @@ impl Workspace {
                 super::local::open(self, &entry, cx)
             };
             assert_eq!(Wheels::load(&path).unwrap(), *before);
-            let cleanup = open(self, &change, cx);
-            assert_eq!((cleanup.targets.len(), cleanup.others), (6, 16));
-            let single = (run == Run::OneSetting).then(|| {
-                cleanup
-                    .targets
-                    .iter()
-                    .position(|row| row.process.is_none())
-                    .unwrap()
-            });
-            self.toggle_settings_cleanup(&change, &cleanup, single, cx);
-            let chosen = self.home.settings_cleanup.clone().unwrap();
-            assert_eq!(chosen.selected.len(), if single.is_some() { 1 } else { 6 });
+            let chosen = self.choose_cleanup_targets(&change, run, cx);
             if run == Run::ClearOnly {
                 let plugin = self.plugin_settings_error.replace("插件未就绪".into());
                 self.finish_settings_cleanup(&change, &chosen, true, cx);
@@ -208,7 +334,7 @@ impl Workspace {
                 left,
                 match run {
                     Run::ClearOnly => 16,
-                    Run::Combined => 0,
+                    Run::Combined | Run::ClearOptional | Run::Mixed => 0,
                     Run::OneSetting => 5,
                 }
             );

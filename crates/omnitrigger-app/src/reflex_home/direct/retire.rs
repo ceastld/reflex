@@ -42,6 +42,28 @@ pub(super) fn plugin_target(slot: &WheelSlot, verb: Verb) -> bool {
             if Verb::from_wheel_action(reference) == Some(verb))
 }
 
+/// 只给桌面精简页使用，不扩展命令行能清空的格子。和手动清理共用同名、编号、
+/// 场景、方位和通用布局是否还承担 Chrome 网页收藏的判断。
+pub(super) fn optional_removals(wheel: &WheelDefinition) -> Vec<(Option<&str>, &WheelSlot)> {
+    candidates::scan(wheel)
+        .into_iter()
+        .filter_map(|cell| {
+            if !matches!(cell.kind, Kind::Page | Kind::Note) {
+                return None;
+            }
+            let (process, slots) = match cell.layout {
+                0 => (None, &wheel.slots),
+                n => {
+                    let app = wheel.app_overrides.get(n - 1)?;
+                    (Some(app.process.as_str()), &app.slots)
+                }
+            };
+            (slots.iter().filter(|slot| slot.scene.is_none()).count() > 1)
+                .then(|| (process, &slots[cell.index]))
+        })
+        .collect()
+}
+
 /// 与手动清理共用旧调用、用途和方位核对。清空候选单独查询，只开放桌面上这两种旧格。
 pub(super) fn route_cells(wheel: &WheelDefinition) -> Vec<(usize, usize, Route)> {
     let mut entries = Vec::new();

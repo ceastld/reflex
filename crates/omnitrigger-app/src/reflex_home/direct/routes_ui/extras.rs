@@ -35,7 +35,7 @@ impl Workspace {
                     small(button("routes-quick", format!("预选直连 {count} 格"), Tone::Secondary, true))
                         .text_color(theme::rgb(theme::ACCENT))
                         .border_color(theme::rgb(theme::ACCENT_LINE))
-                        .tooltip(theme::text_tooltip("重新预选这些布局中可原位替换的 Quicker 格。选中收藏用只读文字或文件路径，不新增或清空格子。可单独核对一个布局，确认后才保存。".into()))
+                        .tooltip(theme::text_tooltip("预选可原位直连的 Quicker 格，选中收藏用只读文字或文件路径。原方案外的文件菜单和剪贴板需手动勾选。不新增或清空格子，确认后才保存。".into()))
                         .on_click(cx.listener(move |this,_,_,cx| {
                             this.quick_route_review(&draft, &picks, None, cx);
                         }))
@@ -43,7 +43,7 @@ impl Workspace {
             })
             .when_some(label, |el, label| el.child(
                 small(button("routes-extras", label, Tone::Secondary, true))
-                    .tooltip(theme::text_tooltip("仅查看原方案所涉布局的设置、笔记和桌面旧入口。收起时取消这些补充选择。".into()))
+                    .tooltip(theme::text_tooltip("可另选原方案所涉布局的文件菜单、剪贴板、设置、笔记和桌面旧入口。收起时取消补选。".into()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.show_route_extras(&draft, &picks, cx);
                     }))
@@ -63,6 +63,8 @@ impl Workspace {
             .gap(px(8.))
             .child(detail_line("另选", theme::ACCENT).font_weight(FontWeight::SEMIBOLD));
         for (route, title) in [
+            (Route::EaClip(Verb::FileMenu), "文件菜单 → EaClip"),
+            (Route::EaClip(Verb::ClipToggle), "剪贴板 → EaClip 历史"),
             (Route::EditWheel, "设置菜单 → 编辑轮盘"),
             (Route::EaClip(Verb::OpenFavorites), "云笔记 → 打开收藏"),
             (Route::EaClip(Verb::SearchFavorites), "云笔记 → 搜索收藏"),
@@ -107,10 +109,12 @@ impl Workspace {
             return None;
         }
         entries.sort_by_key(|(_, row)| match row.route {
-            Route::EditWheel => 0,
-            Route::EaClip(Verb::OpenFavorites | Verb::SearchFavorites | Verb::NewNote) => 1,
-            Route::ClearDesktopPage | Route::EaClip(Verb::SaveTypedLink) => 2,
-            _ => 3,
+            Route::EaClip(Verb::FileMenu) => 0,
+            Route::EaClip(Verb::ClipToggle) => 1,
+            Route::EditWheel => 2,
+            Route::EaClip(Verb::OpenFavorites | Verb::SearchFavorites | Verb::NewNote) => 3,
+            Route::ClearDesktopPage | Route::EaClip(Verb::SaveTypedLink) => 4,
+            _ => 5,
         });
         Some(
             div()
