@@ -27,6 +27,9 @@ pub enum RegistrationError {
     InvalidMouseMatching {
         id: u64,
     },
+    InvalidObservedModifiers {
+        id: u64,
+    },
     ConflictingModifierDelivery {
         first: u64,
         second: u64,
@@ -143,7 +146,8 @@ impl fmt::Display for RegistrationError {
             Self::MissingCapturedLeader { .. } => "鼠标规则缺少对应的键盘引导层，请先配置同一引导键的专用层或保留原功能层。",
             Self::InvalidMousePriority { .. } => "鼠标匹配顺序须为 0 至 511，数值越小越先匹配。",
             Self::InvalidMouseMatching { .. } => "鼠标观察模式仅支持鼠标按下或滚轮：精确模式 held 为空或一个修饰键，无控制键及快照模式 held 必须为空；不能同时配置键盘捕获层、重复、单按恢复、恢复超时或非全局单按范围。",
-            Self::ConflictingModifierDelivery { .. } => "同一修饰键在重叠范围内同时用于鼠标观察和输入捕获，请分开其范围或统一交付策略。",
+            Self::InvalidObservedModifiers { .. } => "观察式快捷键须按住 Ctrl、Shift 或两者并按下一个普通键。修饰键不分左右，不支持捕获层、重复或单按恢复。",
+            Self::ConflictingModifierDelivery { .. } => "同一修饰键在重叠范围内同时用于观察和输入捕获，请分开其范围或统一交付策略。",
             Self::InvalidPointerProcessScope { reason, .. } => return write!(f, "指针窗口范围无效：{reason}"),
             Self::InvalidWheelPolicy { .. } => "逐事件滚轮策略仅支持滚轮触发。",
             Self::InvalidRetainedPrefix { .. } => "保留原功能前缀须为 held 中的明确键盘键，启用捕获匹配和单按恢复，与专用层互斥；时间须不超过 60000 毫秒。",
@@ -234,6 +238,21 @@ pub(super) fn validate(
                 || !binding.keyboard.tap_scope.is_global())
         {
             return Err(RegistrationError::InvalidMouseCapturedLeader { id: binding.id });
+        }
+        if binding.keyboard.matching == crate::KeyboardMatching::ObservedModifiers
+            && (binding.held.is_empty()
+                || !binding
+                    .held
+                    .iter()
+                    .all(|key| matches!(key, Button::Key(0x10 | 0x11)))
+                || !matches!(binding.activation, Activation::Press(key @ Button::Key(_)) if !crate::model::is_modifier(key))
+                || binding.keyboard.prefix().is_some()
+                || binding.keyboard.repeat
+                || binding.keyboard.restore_on_tap
+                || binding.keyboard.tap_timeout_ms.is_some()
+                || !binding.keyboard.tap_scope.is_global())
+        {
+            return Err(RegistrationError::InvalidObservedModifiers { id: binding.id });
         }
         if binding.keyboard.matching.is_mouse_exact()
             && (binding.held.len() > 1
@@ -455,8 +474,8 @@ pub(super) fn validate(
                 && regions::conditions_overlap(&left.conditions, &right.conditions)
             {
                 for (observed, captured) in [(left, right), (right, left)] {
-                    if observed.keyboard.matching.is_mouse_exact()
-                        && !captured.keyboard.matching.is_mouse_exact()
+                    if observed.keyboard.matching.observes_modifiers()
+                        && !captured.keyboard.matching.observes_modifiers()
                         && captured
                             .held
                             .iter()
@@ -475,7 +494,10 @@ pub(super) fn validate(
                 if let Some(policy) = retained.keyboard.retained_prefix.as_ref()
                     && other.keyboard.retained_prefix.is_none()
                     && !other.keyboard.matching.is_mouse_captured_leader()
-                    && other.held.contains(&policy.key)
+                    // 保留层可在动作范围外单独捕获侧键，不能与泛型 Ctrl/Shift 观察重叠。
+                    && (other.held.contains(&policy.key)
+                        || (other.keyboard.matching == crate::KeyboardMatching::ObservedModifiers
+                            && other.accepts_held_button(policy.key)))
                     && policy.capture_scope.overlaps(&other.process_scope)
                     && regions::conditions_overlap(&retained.conditions, &other.conditions)
                     && !(other.keyboard.matching.is_captured()

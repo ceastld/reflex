@@ -106,12 +106,13 @@ pub struct TriggerSpec {
 }
 
 impl TriggerSpec {
-    /// MouseExact 中泛型 Shift/Ctrl/Alt 代表任一物理侧；其他模式仍按原键码比较。
+    /// 观察模式中的泛型修饰键代表任一物理侧，捕获规则仍按原键码比较。
     pub(crate) fn accepts_held_button(&self, button: Button) -> bool {
-        self.held.iter().any(|&held| {
-            held == button
-                || (self.keyboard.matching.is_mouse_exact() && modifier_matches(held, button))
-        })
+        if self.keyboard.matching.observes_modifiers() {
+            self.held.iter().any(|&held| modifier_matches(held, button))
+        } else {
+            self.held.contains(&button)
+        }
     }
 
     pub(crate) fn held_sets_overlap(&self, other: &Self) -> bool {
@@ -150,10 +151,10 @@ impl TriggerSpec {
         match self.keyboard.matching {
             // 非空Exact的每个held都必须Owned；新模式的每个额外按压都必须Passed。
             KeyboardMatching::Exact => self.held.is_empty(),
-            // 两种捕获匹配都要求dedicated_leader及其会话；新模式明确要求它们为空。
-            KeyboardMatching::Captured { .. } | KeyboardMatching::MouseCapturedLeader { .. } => {
-                false
-            }
+            // 两种捕获匹配都要求引导会话，观察式快捷键至少要求 Ctrl 或 Shift。
+            KeyboardMatching::Captured { .. }
+            | KeyboardMatching::MouseCapturedLeader { .. }
+            | KeyboardMatching::ObservedModifiers => false,
             KeyboardMatching::MouseExact { .. } => self
                 .held
                 .iter()
@@ -255,6 +256,9 @@ pub struct RetainedPrefix {
 pub enum KeyboardMatching {
     #[default]
     Exact,
+    /// 键盘 Press 专用。只观察已放行的泛型 Ctrl 和/或 Shift，左右任一侧或两侧均可。
+    /// 要求没有其他按住键，仅消费非修饰末键的按压，长按不重复触发。
+    ObservedModifiers,
     /// 按已捕获附加键匹配；同应用优先级内，数值越小越先选。
     Captured { priority: u16 },
     /// 鼠标 Press/Wheel 专用：held 为空或一个修饰键。只观察已交付的修饰键，
@@ -287,6 +291,14 @@ pub enum KeyboardMatching {
 }
 
 impl KeyboardMatching {
+    pub(crate) fn observes_modifiers(self) -> bool {
+        matches!(self, Self::ObservedModifiers | Self::MouseExact { .. })
+    }
+
+    pub(crate) fn captures_prefix(self) -> bool {
+        matches!(self, Self::Exact | Self::Captured { .. })
+    }
+
     pub fn is_mouse_captured_leader(self) -> bool {
         matches!(self, Self::MouseCapturedLeader { .. })
     }
@@ -316,7 +328,7 @@ impl KeyboardMatching {
 
     pub(crate) fn priority(self) -> u16 {
         match self {
-            Self::Exact => 0,
+            Self::Exact | Self::ObservedModifiers => 0,
             Self::Captured { priority }
             | Self::MouseExact { priority, .. }
             | Self::MouseUnmodified { priority, .. }
@@ -335,13 +347,14 @@ pub(crate) fn blocks_unmodified_mouse(button: Button) -> bool {
     matches!(button, Button::Key(0x10..=0x12 | 0xa0..=0xa5))
 }
 
-fn modifier_matches(required: Button, physical: Button) -> bool {
-    matches!(
-        (required, physical),
-        (Button::Key(0x10), Button::Key(0xa0 | 0xa1))
-            | (Button::Key(0x11), Button::Key(0xa2 | 0xa3))
-            | (Button::Key(0x12), Button::Key(0xa4 | 0xa5))
-    )
+pub(crate) fn modifier_matches(required: Button, physical: Button) -> bool {
+    required == physical
+        || matches!(
+            (required, physical),
+            (Button::Key(0x10), Button::Key(0xa0 | 0xa1))
+                | (Button::Key(0x11), Button::Key(0xa2 | 0xa3))
+                | (Button::Key(0x12), Button::Key(0xa4 | 0xa5))
+        )
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

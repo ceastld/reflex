@@ -323,6 +323,13 @@ impl Workspace {
             .when(spec.keyboard.repeat, |element| {
                 element.child(caption("按住重复执行（仅支持按下触发，配置文件中设置）。"))
             });
+        if spec.keyboard.matching == omnitrigger_core::KeyboardMatching::ObservedModifiers {
+            return fields
+                .child(caption(
+                    "Ctrl、Shift 照常送到应用，重录时也不分左右。只拦截末键，按下时触发一次。",
+                ))
+                .child(self.condition_fields(cx));
+        }
         if matches!(spec.activation, Activation::Wheel(_)) {
             let mut directions = theme::segments();
             for (key, label, direction) in [

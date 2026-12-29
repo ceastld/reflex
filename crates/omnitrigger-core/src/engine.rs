@@ -506,7 +506,9 @@ impl Engine {
     fn prefix_allows_binding(&self, index: usize) -> bool {
         let binding = &self.bindings[index];
         // 仅过滤实际扣留Down的原前缀会话，不重解释观察/保留层。
-        if binding.keyboard.retained_prefix.is_some() || binding.keyboard.matching.is_mouse_rule() {
+        if binding.keyboard.retained_prefix.is_some()
+            || !binding.keyboard.matching.captures_prefix()
+        {
             return true;
         }
         binding.held.iter().all(|&button| {
@@ -1249,7 +1251,7 @@ impl Engine {
             eligible
                 && self.candidates().any(|binding| {
                     binding.keyboard.retained_prefix.is_none()
-                        && !binding.keyboard.matching.is_mouse_rule()
+                        && binding.keyboard.matching.captures_prefix()
                         && binding.held.contains(&button)
                         && self.conditions_match(binding)
                         && self
@@ -1664,11 +1666,12 @@ impl Engine {
                     !matches!(button, Button::Mouse(_)) || state == PressState::Passed
                 });
         }
-        if binding.keyboard.matching.is_mouse_exact() {
+        if binding.keyboard.matching.observes_modifiers() {
+            // 分别确认每种修饰键已按下，不能让同一侧 Ctrl 同时满足 Ctrl 和 Shift。
             return binding.held.iter().all(|&required| {
                 self.pressed
                     .keys()
-                    .any(|&physical| required == physical || binding.accepts_held_button(physical))
+                    .any(|&physical| crate::model::modifier_matches(required, physical))
             }) && self.pressed.iter().all(|(&button, &state)| {
                 state == PressState::Passed
                     && !self.terminal_presses.contains(&button)
@@ -1813,7 +1816,7 @@ impl Engine {
                 .values()
                 .any(|state| *state == PressState::Pending)
             && !self.candidates().any(|binding| {
-                !binding.keyboard.matching.is_mouse_rule()
+                binding.keyboard.matching.captures_prefix()
                     && self.conditions_match(binding)
                     && self
                         .pressed
@@ -1912,7 +1915,7 @@ impl Engine {
         for &index in &self.active_bindings {
             let binding = &self.bindings[index];
             if binding.keyboard.retained_prefix.is_none()
-                && !binding.keyboard.matching.is_mouse_rule()
+                && binding.keyboard.matching.captures_prefix()
                 && binding.held.contains(&button)
                 && self.conditions_match(binding)
                 && self
@@ -1931,7 +1934,7 @@ impl Engine {
         for &index in &self.active_bindings {
             let binding = &self.bindings[index];
             if binding.keyboard.prefix().is_none()
-                && !binding.keyboard.matching.is_mouse_rule()
+                && binding.keyboard.matching.captures_prefix()
                 && binding.held.contains(&button)
                 && self.conditions_match(binding)
                 && self

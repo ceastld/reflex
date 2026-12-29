@@ -106,6 +106,9 @@ mod captured_matching_tests;
 mod keyboard_policy_tests;
 
 #[cfg(test)]
+mod observed_modifiers_tests;
+
+#[cfg(test)]
 mod mouse_matching_tests;
 
 #[cfg(test)]

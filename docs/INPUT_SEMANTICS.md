@@ -8,6 +8,24 @@
 
 ## 前缀暂存与回放
 
+使用 Ctrl 或 Shift 的快捷键可以在版本 25 的配置或方案中显式指定 `"keyboard":{"matching":{"kind":"observed_modifiers"}}`。此时 `held` 只接受通用 Ctrl（17）、Shift（16）或两者。左右键均可，修饰键照常送到应用。所需的修饰键都按下且没有额外按键时，按下普通末键触发一次，拦截末键的按下、重复和松开。不会等待修饰键释放。普通精确匹配的规则保持原样。
+
+例如 Ctrl+Shift+Q 可以直接切换 EaClip 剪贴板历史。需先启用 EaClip，在日常档核对方案。已有其他程序注册同一热键时，实际效果也取决于系统和其他程序的处理顺序。
+
+```json
+{
+  "title": "切换剪贴板历史",
+  "changes": [{
+    "message": "剪贴板历史",
+    "enabled": true,
+    "held": [{"kind":"key","value":17},{"kind":"key","value":16}],
+    "activation": {"kind":"press","value":{"kind":"key","value":81}},
+    "keyboard": {"matching":{"kind":"observed_modifiers"}},
+    "action": {"kind":"plugin","pluginId":"eaclip","actionId":"clip-toggle","actionVersion":1,"parameters":{}}
+  }]
+}
+```
+
 普通前缀按下时暂存输入，组合命中后消费整次按压；遇到不匹配输入或单独松开时回放。专用键盘层使用 `keyboard.dedicated_prefix`，不回放专用键自身，也消费层内未匹配的键盘按压。鼠标透传、失败前缀和滚轮余量分别保留收尾语义。延迟与补发会改变时序，不能承诺完全无损。前台窗口切换、暂停或替换注册列表时取消旧缓冲，避免向新窗口补发旧输入。
 
 ## 组合、重复与滚轮

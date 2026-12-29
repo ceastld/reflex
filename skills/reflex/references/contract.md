@@ -38,6 +38,7 @@ edit-wheel 可把旧「设置菜单」改成「编辑轮盘」，只定位到呼
 需要清理旧入口时，另用 --reflex wheel-cleanup <轮盘标识> 只读列出桌面「网页收藏」和已停用的「贴边隐藏」普通格。operation 为 clear，action 分别为 clear-desktop-page、clear-disabled-hide。不要默认全选或把替换当清空。仅使用确实要清空的原项。可和同一轮盘同一 base 的 wheel-routes 项合并，仍限 32 格。说明清空后原方位会留空，软件和原数据不变。由用户核对清空格数并确认，本次运行期间下一次修改前可在「我的操作」撤销。
 
 - held 是先按住的按钮数组，可为空。按键为 {"kind":"key","value":20}，value 是 Windows VK 十进制数字。CapsLock=20，左 Ctrl=162，左 Shift=160，左 Alt=164，左 Win=91，A 到 Z 为 65 到 90，方向键左上右下为 37 到 40。鼠标为 {"kind":"x1"}，还可用 left、right、middle、x2。
+- 已明确要求 Ctrl、Shift 或两者不分左右且修饰键正常送达应用时，使用 "keyboard":{"matching":{"kind":"observed_modifiers"}}，held 只放 Ctrl=17 和／或 Shift=16，末键为普通按键的 press。按下末键时只触发一次，不等待修饰键松开。切换 EaClip 剪贴板历史用 "action":{"kind":"plugin","pluginId":"eaclip","actionId":"clip-toggle","actionVersion":1,"parameters":{}}，文件菜单用 file-menu。不要修改其他程序的热键。
 - activation 可为 {"kind":"press","value":{"kind":"key","value":74}}、{"kind":"wheel_up"}、{"kind":"wheel_down"}、{"kind":"hold","value":{"button":{"kind":"x2"},"duration_ms":350}} 或 {"kind":"gesture","value":{"button":{"kind":"right"},"path":["left"]}}。不要单独占用左右键单击。
 - 范围缺省全局。前台用 process_scope，指针窗口用 pointer_scope。顶部边缘示例 "conditions":[{"kind":"pointer_region","region":{"kind":"screen_edge","edge":"top","thickness_px":8}}]。
 - action 可为 {"kind":"notification"}（显示 message）、{"kind":"show_panel"}、{"kind":"show_search"}、{"kind":"send_shortcut","keys":[162,67]} 或 {"kind":"adjust_system","target":"volume","delta_percent":5}。其他常用写法见下文。

@@ -606,6 +606,8 @@ fn format_key(key: u16) -> String {
         0x08 => "Backspace".into(),
         0x09 => "Tab".into(),
         0x0d => "Enter".into(),
+        0x10 => "Shift".into(),
+        0x11 => "Ctrl".into(),
         0x14 => "CapsLock".into(),
         0x1b => "Esc".into(),
         0x20 => "Space".into(),

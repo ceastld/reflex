@@ -141,13 +141,15 @@ impl MouseModifierPolicy {
                 false
             }
             KeyboardMatching::MouseUnmodified { .. } => true,
-            KeyboardMatching::MouseExact { .. } => other.held.iter().all(|&required| {
-                (1..=254).any(|key| {
-                    let physical = Button::Key(key);
-                    (required == physical || other.accepts_held_button(physical))
-                        && self.accepts_passed_key(key)
+            KeyboardMatching::MouseExact { .. } | KeyboardMatching::ObservedModifiers => {
+                other.held.iter().all(|&required| {
+                    (1..=254).any(|key| {
+                        let physical = Button::Key(key);
+                        crate::model::modifier_matches(required, physical)
+                            && self.accepts_passed_key(key)
+                    })
                 })
-            }),
+            }
         }
     }
 }

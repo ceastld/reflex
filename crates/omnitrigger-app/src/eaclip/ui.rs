@@ -297,6 +297,66 @@ impl Workspace {
         cx.notify();
     }
 
+    fn draft_eaclip_shortcut(&mut self, verb: Verb, cx: &mut Context<Self>) {
+        use omnitrigger_core::{Activation, Button, KeyboardMatching};
+
+        let reference = PluginActionRef::eaclip(verb);
+        if self.test_data
+            || self.recording
+            || self.eaclip_busy
+            || self.eaclip_verb(&reference).is_err()
+        {
+            return;
+        }
+        if self.pending.is_some()
+            || self
+                .selected
+                .and_then(|id| self.binding(id))
+                .is_some_and(|binding| self.has_binding_edits(binding, cx))
+        {
+            self.eaclip_status = Some("请先在触发器页保存或取消正在编辑的操作。".into());
+            cx.notify();
+            return;
+        }
+        // 两个按键都明确写在按钮上。只准备新草稿，不改动作库默认键或已有绑定。
+        let (title, held, key, matching) = match verb {
+            Verb::ClipToggle => (
+                "切换剪贴板历史",
+                vec![Button::Key(17), Button::Key(16)],
+                81,
+                KeyboardMatching::ObservedModifiers,
+            ),
+            Verb::FileMenu => (
+                "文件菜单",
+                vec![Button::Key(20)],
+                77,
+                KeyboardMatching::Exact,
+            ),
+            _ => return,
+        };
+        let Some(id) = self.draft_id(None) else {
+            cx.notify();
+            return;
+        };
+        let spec = omnitrigger_core::TriggerSpec {
+            id,
+            held,
+            activation: Activation::Press(Button::Key(key)),
+            keyboard: omnitrigger_core::KeyboardPolicy {
+                matching,
+                ..Default::default()
+            },
+            conditions: vec![],
+            process_scope: Default::default(),
+            pointer_scope: Default::default(),
+            wheel: Default::default(),
+        };
+        self.open_plugin_draft(reference, title, spec, cx);
+        self.eaclip_status = None;
+        self.status = format!("已填入 EaClip「{title}」快捷键，检查后保存才会生效。");
+        cx.notify();
+    }
+
     pub(crate) fn eaclip_card(&self, cx: &mut Context<Self>) -> Div {
         let enabled = self.plugins.eaclip_enabled();
         let ready = enabled && (self.test_data || self.plugins.eaclip_version().is_some());
@@ -394,7 +454,28 @@ impl Workspace {
                         )
                     })
                     .when(ready && !self.test_data, |el| {
-                        el.child(
+                        el.children(
+                            [
+                                (
+                                    "eaclip-history-chord",
+                                    "历史 Ctrl+Shift+Q",
+                                    Verb::ClipToggle,
+                                ),
+                                (
+                                    "eaclip-bind-file-menu",
+                                    "文件菜单 CapsLock+M",
+                                    Verb::FileMenu,
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(id, label, verb)| {
+                                small(button(id, label, Tone::Ghost, active && !self.eaclip_busy))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.draft_eaclip_shortcut(verb, cx)
+                                    }))
+                            }),
+                        )
+                        .child(
                             small(button("eaclip-check", "检查更新", Tone::Ghost, editable))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.start_eaclip(Operation::Check, cx)
@@ -664,6 +745,41 @@ fn isolated_extension_ui() {
                     v.check_eaclip_alternatives(cx);
                     v.check_legacy_entries(cx);
                     v.check_edit_layout(cx);
+                    v.plugins
+                        .simulate_eaclip_install(Ok(semver::Version::new(0, 34, 14)));
+                    v.clear_pending();
+                    v.selected = None;
+                    v.load_selected_message(cx);
+                    let before = v.triggers.bindings().to_vec();
+                    v.draft_eaclip_shortcut(Verb::ClipToggle, cx);
+                    let history = v.pending.clone().expect("应生成历史快捷键草稿");
+                    assert_eq!(
+                        history.keyboard.matching,
+                        omnitrigger_core::KeyboardMatching::ObservedModifiers
+                    );
+                    assert_eq!(
+                        omnitrigger_windows::format_trigger(&history).replace(' ', ""),
+                        "Ctrl+Shift+Q"
+                    );
+                    assert_eq!(
+                        v.draft_action,
+                        ActionSpec::Plugin(PluginActionRef::eaclip(Verb::ClipToggle))
+                    );
+                    v.draft_eaclip_shortcut(Verb::FileMenu, cx);
+                    assert_eq!(v.pending.as_ref(), Some(&history));
+                    v.clear_pending();
+                    v.draft_eaclip_shortcut(Verb::FileMenu, cx);
+                    let menu = v.pending.as_ref().unwrap();
+                    assert_eq!(
+                        omnitrigger_windows::format_trigger(menu).replace(' ', ""),
+                        "CapsLock+M"
+                    );
+                    assert_eq!(
+                        v.draft_action,
+                        ActionSpec::Plugin(PluginActionRef::eaclip(Verb::FileMenu))
+                    );
+                    assert_eq!(v.triggers.bindings(), before.as_slice());
+                    assert!(!v.executor.is_plugin_running(ID));
                     v.test_data = true;
                 })
                 .unwrap();

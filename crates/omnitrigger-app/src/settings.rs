@@ -203,6 +203,7 @@ struct RetainedPrefixDto {
 enum KeyboardMatchingDto {
     #[default]
     Exact,
+    ObservedModifiers {},
     MouseCapturedLeader {
         #[serde(default, skip_serializing_if = "is_zero_priority")]
         priority: u16,
@@ -360,6 +361,7 @@ impl From<KeyboardMatching> for KeyboardMatchingDto {
     fn from(value: KeyboardMatching) -> Self {
         match value {
             KeyboardMatching::Exact => Self::Exact,
+            KeyboardMatching::ObservedModifiers => Self::ObservedModifiers {},
             KeyboardMatching::MouseSampled {
                 policy,
                 priority,
@@ -398,6 +400,7 @@ impl From<KeyboardMatchingDto> for KeyboardMatching {
     fn from(value: KeyboardMatchingDto) -> Self {
         match value {
             KeyboardMatchingDto::Exact => Self::Exact,
+            KeyboardMatchingDto::ObservedModifiers {} => Self::ObservedModifiers,
             KeyboardMatchingDto::MouseSampled {
                 policy,
                 priority,
@@ -648,6 +651,14 @@ impl BindingDto {
         sets: &AppSets,
         compiled: &CompiledScenes,
     ) -> Result<Binding, String> {
+        if version < 25
+            && matches!(
+                self.keyboard.matching,
+                KeyboardMatchingDto::ObservedModifiers {}
+            )
+        {
+            return Err("键盘修饰键观察匹配需要版本 25 配置。".into());
+        }
         if version < 24 && self.scene.is_some() {
             return Err(DEFINITIONS_VERSION_ERROR.into());
         }
@@ -1100,9 +1111,14 @@ pub fn check_candidate(bindings: &[Binding], spec: &TriggerSpec) -> Result<(), C
     };
     let pick = |a: u64, b: u64| Some(if a == id { b } else { a });
     Err(match error {
+        RegistrationError::InvalidObservedModifiers { .. } => Conflict {
+            title: "修饰键组合无效",
+            detail: error.to_string(),
+            other: None,
+        },
         RegistrationError::ConflictingModifierDelivery { first, second } => Conflict {
             title: "修饰键交付策略冲突",
-            detail: "同一修饰键在重叠范围内同时用于鼠标观察和输入捕获，请调整范围或统一交付策略。".into(),
+            detail: error.to_string(),
             other: pick(first, second),
         },
         RegistrationError::InvalidWheelPolicy { .. } => Conflict {
@@ -2413,6 +2429,84 @@ mod tests {
             .unwrap_err()
             .contains("指针窗口范围"));
         assert_eq!(std::fs::read_to_string(destination).unwrap(), saved);
+    }
+
+    fn observed_document(held: &[u16]) -> serde_json::Value {
+        let held: Vec<_> = held
+            .iter()
+            .map(|key| json!({"kind":"key","value":key}))
+            .collect();
+        json!({"version":25,"bindings":[{
+            "id":1,"held":held,
+            "activation":{"kind":"press","value":{"kind":"key","value":75}},
+            "keyboard":{"matching":{"kind":"observed_modifiers"}},
+            "message":"测试","enabled":true,"action":{"kind":"notification"}
+        }]})
+    }
+
+    #[test]
+    fn observed_modifiers_round_trip_only_when_explicit_in_v25() {
+        for held in [&[17][..], &[16], &[17, 16]] {
+            let source = observed_document(held);
+            let bindings = decode(&source.to_string()).unwrap();
+            let spec = &bindings[0].spec;
+            assert_eq!(spec.keyboard.matching, KeyboardMatching::ObservedModifiers);
+            assert_eq!(spec.activation, Activation::Press(Button::Key(75)));
+            assert!(spec
+                .held
+                .iter()
+                .copied()
+                .eq(held.iter().copied().map(Button::Key)));
+            let saved: serde_json::Value = serde_json::from_str(&encode(&bindings)).unwrap();
+            assert_eq!(
+                saved["bindings"][0]["keyboard"],
+                source["bindings"][0]["keyboard"]
+            );
+            assert_eq!(decode(&saved.to_string()).unwrap(), bindings);
+        }
+        let mut source = observed_document(&[17]);
+        source["version"] = 24.into();
+        assert!(decode(&source.to_string()).unwrap_err().contains("版本 25"));
+        source["bindings"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("keyboard");
+        let legacy = decode(&source.to_string()).unwrap();
+        assert_eq!(legacy[0].spec.keyboard, KeyboardPolicy::default());
+        let saved: serde_json::Value = serde_json::from_str(&encode(&legacy)).unwrap();
+        assert!(saved["bindings"][0].get("keyboard").is_none());
+    }
+
+    #[test]
+    fn observed_modifiers_reject_extra_fields_and_invalid_combinations() {
+        for held in [&[][..], &[18], &[162], &[17, 32], &[16, 16]] {
+            assert!(decode(&observed_document(held).to_string()).is_err());
+        }
+        let valid = observed_document(&[17]);
+        let mut extra = valid.clone();
+        extra["bindings"][0]["keyboard"]["matching"]["priority"] = 0.into();
+        assert!(decode(&extra.to_string()).is_err());
+        let mut repeated = valid.clone();
+        repeated["bindings"][0]["keyboard"]["repeat"] = true.into();
+        assert!(decode(&repeated.to_string()).is_err());
+        for activation in [
+            json!({"kind":"press","value":{"kind":"key","value":16}}),
+            json!({"kind":"press","value":{"kind":"right"}}),
+            json!({"kind":"hold","value":{"button":{"kind":"key","value":75},"duration_ms":300}}),
+            json!({"kind":"wheel_up"}),
+        ] {
+            let mut source = valid.clone();
+            source["bindings"][0]["enabled"] = false.into();
+            source["bindings"][0]["activation"] = activation;
+            assert!(decode(&source.to_string()).is_err());
+        }
+        let mut spec = decode(&valid.to_string()).unwrap().remove(0).spec;
+        check_candidate(&[], &spec).unwrap();
+        spec.held = vec![Button::Key(32)];
+        assert_eq!(
+            check_candidate(&[], &spec).unwrap_err().title,
+            "修饰键组合无效"
+        );
     }
 
     #[test]

@@ -281,6 +281,20 @@ fn prefix_caps(spec: &TriggerSpec) -> Vec<Cap> {
     caps
 }
 
+// 重录沿用原快捷键的左右键策略。重复的同族修饰键仍交给注册检查报错。
+fn apply_recorded_keyboard_policy(spec: &mut TriggerSpec, base: &TriggerSpec) {
+    spec.keyboard = base.keyboard.clone();
+    if spec.keyboard.matching == omnitrigger_core::KeyboardMatching::ObservedModifiers {
+        for button in &mut spec.held {
+            *button = match *button {
+                Button::Key(0xa0 | 0xa1) => Button::Key(0x10),
+                Button::Key(0xa2 | 0xa3) => Button::Key(0x11),
+                other => other,
+            };
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HitSource {
     Input,
@@ -2271,7 +2285,7 @@ impl Workspace {
                     {
                         spec.process_scope = base.process_scope.clone();
                         spec.pointer_scope = base.pointer_scope.clone();
-                        spec.keyboard = base.keyboard.clone();
+                        apply_recorded_keyboard_policy(&mut spec, base);
                         if matches!(spec.activation, Activation::Wheel(_)) {
                             spec.wheel = base.wheel;
                         }
@@ -4858,23 +4872,33 @@ impl Workspace {
         };
         match self.plugins.default_trigger(&reference, id) {
             Ok(spec) => {
-                self.clear_pending();
-                self.smooth_scroll.reset("inspector");
-                self.edited_spec = None;
-                self.load_trigger_fields(&spec, cx);
-                self.conflict = self.triggers.check_candidate(&spec, None).err();
-                self.pending = Some(spec);
-                self.load_action(ActionSpec::Plugin(reference), cx);
-                self.message
-                    .update(cx, |input, cx| input.set_text(title.clone(), cx));
-                self.text_history.cancel_send();
-                self.page = Page::Triggers;
-                self.error = None;
+                self.open_plugin_draft(reference, &title, spec, cx);
                 self.status = format!("已选择{title}，默认快捷键已填入草稿，可修改后保存。");
             }
             Err(error) => self.error = Some(error.to_string()),
         }
         cx.notify();
+    }
+
+    fn open_plugin_draft(
+        &mut self,
+        reference: PluginActionRef,
+        title: &str,
+        spec: TriggerSpec,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_pending();
+        self.smooth_scroll.reset("inspector");
+        self.edited_spec = None;
+        self.load_trigger_fields(&spec, cx);
+        self.conflict = self.triggers.check_candidate(&spec, None).err();
+        self.pending = Some(spec);
+        self.load_action(ActionSpec::Plugin(reference), cx);
+        self.message
+            .update(cx, |input, cx| input.set_text(title.to_owned(), cx));
+        self.text_history.cancel_send();
+        self.page = Page::Triggers;
+        self.error = None;
     }
 
     fn restore_default_trigger(&mut self, cx: &mut Context<Self>) {
@@ -7292,6 +7316,19 @@ fn consume_owned_shortcut_receipt(
 mod tests {
     use super::{should_refresh_workspace_for_backend_event, thousands, Hit, HitSource, Page};
     use omnitrigger_windows::{BackendEvent, PanelKey};
+
+    #[test]
+    fn recording_only_generalizes_explicitly_observed_modifiers() {
+        use omnitrigger_core::{Button::Key, KeyboardMatching};
+        let mut base = super::settings::defaults().remove(0).spec;
+        let mut recorded = base.clone();
+        recorded.held = vec![Key(0xa3), Key(0xa0)];
+        super::apply_recorded_keyboard_policy(&mut recorded, &base);
+        assert_eq!(recorded.held, [Key(0xa3), Key(0xa0)]);
+        base.keyboard.matching = KeyboardMatching::ObservedModifiers;
+        super::apply_recorded_keyboard_policy(&mut recorded, &base);
+        assert_eq!(recorded.held, [Key(17), Key(16)]);
+    }
 
     #[test]
     fn quick_search_filters_hit_history_by_chord_and_message() {

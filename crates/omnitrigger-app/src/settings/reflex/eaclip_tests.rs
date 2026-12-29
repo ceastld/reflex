@@ -101,6 +101,58 @@ fn daily_plan_checks_installation_once_and_only_requires_connector_for_page_acti
 }
 
 #[test]
+fn one_clipboard_hotkey_covers_both_sides_and_respects_a_pending_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bindings.json");
+    let draft = Request {
+        title: "用 Ctrl+Shift+Q 切换剪贴板".into(),
+        base: None,
+        changes: vec![json!({
+            "message": "剪贴板历史", "enabled": true,
+            "held":[{"kind":"key","value":17},{"kind":"key","value":16}],
+            "activation":{"kind":"press","value":{"kind":"key","value":81}},
+            "keyboard":{"matching":{"kind":"observed_modifiers"}},
+            "action":{"kind":"plugin","pluginId":"eaclip","actionId":"clip-toggle",
+                      "actionVersion":1,"parameters":{}}
+        })],
+    };
+    let stage_clip = |request: Request, save| {
+        stage_cli_with(&path, request, save, false, || {
+            let mut plugins = Plugins::default();
+            plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 11)));
+            Ok(plugins)
+        })
+    };
+    let saved = stage_clip(draft.clone(), true).unwrap();
+    let item = saved.after(saved.ids[0]).unwrap();
+    assert_eq!(labels(item), ["Ctrl", "Shift", "Q"]);
+    assert_eq!(
+        item.spec.keyboard.matching,
+        KeyboardMatching::ObservedModifiers
+    );
+    assert_eq!(
+        item.action,
+        ActionSpec::Plugin(PluginActionRef::eaclip(Verb::ClipToggle))
+    );
+    let mut other = draft.clone();
+    other.title = "另一个方案".into();
+    assert!(stage_clip(other, true)
+        .unwrap_err()
+        .reason
+        .contains("已有待确认"));
+    assert_eq!(pending(&path, false).unwrap().unwrap().title, draft.title);
+    saved.commit(&path, &defaults()).unwrap();
+    assert_eq!(load_from(&path).unwrap(), saved.next);
+    assert_eq!(
+        stage_clip(draft, false).unwrap_err().code,
+        "trigger_conflict"
+    );
+    let undo = pending(&path, true).unwrap().unwrap();
+    undo.commit(&path, &saved.next).unwrap();
+    assert_eq!(load_from(&path).unwrap(), defaults());
+}
+
+#[test]
 fn disabled_edits_other_plugins_and_undo_skip_eaclip_probes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bindings.json");
