@@ -10,6 +10,8 @@ use crate::{
 
 pub(crate) const TARGET_CHANGED: &str = "面板原窗口已变化，未提交。";
 const BUSY: &str = "EaClip 正在处理上次操作，请稍后再试。";
+const REVIEW_BUSY: &str = "请先完成或取消上一次收藏核对。";
+const CONNECTOR: &str = "请先在扩展页安装浏览器连接器。";
 const UNAVAILABLE: &str = "请检查日常 EaClip 是否已启用。";
 const REJECTED: &str = "未提交，请检查原窗口和 EaClip。";
 
@@ -19,6 +21,7 @@ impl PanelDirect {
             Self::FileMenu => Verb::FileMenu,
             Self::Clipboard => Verb::ClipToggle,
             Self::ClipShow => Verb::ClipShow,
+            Self::Tool(tool) => tool.verb(),
         }
     }
 }
@@ -45,6 +48,10 @@ pub(super) fn binding_matches(
 }
 
 impl Workspace {
+    fn panel_verb_ready(&self, verb: Verb) -> bool {
+        self.eaclip_verb(&PluginActionRef::eaclip(verb)) == Ok(verb)
+    }
+
     fn panel_direct_ready(&self) -> bool {
         !self.test_data
             && !self.mode.history_only()
@@ -52,7 +59,11 @@ impl Workspace {
             && !self.legacy_close_requested
             && [Verb::FileMenu, Verb::ClipToggle, Verb::ClipShow]
                 .into_iter()
-                .all(|verb| self.eaclip_verb(&PluginActionRef::eaclip(verb)) == Ok(verb))
+                .all(|verb| self.panel_verb_ready(verb))
+    }
+
+    fn panel_review_busy(&self) -> bool {
+        self.link_review.is_some() || self.executor.is_group_running(eaclip::LINK_GROUP)
     }
 
     pub(crate) fn panel_direct_buttons(&self, target: &PanelTarget) -> Option<DirectButtons> {
@@ -62,6 +73,8 @@ impl Workspace {
         Some(DirectButtons {
             generation: self.panel_show_generation,
             busy: self.executor.is_group_running(eaclip::GROUP),
+            review_busy: self.panel_review_busy(),
+            connector: self.panel_verb_ready(Verb::SavePageLink),
         })
     }
 
@@ -91,22 +104,45 @@ impl Workspace {
         action: PanelDirect,
         target: &PanelTarget,
     ) -> Result<(), &'static str> {
+        let verb = action.verb();
         if !self.panel_direct_ready() {
             return Err(UNAVAILABLE);
         }
-        if self.executor.is_group_running(eaclip::GROUP) {
+        if !self.panel_verb_ready(verb) {
+            return Err(
+                if verb.needs_page_connector() && !self.browser_connector_ui.installed() {
+                    CONNECTOR
+                } else {
+                    UNAVAILABLE
+                },
+            );
+        }
+        if verb.reviews_favorite() {
+            if self.panel_review_busy() {
+                return Err(REVIEW_BUSY);
+            }
+        } else if self.executor.is_group_running(eaclip::GROUP) {
             return Err(BUSY);
         }
         let original = target.original.ok_or(TARGET_CHANGED)?;
         target.check_window().map_err(|_| TARGET_CHANGED)?;
         original.ensure_foreground().map_err(|_| TARGET_CHANGED)?;
+        if let PanelDirect::Tool(tool) = action {
+            if let Some(issue) = tool.target_issue(&target.foreground) {
+                return Err(issue);
+            }
+        }
         let id = self.triggers.allocate_id().map_err(|_| REJECTED)?;
-        let invocation = self
+        let (invocation, review) = self
             .executor
             .submit_panel_direct(id, action, original)
             .map_err(|_| REJECTED)?;
+        if let Some(session) = review {
+            // 核对与普通窗口命令可以并行，取消、保存和失败由 finish_link_review 区分。
+            self.link_review = Some((invocation, HitSource::Panel, session));
+        }
         self.direct_feedback.panel_accepted(id, invocation, action);
-        let mut route = crate::hit_route::Route::panel(action.verb());
+        let mut route = crate::hit_route::Route::panel(verb);
         route.submitted(id, invocation);
         self.record_action_hit(
             Vec::new(),
@@ -144,6 +180,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trigger_panel::PanelTool;
 
     impl Workspace {
         pub(crate) fn check_panel_direct_status(&mut self) {
@@ -158,10 +195,17 @@ mod tests {
                 PanelDirect::Clipboard,
                 PanelDirect::FileMenu,
                 PanelDirect::ClipShow,
-            ] {
+            ]
+            .into_iter()
+            .chain(PanelTool::ALL.map(PanelDirect::Tool))
+            {
                 assert_eq!(
                     self.submit_panel_direct(action, &PanelTarget::default()),
-                    Err(TARGET_CHANGED)
+                    Err(if action.verb() == Verb::SavePageLink {
+                        CONNECTOR
+                    } else {
+                        TARGET_CHANGED
+                    })
                 );
                 self.test_data = true;
                 assert!(!self.panel_context(PanelTarget::default()).direct_queries);
@@ -177,6 +221,7 @@ mod tests {
             self.eaclip_changing = false;
             assert_eq!(self.hits.len(), before);
             assert!(!self.executor.is_group_running(eaclip::GROUP));
+            assert!(!self.panel_review_busy());
         }
     }
 
@@ -235,6 +280,63 @@ mod tests {
             let reference = PluginActionRef::eaclip(verb);
             assert_eq!(Verb::from_reference(&reference), Some(verb));
             assert!(reference.parameters.is_empty());
+        }
+    }
+
+    #[test]
+    fn tool_reviews_never_replace_a_window_receipt_or_report_cancellation_as_success() {
+        let mut pending = crate::direct_feedback::Pending::default();
+        pending.panel_accepted(1, 2, PanelDirect::Clipboard);
+        for tool in [PanelTool::SavePageLink, PanelTool::SaveSelectedFiles] {
+            let action = PanelDirect::Tool(tool);
+            assert!(action.verb().reviews_favorite());
+            pending.panel_accepted(3, 4, action);
+            let mut route = crate::hit_route::Route::panel(action.verb());
+            route.submitted(3, 4);
+            let cancelled = ExecutionEvent {
+                id: 3,
+                invocation_id: 4,
+                outcome: ExecutionOutcome::HostReply(Ok("已取消收藏。")),
+            };
+            assert!(pending.panel_reply(&cancelled).is_none());
+            assert!(!route.finish(&cancelled));
+            assert_eq!(route.status(), None);
+        }
+        let accepted = ExecutionEvent {
+            id: 1,
+            invocation_id: 2,
+            outcome: ExecutionOutcome::HostReply(Ok("仅确认已接收")),
+        };
+        assert!(matches!(
+            pending.panel_reply(&accepted),
+            Some(Ok("剪贴板历史"))
+        ));
+    }
+
+    #[test]
+    fn tool_window_commands_use_the_panel_target_change_notice_once() {
+        for (tool, verb) in [
+            (PanelTool::SearchToggle, Verb::SearchToggle),
+            (PanelTool::Bookmarks, Verb::Bookmarks),
+            (PanelTool::ReopenList, Verb::ReopenList),
+            (PanelTool::OpenFavorites, Verb::OpenFavorites),
+            (PanelTool::SearchFavorites, Verb::SearchFavorites),
+            (PanelTool::NewNote, Verb::NewNote),
+            (PanelTool::CollectSelection, Verb::CollectSelection),
+        ] {
+            let action = PanelDirect::Tool(tool);
+            assert_eq!(action.verb(), verb);
+            assert!(!verb.reviews_favorite());
+            let mut pending = crate::direct_feedback::Pending::default();
+            pending.panel_accepted(1, 2, action);
+            let failure = ExecutionEvent {
+                id: 1,
+                invocation_id: 2,
+                outcome: ExecutionOutcome::HostReply(Err(TARGET_CHANGED.into())),
+            };
+            let notice = pending.panel_reply(&failure).unwrap().unwrap_err();
+            assert!(notice.hint.contains("前台已变化"));
+            assert!(pending.panel_reply(&failure).is_none());
         }
     }
 

@@ -300,6 +300,31 @@ impl CommandExecutor {
             None => omnitrigger_windows::capture_shortcut_target()?,
         };
         let original = omnitrigger_windows::ScriptTarget::capture(target)?;
+        self.submit_eaclip_target(id, verb, original, source.into())
+    }
+
+    pub(crate) fn submit_panel_direct(
+        &self,
+        id: u64,
+        action: crate::trigger_panel::PanelDirect,
+        original: omnitrigger_windows::ScriptTarget,
+    ) -> Result<(u64, Option<crate::eaclip::page_link::Session>), String> {
+        // 面板使用呼出时记录的进程与线程身份，不从当前前台或旧句柄重新捕获。
+        self.submit_eaclip_target(
+            id,
+            action.verb(),
+            original,
+            crate::eaclip::InvocationSource::PanelButton,
+        )
+    }
+
+    fn submit_eaclip_target(
+        &self,
+        id: u64,
+        verb: crate::eaclip::Verb,
+        original: omnitrigger_windows::ScriptTarget,
+        source: crate::eaclip::InvocationSource,
+    ) -> Result<(u64, Option<crate::eaclip::page_link::Session>), String> {
         if verb.reviews_favorite() {
             // 核对可能持续数分钟。此时仍允许使用剪贴板，更新和停用则核对插件全部组。
             let (session, run) = crate::eaclip::page_link::prepare(original, verb);
@@ -311,31 +336,6 @@ impl CommandExecutor {
             )?;
             return Ok((invocation, Some(session)));
         }
-        self.submit_eaclip_window(id, verb, original, source.into())
-            .map(|invocation| (invocation, None))
-    }
-
-    pub(crate) fn submit_panel_direct(
-        &self,
-        id: u64,
-        action: crate::trigger_panel::PanelDirect,
-        original: omnitrigger_windows::ScriptTarget,
-    ) -> Result<u64, String> {
-        self.submit_eaclip_window(
-            id,
-            action.verb(),
-            original,
-            crate::eaclip::InvocationSource::PanelButton,
-        )
-    }
-
-    fn submit_eaclip_window(
-        &self,
-        id: u64,
-        verb: crate::eaclip::Verb,
-        original: omnitrigger_windows::ScriptTarget,
-        source: crate::eaclip::InvocationSource,
-    ) -> Result<u64, String> {
         self.submit_request_tracked(
             id,
             ExecutableAction::Host(
@@ -360,6 +360,7 @@ impl CommandExecutor {
             Some(crate::eaclip::GROUP.into()),
             None,
         )
+        .map(|invocation| (invocation, None))
     }
 
     pub fn submit_plugin(

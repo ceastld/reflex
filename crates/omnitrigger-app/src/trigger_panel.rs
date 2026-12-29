@@ -2,7 +2,10 @@
 
 mod direct_search;
 mod scope;
+mod tool_view;
+mod tools;
 pub(crate) use scope::{scope_label, PanelApplication, PanelTarget};
+pub(crate) use tools::PanelTool;
 
 use std::sync::mpsc::{SyncSender, TrySendError};
 
@@ -49,6 +52,7 @@ pub(crate) enum PanelDirect {
     FileMenu,
     Clipboard,
     ClipShow,
+    Tool(PanelTool),
 }
 
 impl PanelDirect {
@@ -57,6 +61,7 @@ impl PanelDirect {
             Self::FileMenu => "文件菜单",
             Self::Clipboard => "剪贴板",
             Self::ClipShow => "打开剪贴板历史",
+            Self::Tool(tool) => tool.label(),
         }
     }
 
@@ -67,6 +72,7 @@ impl PanelDirect {
             Self::ClipShow => {
                 "请求 EaClip 显示历史，已打开时保持显示。需要 0.34.13 或更新的 GPUI 版。"
             }
+            Self::Tool(tool) => tool.hint(),
         }
     }
 
@@ -75,6 +81,7 @@ impl PanelDirect {
             Self::FileMenu => ("panel-file-menu", self.label()),
             Self::Clipboard => ("panel-clipboard", self.label()),
             Self::ClipShow => ("panel-clip-show", "打开历史"),
+            Self::Tool(tool) => (tool.alias(), tool.label()),
         }
     }
 }
@@ -83,6 +90,8 @@ impl PanelDirect {
 pub(crate) struct DirectButtons {
     pub(crate) generation: u64,
     pub(crate) busy: bool,
+    pub(crate) review_busy: bool,
+    pub(crate) connector: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +383,9 @@ pub struct TriggerPanel {
     tile_press: Option<Box<crate::settings::Binding>>,
     // 只接收同一次呼出中，在同一个按钮上完成的左键点击。
     direct_press: Option<(PanelDirect, u64)>,
+    tools_open: bool,
+    tool_selection: Option<usize>,
+    tool_press: Option<(PanelTool, u64)>,
     scroll: ScrollHandle,
     smooth_scroll: crate::smooth_scroll::ScrollRegions,
     visible: bool,
@@ -447,6 +459,9 @@ impl TriggerPanel {
             hovered: None,
             tile_press: None,
             direct_press: None,
+            tools_open: false,
+            tool_selection: None,
+            tool_press: None,
             scroll: ScrollHandle::new(),
             smooth_scroll: crate::smooth_scroll::ScrollRegions::default(),
             visible: false,
@@ -465,8 +480,6 @@ impl TriggerPanel {
         self.was_active = self.visible && is_foreground(window);
         self.closing = false;
         self.visible = true;
-        self.tile_press = None;
-        self.direct_press = None;
         // 每次呼出都从未筛选、未选中开始。窗口不激活，筛选框的界面焦点只在点击取得前台后生效。
         let placeholder = if self.was_active {
             SEARCH_TYPING
@@ -478,14 +491,9 @@ impl TriggerPanel {
             input.set_text("", cx);
         });
         self.group = Group::All;
+        self.tools_open = false;
         self.query.clear();
-        self.visible_items = filter_items(&self.items, self.group, "");
-        self.selected = None;
-        self.selected_by_key = false;
-        self.selection_lost = false;
-        self.hovered = None;
-        self.smooth_scroll.cancel("panel-items");
-        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.reset_results();
         // 未取得前台时不聚焦筛选框，避免显示光标却收不到输入；点击筛选框时再聚焦。
         if self.was_active {
             window.focus(&self.search.focus_handle(cx));
@@ -554,6 +562,8 @@ impl TriggerPanel {
         self.visible = false;
         self.tile_press = None;
         self.direct_press = None;
+        self.tool_press = None;
+        self.tool_selection = None;
         self.smooth_scroll.cancel("panel-items");
         self.closing = true;
         self.was_active = false;
@@ -618,6 +628,8 @@ impl TriggerPanel {
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let same_opening = self.context.generation == context.generation;
+        self.refresh_tools(&context, same_opening);
         let waiting = self.manual_choice().is_some();
         let selected = self
             .selected
@@ -631,7 +643,6 @@ impl TriggerPanel {
         {
             self.smooth_scroll.cancel("panel-items");
         }
-        let same_opening = self.context.generation == context.generation;
         if !same_opening
             || self.tile_press.as_ref().is_some_and(|pressed| {
                 !items.iter().any(|item| {
@@ -695,15 +706,18 @@ impl TriggerPanel {
         self.hovered = None;
         self.tile_press = None;
         self.direct_press = None;
+        self.tool_press = None;
+        self.tool_selection = None;
         self.selection_lost = false;
         self.visible_items = filter_items(&self.items, self.group, &self.query);
         // 精确直连留给顶部按钮，旧调用不抢占默认回车，卡片编号与顺序不变。
         self.selected_by_key = false;
-        self.selected = if self.query.trim().is_empty() || self.exact_direct().is_some() {
-            None
-        } else {
-            automatic_choice(&self.items, &self.visible_items)
-        };
+        self.selected =
+            if self.tools_open || self.query.trim().is_empty() || self.exact_direct().is_some() {
+                None
+            } else {
+                automatic_choice(&self.items, &self.visible_items)
+            };
         self.smooth_scroll.cancel("panel-items");
         self.scroll.set_offset(point(px(0.), px(0.)));
     }
@@ -782,6 +796,10 @@ impl TriggerPanel {
         if input.text_ref() != self.query {
             self.set_query(input.text());
             cx.notify();
+        }
+        if self.tools_open {
+            self.handle_tool_key(key, window, cx);
+            return;
         }
         match key {
             PanelKey::Escape if !self.query.is_empty() => {
@@ -1025,7 +1043,7 @@ impl TriggerPanel {
                     .id("panel-application")
                     .tooltip(theme::text_tooltip(label.into())),
             )
-            .when(scoped > 0 && global > 0, |row| {
+            .when(!self.tools_open && scoped > 0 && global > 0, |row| {
                 row.child(
                     div()
                         .flex_none()
@@ -1056,7 +1074,7 @@ impl TriggerPanel {
                         ),
                 )
             })
-            .when(scoped == 0 || global == 0, |row| {
+            .when(!self.tools_open && (scoped == 0 || global == 0), |row| {
                 row.child(div().flex_none().text_color(rgb(theme::TEXT_DIM)).child(
                     if scoped == 0 {
                         format!("全局动作 {global}")
@@ -1065,7 +1083,10 @@ impl TriggerPanel {
                     },
                 ))
             })
-            .when(application.process.is_some(), |row| {
+            .when(self.tools_open || self.tools_available(), |row| {
+                row.child(self.tools_switch(cx))
+            })
+            .when(!self.tools_open && application.process.is_some(), |row| {
                 row.child(
                     small(button("panel-new-scene", "新建场景", Tone::Ghost, true))
                         .tooltip(theme::text_tooltip(
@@ -1083,6 +1104,9 @@ impl TriggerPanel {
     }
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.tools_open {
+            return self.tool_body(cx);
+        }
         if self.visible_items.is_empty() {
             if let Some(action) = self.chosen_direct() {
                 return self.direct_result(action).into_any_element();
@@ -1390,6 +1414,9 @@ impl TriggerPanel {
             .text_size(px(11.5))
             .text_color(rgb(theme::TEXT_DIM))
             .whitespace_nowrap();
+        if self.tools_open {
+            return self.tool_footer(base);
+        }
         if self.selection_lost {
             return base.child("原动作已变化，请用方向键重新选择或修改筛选。");
         }
@@ -1734,6 +1761,7 @@ impl Render for TriggerPanel {
 mod tests {
     use super::*;
     mod direct_search;
+    mod tools;
 
     fn item(id: u64, title: &str, detail: &str, state: PanelState) -> PanelItem {
         let mut binding = crate::settings::defaults().remove(0);
@@ -1777,6 +1805,8 @@ mod tests {
             direct: Some(DirectButtons {
                 generation: 7,
                 busy: false,
+                review_busy: false,
+                connector: true,
             }),
         }
     }

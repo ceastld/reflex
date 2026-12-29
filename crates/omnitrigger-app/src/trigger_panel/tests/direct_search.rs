@@ -7,7 +7,7 @@ use crate::{
 pub(super) fn legacy_card(id: u64, action: PanelDirect) -> PanelItem {
     let mut tile = item(id, action.label(), "", PanelState::Ready);
     tile.binding.action = match action {
-        PanelDirect::FileMenu => ActionSpec::External(ExternalAction {
+        PanelDirect::FileMenu | PanelDirect::Tool(_) => ActionSpec::External(ExternalAction {
             provider: "Quicker".into(),
             command: CommandAction {
                 program: if cfg!(windows) {
@@ -552,7 +552,8 @@ fn isolated_direct_search() {
                 assert_eq!(panel.selected, None);
                 drop(panel.body(cx));
                 drop(panel.footer(true));
-                for state in [None, Some(DirectButtons { generation:7, busy:true }), Some(DirectButtons { generation:6, busy:false })] {
+                let ready = direct_context().direct.unwrap();
+                for state in [None, Some(DirectButtons { busy:true, ..ready }), Some(DirectButtons { generation:6, ..ready })] {
                     let mut context = direct_context();
                     context.direct = state;
                     panel.update_items(items.clone(), context, None, cx);

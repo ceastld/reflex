@@ -11,6 +11,11 @@ fn setup() -> (
 ) {
     let (events, receiver) = mpsc::sync_channel(256);
     let mut state = ThreadState::new(events);
+    let (jobs, acks) = attach_worker(&mut state);
+    (state, jobs, acks, receiver)
+}
+
+fn attach_worker(state: &mut ThreadState) -> (Receiver<Work>, SyncSender<Ack>) {
     let (jobs, jobs_rx) = mpsc::sync_channel(1);
     let (acks, acks_rx) = mpsc::sync_channel(1);
     state.replay.worker = Some(Worker {
@@ -19,7 +24,7 @@ fn setup() -> (
         stop: Arc::new(Mutex::new(None)),
         handle: None,
     });
-    (state, jobs_rx, acks, receiver)
+    (jobs_rx, acks)
 }
 
 fn input(state: &mut ThreadState, kind: InputKind, now: u64) -> bool {
@@ -48,6 +53,95 @@ fn ack(sender: &SyncSender<Ack>, job: &Job) {
             skipped: false,
         })
         .unwrap();
+}
+
+#[test]
+fn deferred_panel_keys_never_run_after_returning_or_moving_selection() {
+    use super::super::{foreground_context::Identity, PointerSnapshot, WheelInputPolicy};
+    use crate::PanelKey;
+
+    let tap = |state: &mut ThreadState, key, at| {
+        let button = Button::Key(key);
+        assert!(input(state, InputKind::Down(button), at));
+        assert!(state.panel_consumed.contains(&button));
+        assert!(input(state, InputKind::Up(button), at + 1));
+        assert!(state.panel_consumed.is_empty());
+    };
+    for (key, next, expected) in [
+        (0x31, Some(0x1b), Some(PanelKey::Escape)),
+        (0x0d, Some(0x27), Some(PanelKey::Right)),
+        (0x31, None, None),
+        (0x32, None, Some(PanelKey::Digit(2))),
+    ] {
+        let (tx, events) = mpsc::sync_channel(8);
+        let foreground = Identity {
+            hwnd: 0x55,
+            pid: 0x66,
+        };
+        let mut state = ThreadState::from_context(
+            tx,
+            Arc::new(PointerSnapshot::default()),
+            WheelInputPolicy::Unfiltered,
+            foreground,
+            None,
+        );
+        state.test_foreground = Some(foreground);
+        state.screen_context_ready = true;
+        let (jobs, acks) = attach_worker(&mut state);
+        state.command(BackendCommand::SetPanelWindow(Some(0x77)));
+        if key == 0x0d {
+            tap(&mut state, 0x28, 0);
+            assert!(matches!(
+                events.try_recv(),
+                Ok(BackendEvent::PanelKey(PanelKey::Down))
+            ));
+        }
+
+        // 挂起先前的回放，期间用户按数字后返回普通页，或按回车后移动到另一项。
+        let wheel = InputKind::Wheel {
+            axis: omnitrigger_core::Axis::Vertical,
+            delta: 60,
+        };
+        let metadata = BTreeMap::new();
+        state
+            .replay
+            .enqueue(
+                vec![replay_input(wheel, &metadata)],
+                vec![wheel],
+                foreground.hwnd,
+                &metadata,
+            )
+            .unwrap();
+        pump(&mut state);
+        let previous = job(&jobs);
+        tap(&mut state, key, 2);
+        state.notify_action(BackendEvent::Triggered {
+            id: 9,
+            pointer: None,
+            foreground: foreground.hwnd as isize,
+        });
+        assert!(events.try_recv().is_err());
+        if let Some(navigation) = next {
+            tap(&mut state, navigation, 4);
+        } else if expected.is_none() {
+            // 同一前台下重新呼出，甚至复用同一面板 HWND，也不能延续旧的编号。
+            state.command(BackendCommand::SetPanelWindow(Some(0x77)));
+        }
+        ack(&acks, &previous);
+        pump(&mut state);
+        assert!(!state.replay.busy());
+        if let Some(key) = expected {
+            assert!(
+                matches!(events.try_recv(), Ok(BackendEvent::PanelKey(actual)) if actual == key)
+            );
+        }
+        // 仅撤销过时的面板执行键，其他动作保序交付。
+        assert!(matches!(
+            events.try_recv(),
+            Ok(BackendEvent::Triggered { id: 9, .. })
+        ));
+        assert!(events.try_recv().is_err());
+    }
 }
 
 #[test]

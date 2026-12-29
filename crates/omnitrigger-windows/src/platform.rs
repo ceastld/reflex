@@ -1206,6 +1206,7 @@ impl ThreadState {
                 self.notify(BackendEvent::Diagnostics(Box::new(self.diagnostics())));
             }
             BackendCommand::SetPanelWindow(window) => {
+                self.replay.cancel_panel_keys();
                 self.panel_window = window.map_or(0, |hwnd| hwnd as usize);
                 self.panel_selecting = false;
             }
@@ -1780,6 +1781,10 @@ impl ThreadState {
         let panel_taken = self.panel_takes(kind);
         match kind {
             InputKind::Down(Button::Mouse(button)) => {
+                // 鼠标可直接切换面板页面或分组，无需先切换前台窗口。
+                if self.panel_window != 0 {
+                    self.replay.cancel_panel_keys();
+                }
                 if !self.physical_held.contains(&Button::Mouse(button)) {
                     self.pointer_presses[button as usize] = self.next_pointer_press.unwrap_or(0);
                     self.next_pointer_press =
@@ -2031,11 +2036,13 @@ impl ThreadState {
                     Some(
                         key @ (PanelKey::Left | PanelKey::Right | PanelKey::Up | PanelKey::Down),
                     ) => {
+                        self.replay.cancel_panel_keys();
                         self.panel_selecting = true;
                         self.notify(BackendEvent::PanelKey(key));
                     }
                     Some(_) if repeat => {}
                     Some(PanelKey::Escape) => {
+                        self.replay.cancel_panel_keys();
                         self.panel_selecting = false;
                         self.notify(BackendEvent::PanelKey(PanelKey::Escape));
                     }

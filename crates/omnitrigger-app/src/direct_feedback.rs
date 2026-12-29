@@ -191,10 +191,14 @@ impl Pending {
         invocation: u64,
         action: crate::trigger_panel::PanelDirect,
     ) {
+        let verb = action.verb();
+        if verb.reviews_favorite() {
+            return;
+        }
         self.host = Some(HostCall {
             id,
             invocation,
-            verb: action.verb(),
+            verb,
             route: HostRoute::PanelButton,
         });
     }

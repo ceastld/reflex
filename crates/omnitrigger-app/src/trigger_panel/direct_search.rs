@@ -90,6 +90,7 @@ impl PanelDirect {
             Self::FileMenu => "wjcd",
             Self::Clipboard => "jtb",
             Self::ClipShow => "dkjtb",
+            Self::Tool(tool) => tool.alias(),
         }
     }
 }
@@ -121,7 +122,10 @@ impl PanelContext {
 
 impl TriggerPanel {
     pub(super) fn manual_choice(&self) -> Option<&PanelItem> {
-        if self.selected.is_some() || self.query.trim().is_empty() || self.exact_direct().is_some()
+        if self.tools_open
+            || self.selected.is_some()
+            || self.query.trim().is_empty()
+            || self.exact_direct().is_some()
         {
             return None;
         }
@@ -154,6 +158,9 @@ impl TriggerPanel {
     }
 
     pub(super) fn exact_direct(&self) -> Option<PanelDirect> {
+        if self.tools_open {
+            return None;
+        }
         self.context.exact(&self.query)
     }
 
@@ -165,6 +172,9 @@ impl TriggerPanel {
     }
 
     pub(super) fn ready_binding(&self, id: u64) -> Option<&Binding> {
+        if self.tools_open {
+            return None;
+        }
         self.visible_items
             .iter()
             .map(|&i| &self.items[i])
@@ -232,7 +242,7 @@ impl TriggerPanel {
     pub(super) fn direct_result(&self, action: PanelDirect) -> Div {
         let glyph = match action {
             PanelDirect::Clipboard | PanelDirect::ClipShow => Icon::Clipboard,
-            PanelDirect::FileMenu => Icon::Grid,
+            PanelDirect::FileMenu | PanelDirect::Tool(_) => Icon::Grid,
         };
         div()
             .flex_1()

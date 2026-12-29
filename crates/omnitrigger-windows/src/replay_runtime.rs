@@ -330,6 +330,20 @@ impl ReplayRuntime {
         Ok(None)
     }
 
+    /// 导航、切页和重新呼出会改变数字键和回车对应的动作。
+    /// 只取消仍在等待前序输入交付的面板命令，保留输入、释放和其他动作的相对顺序。
+    pub(super) fn cancel_panel_keys(&mut self) {
+        self.queue.retain(|entry| {
+            !matches!(
+                entry,
+                Queued::Action {
+                    event: BackendEvent::PanelKey(_),
+                    ..
+                }
+            )
+        });
+    }
+
     fn size(&self) -> usize {
         self.queue.len() + self.flight.as_ref().map_or(0, |flight| flight.tags.len())
     }
