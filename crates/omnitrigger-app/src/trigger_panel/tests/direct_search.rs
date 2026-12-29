@@ -41,7 +41,7 @@ fn source_labels_distinguish_same_named_bindings_without_exposing_arguments() {
     let direct = context.exact("wjcd");
     assert_eq!(menu.source_label(direct), Some("Quicker"));
     assert_eq!(menu.source_hint("Quicker"), "点击运行 Quicker");
-    assert_eq!(menu.source_label(context.exact("文件")), None);
+    assert_eq!(menu.source_label(context.exact("文件")), Some("Quicker"));
     assert_eq!(
         menu.source_label(context.exact("文件菜单")),
         Some("Quicker")
@@ -50,6 +50,7 @@ fn source_labels_distinguish_same_named_bindings_without_exposing_arguments() {
         panic!()
     };
     external.command.program = "other.exe".into();
+    assert!(menu.legacy_direct().is_none() && menu.source_label(None).is_none());
     assert_eq!(menu.source_label(direct), Some("外部动作"));
     assert!(!menu.source_hint("外部动作").contains("Quicker"));
     menu.binding.action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::FileMenu));
@@ -183,6 +184,155 @@ fn check_group_switches(
     }
 }
 
+fn old_pair(title: &str) -> Vec<PanelItem> {
+    let mut old = legacy_card(71, PanelDirect::FileMenu);
+    old.title = title.into();
+    old.binding.message = title.into();
+    vec![old, item(72, title, "备用", PanelState::Ready)]
+}
+
+#[test]
+fn old_file_and_clipboard_cards_are_never_implicit_targets_or_skipped_over() {
+    for title in [
+        "文件菜单",
+        "剪贴板",
+        "打开剪贴板历史",
+        "打开剪贴板",
+        "剪贴板历史",
+        "切换剪贴板历史",
+        " JtB ",
+        "WJCD",
+        "dkjtb",
+    ] {
+        let mut cards = old_pair(title);
+        assert!(cards[0].legacy_direct().is_some());
+        assert_eq!(first_ready(&cards, &[0, 1]), Some(0));
+        assert_eq!(automatic_choice(&cards, &[0, 1]), None);
+        assert_eq!(enter_target(&cards, &[0, 1], None, title), None);
+        assert_eq!(enter_target(&cards, &[0, 1], Some(0), title), Some(71));
+        assert_eq!(enter_target(&cards, &[1, 0], None, title), Some(72));
+        assert_eq!(ready_at(&cards, &[0, 1], 0), Some(71));
+        cards[1].state = PanelState::Running;
+        assert_eq!(enter_target(&cards, &[1, 0], None, title), None);
+    }
+    // 其他旧绑定与仅同名的普通卡不受影响。
+    assert_eq!(
+        enter_target(&old_pair("其他操作"), &[0, 1], None, "其他"),
+        Some(71)
+    );
+    assert_eq!(
+        enter_target(&old_pair("文件菜单"), &[1], None, "文件"),
+        Some(72)
+    );
+}
+
+#[test]
+fn program_card_requires_the_absolute_starter_and_one_canonical_action_argument() {
+    let mut cards = old_pair("剪贴板");
+    let ActionSpec::External(old) = &cards[0].binding.action else {
+        panic!()
+    };
+    let mut cmd = old.command.clone();
+    let arg = "quicker:runaction:00000000-0000-0000-0000-000000000001";
+    cmd.args = vec![arg.into()];
+    cards[0].binding.action = ActionSpec::Command(cmd.clone());
+    assert_eq!(cards[0].source_label(None), Some("Quicker"));
+    assert_eq!(enter_target(&cards, &[0, 1], None, "剪贴"), None);
+    assert_eq!(enter_target(&cards, &[0, 1], Some(0), "剪贴"), Some(71));
+    // 只识别来源，不纳入批量更换，也不虚构外部动作的执行回执。
+    assert!(crate::legacy_wheel::legacy_id(&cards[0].binding.action).is_none());
+    let route = crate::hit_route::Route::for_action(&cards[0].binding.action, false);
+    assert_eq!(route.label(), Some("Quicker"));
+    assert!(route.status().is_none());
+    for (program, args) in [
+        ("QuickerStarter.exe", vec![arg]),
+        ("other.exe", vec![arg]),
+        (cmd.program.as_str(), vec![]),
+        (
+            &cmd.program,
+            vec!["quicker:runaction:00000000-0000-0000-0000-000000000000"],
+        ),
+        (&cmd.program, vec!["quicker:runaction:invalid"]),
+        (&cmd.program, vec![arg, "extra"]),
+    ] {
+        cards[0].binding.action = ActionSpec::Command(CommandAction {
+            program: program.into(),
+            args: args.into_iter().map(String::from).collect(),
+            working_directory: None,
+        });
+        assert_eq!(cards[0].source_label(None), None);
+        assert_eq!(enter_target(&cards, &[0, 1], None, "剪贴"), Some(71));
+    }
+}
+
+fn check_legacy_choices(
+    panel: &mut TriggerPanel,
+    rx: &std::sync::mpsc::Receiver<PanelRequest>,
+    window: &mut Window,
+    cx: &mut Context<TriggerPanel>,
+) {
+    for (title, partial, expected) in [
+        ("文件菜单", "文件菜", PanelDirect::FileMenu),
+        ("剪贴板", "剪贴", PanelDirect::Clipboard),
+        ("打开剪贴板历史", "打开剪", PanelDirect::ClipShow),
+    ] {
+        let cards = old_pair(title);
+        for daily in [true, false] {
+            let mut context = direct_context();
+            if !daily {
+                context.direct_queries = false;
+                context.direct = None;
+            }
+            let term = if daily { partial } else { title };
+            panel.present(window, cx);
+            panel.update_items(cards.clone(), context.clone(), None, cx);
+            // 搜索观察通知还在队列时直接回车，不启动旧入口或第二张卡。
+            panel
+                .search
+                .update(cx, |input, cx| input.set_text(term, cx));
+            press(panel, "enter", false, window, cx);
+            assert!(panel.is_visible() && rx.try_recv().is_err());
+            assert_eq!(panel.manual_choice(), Some(expected));
+            assert!(panel.selected.is_none());
+            drop(panel.footer(true));
+            panel.set_group(Group::Global, cx);
+            panel.hovered = Some(71);
+            press(panel, "enter", false, window, cx);
+            assert!(panel.is_visible() && rx.try_recv().is_err());
+            panel.update_items(vec![cards[1].clone()], context.clone(), None, cx);
+            press(panel, "enter", false, window, cx);
+            assert!(panel.selection_lost && rx.try_recv().is_err());
+            press(panel, "down", false, window, cx);
+            press(panel, "enter", false, window, cx);
+            assert!(matches!(rx.try_recv(),Ok(PanelRequest::Run(b,_,7)) if *b==cards[1].binding));
+            for key in ["enter", "1"] {
+                panel.present(window, cx);
+                panel.update_items(cards.clone(), context.clone(), None, cx);
+                type_query(panel, term, cx);
+                if key == "enter" {
+                    press(panel, "down", false, window, cx);
+                }
+                press(panel, key, false, window, cx);
+                assert!(
+                    matches!(rx.try_recv(),Ok(PanelRequest::Run(b,_,7)) if *b==cards[0].binding)
+                );
+                assert!(rx.try_recv().is_err());
+            }
+            if daily {
+                panel.present(window, cx);
+                type_query(panel, partial, cx);
+                assert_eq!(panel.manual_choice(), Some(expected));
+                type_query(panel, title, cx);
+                assert!(panel.manual_choice().is_none());
+                press(panel, "enter", false, window, cx);
+                assert!(
+                    matches!(rx.try_recv(),Ok(PanelRequest::Direct(action,_,7)) if action==expected)
+                );
+            }
+        }
+    }
+}
+
 fn type_query(panel: &mut TriggerPanel, query: &str, cx: &mut Context<TriggerPanel>) {
     panel
         .search
@@ -224,6 +374,7 @@ fn isolated_direct_search() {
             cx.new(|cx| TriggerPanel::new(items.clone(), direct_context(), requests, UiWake::new(), window, cx))
         }).unwrap();
         handle.update(cx, |panel, window, cx| {
+            check_legacy_choices(panel, &rx, window, cx);
             check_group_switches(panel, &rx, window, cx);
             panel.update_items(items.clone(), direct_context(), None, cx);
             panel.present(window, cx);

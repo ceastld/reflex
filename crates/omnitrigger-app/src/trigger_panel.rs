@@ -265,12 +265,17 @@ fn first_ready(items: &[PanelItem], visible: &[usize]) -> Option<usize> {
         .position(|&index| items[index].state == PanelState::Ready)
 }
 
+/// 首项是同名旧入口就等待明确选择，不越过它执行后面的其他动作。
+fn automatic_choice(items: &[PanelItem], visible: &[usize]) -> Option<usize> {
+    first_ready(items, visible).filter(|&slot| items[visible[slot]].legacy_direct().is_none())
+}
+
 fn ready_at(items: &[PanelItem], visible: &[usize], slot: usize) -> Option<u64> {
     let item = &items[*visible.get(slot)?];
     (item.state == PanelState::Ready).then_some(item.id)
 }
 
-/// Enter 运行键盘选中项；正在筛选且没有选中项时运行第一个可运行结果。
+/// Enter 运行键盘选中项，正在筛选且没有选中项时沿用初次筛选的规则。
 /// 鼠标悬停不算选中，避免呼出后误按 Enter 运行指针下的动作。
 fn enter_target(
     items: &[PanelItem],
@@ -280,7 +285,9 @@ fn enter_target(
 ) -> Option<u64> {
     match selected {
         Some(slot) => ready_at(items, visible, slot),
-        None if !query.trim().is_empty() => ready_at(items, visible, first_ready(items, visible)?),
+        None if !query.trim().is_empty() => {
+            ready_at(items, visible, automatic_choice(items, visible)?)
+        }
         None => None,
     }
 }
@@ -607,6 +614,7 @@ impl TriggerPanel {
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let waiting = self.manual_choice().is_some();
         let selected = self
             .selected
             .and_then(|slot| self.visible_items.get(slot))
@@ -648,6 +656,9 @@ impl TriggerPanel {
         });
         self.selection_lost |= selected.is_some() && self.selected.is_none();
         self.items = items;
+        // 旧入口突然离线，回车也不能自动落到刚排上来的另一张卡片。
+        self.selection_lost |=
+            waiting && self.manual_choice().is_none() && self.exact_direct().is_none();
         if self
             .hovered
             .is_some_and(|id| !self.items.iter().any(|item| item.id == id))
@@ -680,11 +691,11 @@ impl TriggerPanel {
         self.direct_press = None;
         self.selection_lost = false;
         self.visible_items = filter_items(&self.items, self.group, &self.query);
-        // 精确直连留给顶部按钮。卡片编号、顺序和普通查询的预选规则不变。
+        // 精确直连留给顶部按钮，旧调用不抢占默认回车，卡片编号与顺序不变。
         self.selected = if self.query.trim().is_empty() || self.exact_direct().is_some() {
             None
         } else {
-            first_ready(&self.items, &self.visible_items)
+            automatic_choice(&self.items, &self.visible_items)
         };
         self.smooth_scroll.cancel("panel-items");
         self.scroll.set_offset(point(px(0.), px(0.)));
@@ -1375,6 +1386,9 @@ impl TriggerPanel {
         }
         if let Some(action) = self.chosen_direct() {
             return self.direct_footer(base, action, window_hovered);
+        }
+        if let Some(action) = self.manual_choice() {
+            return self.manual_footer(base, action);
         }
         if let Some(item) = self.active_item(window_hovered) {
             let ready = item.state == PanelState::Ready;

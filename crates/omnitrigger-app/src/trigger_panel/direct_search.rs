@@ -6,9 +6,17 @@ use crate::{
 };
 
 impl PanelItem {
-    /// 只在同屏有直连结果时区分旧入口。卡片名称、搜索词和动作参数都不能证明来源。
+    /// 只对标题与面板直连词对应、且启动器已经核实的卡片取消默认选择。
+    /// 不据此推断旧动作实际做了什么，也不替换显式选择的目标。
+    pub(super) fn legacy_direct(&self) -> Option<PanelDirect> {
+        if !crate::legacy_wheel::calls_quicker(&self.binding.action) {
+            return None;
+        }
+        PanelDirect::from_query(&self.title)
+    }
+
     pub(super) fn source_label(&self, direct: Option<PanelDirect>) -> Option<&'static str> {
-        direct?;
+        direct.or_else(|| self.legacy_direct())?;
         crate::legacy_wheel::source_label(&self.binding.action)
     }
 
@@ -58,18 +66,32 @@ pub(super) fn source_badge(label: &'static str) -> Div {
         .child(label)
 }
 
-impl PanelContext {
-    // 分组只筛选下方的卡片。切换分组不能让回车从页眉跳到同名的旧调用。
-    pub(super) fn exact(&self, query: &str) -> Option<PanelDirect> {
-        if !self.direct_queries {
-            return None;
-        }
+impl PanelDirect {
+    fn from_query(query: &str) -> Option<Self> {
         match Verb::panel_query(query)? {
             Verb::FileMenu => Some(PanelDirect::FileMenu),
             Verb::ClipToggle => Some(PanelDirect::Clipboard),
             Verb::ClipShow => Some(PanelDirect::ClipShow),
             _ => None,
         }
+    }
+
+    fn alias(self) -> &'static str {
+        match self {
+            Self::FileMenu => "wjcd",
+            Self::Clipboard => "jtb",
+            Self::ClipShow => "dkjtb",
+        }
+    }
+}
+
+impl PanelContext {
+    // 分组只筛选下方的卡片。切换分组不能让回车从页眉跳到同名的旧调用。
+    pub(super) fn exact(&self, query: &str) -> Option<PanelDirect> {
+        if !self.direct_queries {
+            return None;
+        }
+        PanelDirect::from_query(query)
     }
 
     pub(super) fn direct_request(&self, action: PanelDirect) -> Option<PanelRequest> {
@@ -89,6 +111,38 @@ impl PanelContext {
 }
 
 impl TriggerPanel {
+    pub(super) fn manual_choice(&self) -> Option<PanelDirect> {
+        if self.selected.is_some() || self.query.trim().is_empty() || self.exact_direct().is_some()
+        {
+            return None;
+        }
+        let first = first_ready(&self.items, &self.visible_items)?;
+        self.items[self.visible_items[first]].legacy_direct()
+    }
+
+    pub(super) fn manual_footer(&self, base: Div, action: PanelDirect) -> Div {
+        let message = if self.context.direct_queries {
+            format!(
+                "旧卡会调用 Quicker，输入 {} 可查找 EaClip 直连",
+                action.alias()
+            )
+        } else {
+            "旧卡会调用 Quicker，请明确选择要运行的卡片".to_owned()
+        };
+        base.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(theme::RECORD_TEXT))
+                .child(message),
+        )
+        .child(hint_key("↓"))
+        .child("选卡片")
+        .child(hint_key("Esc"))
+        .child("清除筛选")
+    }
+
     pub(super) fn exact_direct(&self) -> Option<PanelDirect> {
         self.context.exact(&self.query)
     }

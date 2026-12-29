@@ -3,18 +3,35 @@ use crate::{eaclip::Verb, external_action::ExternalAction, wheels::WheelSlot, Ac
 
 /// 只识别配置中声明的启动器。显示来源和统计依赖时，带参数和已停用的入口也算。
 pub(crate) fn quicker_launcher(entry: &ExternalAction) -> bool {
-    let path = std::path::Path::new(&entry.command.program);
-    entry.provider.trim().eq_ignore_ascii_case("Quicker")
-        && path.is_absolute()
+    entry.provider.trim().eq_ignore_ascii_case("Quicker") && starter_path(&entry.command.program)
+}
+
+fn starter_path(program: &str) -> bool {
+    let path = std::path::Path::new(program);
+    path.is_absolute()
         && path.file_name().is_some_and(|name| {
             name.eq_ignore_ascii_case(std::ffi::OsStr::new("QuickerStarter.exe"))
         })
 }
 
+/// 普通程序命令没有来源声明，要求启动器路径和唯一的动作参数都匹配。
+/// 仅用于识别来源，不把手填命令纳入轮盘批量替换。
+pub(crate) fn calls_quicker(action: &ActionSpec) -> bool {
+    match action {
+        ActionSpec::External(entry) => quicker_launcher(entry),
+        ActionSpec::Command(command) => {
+            starter_path(&command.program) && run_action_id(&command.args).is_some()
+        }
+        _ => false,
+    }
+}
+
 /// 轮盘和面板只展示已知类别，不拼接自由填写的来源、可执行文件路径或参数。
 pub(crate) fn source_label(action: &ActionSpec) -> Option<&'static str> {
+    if calls_quicker(action) {
+        return Some("Quicker");
+    }
     match action {
-        ActionSpec::External(entry) if quicker_launcher(entry) => Some("Quicker"),
         ActionSpec::External(_) => Some("外部动作"),
         ActionSpec::Invoke(_) if product_clip(action) => Some("旧动作包"),
         ActionSpec::Invoke(_) => Some("动作包"),
@@ -26,9 +43,6 @@ pub(crate) fn legacy_id(action: &ActionSpec) -> Option<uuid::Uuid> {
     let ActionSpec::External(entry) = action else {
         return None;
     };
-    let [arg] = entry.command.args.as_slice() else {
-        return None;
-    };
     if entry.disabled_reason.is_some()
         || entry.command.working_directory.is_some()
         || entry.provider != entry.provider.trim()
@@ -36,6 +50,13 @@ pub(crate) fn legacy_id(action: &ActionSpec) -> Option<uuid::Uuid> {
     {
         return None;
     }
+    run_action_id(&entry.command.args)
+}
+
+fn run_action_id(args: &[String]) -> Option<uuid::Uuid> {
+    let [arg] = args else {
+        return None;
+    };
     let id = arg.strip_prefix("quicker:runaction:")?;
     if id.len() != 36 {
         return None;
