@@ -95,6 +95,19 @@ impl Verb {
         }
     }
 
+    /// 只在普通快搜中匹配。不得在只读入口不可用时改为发送复制命令。
+    pub(crate) fn collection_query(query: &str) -> Option<Self> {
+        let query = query.trim();
+        if matches!(query, "选中收藏" | "只读文字收藏") || query.eq_ignore_ascii_case("xzsc")
+        {
+            Some(Self::CollectSelection)
+        } else if query == "复制选区收藏" || query.eq_ignore_ascii_case("fzsc") {
+            Some(Self::CollectCopy)
+        } else {
+            None
+        }
+    }
+
     /// 这些日常快搜入口只需本机宿主。安装路径等诊断信息只在扩展页显示。
     pub(crate) fn is_local_shortcut(reference: &crate::plugins::PluginActionRef) -> bool {
         matches!(
@@ -108,6 +121,8 @@ impl Verb {
                     | Self::SearchFavorites
                     | Self::OpenFavorites
                     | Self::SaveSelectedLink
+                    | Self::CollectSelection
+                    | Self::CollectCopy
             )
         )
     }
@@ -716,6 +731,26 @@ pub(crate) fn invoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_queries_never_mix_read_only_text_and_copy_or_affect_panel_aliases() {
+        for (name, verb) in [
+            (" 选中收藏 ", Verb::CollectSelection),
+            ("只读文字收藏", Verb::CollectSelection),
+            ("XzSc", Verb::CollectSelection),
+            ("复制选区收藏", Verb::CollectCopy),
+            (" FZSC ", Verb::CollectCopy),
+        ] {
+            assert_eq!(Verb::collection_query(name), Some(verb));
+            assert_eq!(Verb::panel_query(name), None);
+            assert!(Verb::is_local_shortcut(
+                &crate::plugins::PluginActionRef::eaclip(verb)
+            ));
+        }
+        for name in ["选中", "复制选中收藏", "xzsc x", "只读文字", "fzsc1"] {
+            assert_eq!(Verb::collection_query(name), None);
+        }
+    }
 
     #[test]
     fn saved_action_names_require_exact_references_without_expanding_wheel_candidates() {

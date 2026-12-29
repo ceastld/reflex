@@ -112,9 +112,9 @@ impl Workspace {
                     .iter()
                     .position(|row| row.route == routes::Route::ClearDesktopPage)
                     .unwrap();
-                let skipped = self.home.route_skipped.clone();
-                self.toggle_routes(&change, &skipped, &[page], cx);
-                assert!(self.home.route_skipped.contains(&page));
+                let picks = self.home.route_picks.clone();
+                self.toggle_routes(&change, &picks, &[page], cx);
+                assert!(self.home.route_picks.skipped.contains(&page));
             }
             if with_notes {
                 assert!(self

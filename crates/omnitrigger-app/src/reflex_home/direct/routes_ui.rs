@@ -56,6 +56,16 @@ impl routes::Row {
                 )
                 .child(detail_line(reason, theme::TEXT_SOFT));
         }
+        if let Route::EaClip(verb @ (Verb::CollectCopy | Verb::CollectSelection)) = self.route {
+            let label = if verb == Verb::CollectSelection {
+                "只读文字收藏"
+            } else {
+                "复制选区收藏"
+            };
+            return detail_line(format!("{label} · {position}"), theme::TEXT)
+                .flex_none()
+                .w(px(191.));
+        }
         if let Some(label) = self.route.replacement_label() {
             let width = if self.route == Route::EaClip(Verb::ReopenList) {
                 198.
@@ -99,9 +109,14 @@ impl routes::Row {
 }
 
 impl Workspace {
-    fn layout_rows(&self, change: &Rc<routes::Change>, cx: &mut Context<Self>) -> (usize, Div) {
+    fn layout_rows(
+        &self,
+        change: &Rc<routes::Change>,
+        rows: &[routes::Row],
+        cx: &mut Context<Self>,
+    ) -> (usize, Div) {
         let mut layouts: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for (i, row) in change.rows.iter().enumerate() {
+        for (i, row) in rows.iter().enumerate() {
             layouts
                 .entry(row.process.as_deref())
                 .or_default()
@@ -111,7 +126,7 @@ impl Workspace {
             .values()
             .filter(|rows| {
                 rows.iter()
-                    .any(|(i, _)| !self.home.route_skipped.contains(i))
+                    .any(|(i, _)| !self.home.route_picks.skipped.contains(i))
             })
             .count();
         let mut list = div().flex().flex_col();
@@ -136,7 +151,7 @@ impl Workspace {
                 )
                 .when(multiple, |el| {
                     let draft = change.clone();
-                    let skipped = self.home.route_skipped.clone();
+                    let picks = self.home.route_picks.clone();
                     let hint =
                         format!("只勾选「{name}」的 {} 格，取消其他布局的勾选。", rows.len());
                     el.child(
@@ -150,7 +165,7 @@ impl Workspace {
                             .hover(|s| s.bg(theme::rgb(theme::ACCENT_BG)))
                             .tooltip(theme::text_tooltip(hint.into()))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_route_layout(&draft, &skipped, first, cx)
+                                this.select_route_layout(&draft, &picks, first, cx)
                             })),
                     )
                 });
@@ -159,7 +174,7 @@ impl Workspace {
                 Route::OpenLinks => 1,
                 Route::EaClip(Verb::Bookmarks) => 2,
                 Route::EaClip(Verb::FileMenu) => 3,
-                Route::EaClip(Verb::CollectCopy) => 5,
+                Route::EaClip(Verb::CollectCopy | Verb::CollectSelection) => 5,
                 Route::EaClip(Verb::SavePageLink | Verb::SaveSelectedLink) => 6,
                 Route::EditWheel => 7,
                 Route::EaClip(Verb::NewNote | Verb::SearchFavorites | Verb::OpenFavorites) => 8,
@@ -172,11 +187,13 @@ impl Workspace {
             let mut cells = div().flex_1().min_w_0().flex().flex_col().gap(px(6.));
             for group in [&rows[..split], &rows[split..]] {
                 if !group.is_empty() {
-                    cells = cells.child(div().flex().flex_wrap().gap(px(6.)).children(
-                        group.iter().map(|(i, row)| {
-                            self.route_choice(change, vec![*i], row.route_cell(), false, cx)
-                        }),
-                    ));
+                    cells = cells.child(
+                        div().flex().flex_wrap().gap(px(6.)).children(
+                            group
+                                .iter()
+                                .map(|(i, row)| self.layout_choice(change, *i, row, cx)),
+                        ),
+                    );
                 }
             }
             list = list.child(line.child(cells));
@@ -233,10 +250,27 @@ impl Workspace {
                 ))
                 .child(detail_line(notes, theme::TEXT_SOFT));
         }
-        if has(Route::EaClip(Verb::CollectCopy)) {
+        let text = rows
+            .iter()
+            .filter(|row| row.route == Route::EaClip(Verb::CollectSelection))
+            .count();
+        if text > 0 {
+            hints = hints.child(detail_line(
+                format!("只读文字收藏（{text} 格）· 保留「选中收藏」格名。只取完整文字，不改写剪贴板，读取失败时取消。在 EaClip 确认保存。"),
+                theme::TEXT_SOFT,
+            ));
+        }
+        let copy = rows
+            .iter()
+            .filter(|row| row.route == Route::EaClip(Verb::CollectCopy))
+            .count();
+        if copy > 0 {
             hints = hints.child(
                 detail_line(
-                    format!("复制选区收藏 · {}", chrome_links::COLLECT_COPY_HINT),
+                    format!(
+                        "复制选区收藏（{copy} 格）· {}",
+                        chrome_links::COLLECT_COPY_HINT
+                    ),
                     theme::RECORD,
                 )
                 .font_weight(FontWeight::SEMIBOLD),
@@ -348,26 +382,26 @@ impl Workspace {
         change: &Rc<routes::Change>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let selected = change.selected(&self.home.route_skipped);
+        let rows = change.effective_rows(&self.home.route_picks);
+        let selected = self.home.route_picks.selected_rows(&rows);
         let counts @ (_, added, cleared) = routes::Row::counts(selected.iter().copied());
-        let (count, list) = self.layout_rows(change, cx);
+        let (count, list) = self.layout_rows(change, &rows, cx);
         let (target, hints) = Self::route_details(&selected, added);
         let (label, tone) = confirmation(counts);
         let problem = self.check_route_review(change).err();
         let enabled = problem.is_none();
-        let skipped = self.home.route_skipped.clone();
+        let picks = self.home.route_picks.clone();
         let draft = change.clone();
         let save = button("routes-save", label, tone, enabled).when(enabled, |el| {
             el.on_click(cx.listener(move |this, _, _, cx| {
-                this.finish_route_review(&draft, &skipped, true, cx);
+                this.finish_route_review(&draft, &picks, true, cx);
             }))
         });
-        let skipped = self.home.route_skipped.clone();
+        let picks = self.home.route_picks.clone();
         let draft = change.clone();
-        let cancel =
-            button("routes-discard", "放弃方案", Tone::Ghost, true).on_click(cx.listener(
-                move |this, _, _, cx| this.finish_route_review(&draft, &skipped, false, cx),
-            ));
+        let cancel = button("routes-discard", "放弃方案", Tone::Ghost, true).on_click(
+            cx.listener(move |this, _, _, cx| this.finish_route_review(&draft, &picks, false, cx)),
+        );
         div()
             .flex_none()
             .flex()

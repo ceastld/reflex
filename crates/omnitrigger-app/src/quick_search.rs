@@ -2857,9 +2857,7 @@ impl QuickSearch {
             this.bookmark_save_error = None;
             this.refresh_results(&query, window, cx);
             // 改写别名可能得到完全相同的结果，不能沿用上次手选的同名项。
-            if matches!(&this.results, Results::Destinations(items)
-                if matches!(items.first(), Some(Destination::EaClipUnavailable { .. })))
-            {
+            if this.index.eaclip_shortcuts.protected_query(&query).is_some() {
                 this.selected = 0;
             }
             this.remember_search_input(query, selection);

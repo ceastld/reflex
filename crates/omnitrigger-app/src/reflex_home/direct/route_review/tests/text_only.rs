@@ -1,0 +1,120 @@
+use super::*;
+use crate::reflex_home::direct::tests::plugin;
+use routes::Route;
+use std::collections::BTreeSet;
+
+impl Workspace {
+    pub(super) fn check_text_collection(&mut self, request: &Request, cx: &mut Context<Self>) {
+        let path = settings::path();
+        assert!(path.starts_with(std::env::temp_dir()));
+        let pending = path.with_file_name("bindings.json.reflex-review");
+        let bindings = std::fs::read(&path).unwrap();
+        let before = self.wheels.clone();
+        let stage = |view: &mut Self, cx: &mut Context<Self>| {
+            reflex::stage_checked(&path, request.clone(), true, |_| panic!()).unwrap();
+            view.reload_home(cx);
+            assert_eq!(*view.home.route_picks, Picks::default());
+            view.home.draft.as_ref().unwrap().routes.clone().unwrap()
+        };
+        self.browser_connector_ui.simulate_installed(true);
+        let change = stage(self, cx);
+        let eligible: Vec<_> = (0..change.rows.len())
+            .filter(|&i| change.allows_text(i))
+            .collect();
+        assert_eq!(eligible.len(), 5);
+        let copy = |process| {
+            change
+                .rows
+                .iter()
+                .position(|row| {
+                    row.process.as_deref() == process
+                        && row.route == Route::EaClip(Verb::CollectCopy)
+                })
+                .unwrap()
+        };
+        let common = copy(None);
+        let desktop = copy(Some("@desktop"));
+        let chrome = copy(Some("Chrome.EXE"));
+        assert!(!change.allows_text(desktop));
+        let initial = self.home.route_picks.clone();
+        for invalid in [desktop, change.rows.len()] {
+            self.set_route_text(&change, &initial, &[common, invalid], true, cx);
+            assert!(Rc::ptr_eq(&initial, &self.home.route_picks));
+        }
+        self.set_route_text(&change, &initial, &[common], true, cx);
+        let single = self.home.route_picks.clone();
+        assert_eq!(single.text_only, BTreeSet::from([common]));
+        self.set_route_text(&change, &initial, &[common], false, cx);
+        self.finish_route_review(&change, &initial, true, cx);
+        self.finish_route_review(&change, &initial, false, cx);
+        assert!(Rc::ptr_eq(&single, &self.home.route_picks));
+        assert!(reflex::pending(&path, false).unwrap().is_some());
+        self.finish_route_review(&change, &single, false, cx);
+        assert!(reflex::pending(&path, false).unwrap().is_none());
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+
+        let draft = stage(self, cx);
+        assert_eq!(draft, change);
+        let original = std::fs::read(&pending).unwrap();
+        let initial = self.home.route_picks.clone();
+        self.set_route_text(&draft, &initial, &eligible, true, cx);
+        let all = self.home.route_picks.clone();
+        assert!(all.text_only.iter().eq(&eligible));
+        self.toggle_routes(&draft, &all, &[common], cx);
+        let partial = self.home.route_picks.clone();
+        assert_eq!(partial.skipped, BTreeSet::from([common]));
+        let shown = draft.effective_rows(&partial);
+        assert_eq!(shown[common].route, Route::EaClip(Verb::CollectSelection));
+        assert_eq!(partial.selected_rows(&shown).len(), 10);
+        self.set_route_text(&draft, &partial, &eligible, false, cx);
+        assert_eq!(self.home.route_picks.text_only, all.text_only);
+        self.reload_home(cx);
+        assert_eq!(self.home.route_picks, partial);
+        let loaded = self.home.draft.as_ref().unwrap();
+        drop(self.home_review(loaded, cx));
+        let current = loaded.routes.clone().unwrap();
+        let refreshed = self.home.route_picks.clone();
+        self.set_route_text(&draft, &refreshed, &[chrome], false, cx);
+        assert!(Rc::ptr_eq(&self.home.route_picks, &refreshed));
+        self.toggle_routes(&current, &refreshed, &[common], cx);
+        assert_eq!(self.home.route_picks, all);
+        let active = self.home.route_picks.clone();
+        self.set_route_text(&current, &active, &[chrome], false, cx);
+        let picks = self.home.route_picks.clone();
+        let rows = current.effective_rows(&picks);
+        assert_eq!(rows.len(), 11);
+        for (i, row) in rows.iter().enumerate() {
+            if eligible.contains(&i) && i != chrome {
+                assert_eq!(row.route, Route::EaClip(Verb::CollectSelection));
+            } else {
+                assert_eq!(row, &current.rows[i]);
+            }
+        }
+        assert_eq!(std::fs::read(&pending).unwrap(), original);
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+        self.finish_route_review(&current, &picks, true, cx);
+        self.browser_connector_ui.simulate_installed(false);
+        let mut expected = before.clone();
+        expected.wheels[0].clone_from(&change.after);
+        let wheel = &mut expected.wheels[0];
+        let text = |slot: &mut crate::wheels::WheelSlot| {
+            slot.label = "选中收藏".into();
+            slot.action = plugin(Verb::CollectSelection);
+        };
+        text(&mut wheel.slots[0]);
+        for app in &mut wheel.app_overrides {
+            if !matches!(app.process.as_str(), "Chrome.EXE" | "@desktop") {
+                text(&mut app.slots[0]);
+            }
+        }
+        assert_eq!(Wheels::load(&path).unwrap(), expected);
+        assert_eq!(self.wheels, expected);
+        assert!(reflex::pending(&path, false).unwrap().is_none());
+        assert_eq!(*self.home.route_picks, Picks::default());
+        assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
+        let undo = self.home.wheel_undo.clone().unwrap();
+        self.undo_retirement(&undo, cx).unwrap();
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&path).unwrap(), bindings);
+    }
+}

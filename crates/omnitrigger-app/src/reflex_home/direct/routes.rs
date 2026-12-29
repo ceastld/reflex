@@ -15,6 +15,26 @@ use std::collections::{BTreeSet, HashSet};
 #[cfg(test)]
 pub(super) mod tests;
 
+/// 核对页里的临时选择，两个集合都以原方案的行号为准。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(in crate::reflex_home) struct Picks {
+    pub(in crate::reflex_home) skipped: BTreeSet<usize>,
+    pub(in crate::reflex_home) text_only: BTreeSet<usize>,
+}
+
+impl Picks {
+    pub(super) fn selected_rows<'a>(&self, rows: &'a [Row]) -> Vec<&'a Row> {
+        selected_rows(rows, &self.skipped)
+    }
+}
+
+fn selected_rows<'a>(rows: &'a [Row], skipped: &BTreeSet<usize>) -> Vec<&'a Row> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(i, row)| (!skipped.contains(&i)).then_some(row))
+        .collect()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Change {
     pub before: WheelDefinition,
@@ -28,12 +48,102 @@ impl Change {
         Row::counts(&self.rows)
     }
 
-    pub(super) fn selected(&self, skipped: &BTreeSet<usize>) -> Vec<&Row> {
-        self.rows
-            .iter()
-            .enumerate()
-            .filter_map(|(i, row)| (!skipped.contains(&i)).then_some(row))
-            .collect()
+    pub(super) fn allows_text(&self, i: usize) -> bool {
+        let Some(row) = self.rows.get(i) else {
+            return false;
+        };
+        if row.added
+            || row.route != Route::EaClip(Verb::CollectCopy)
+            || row.label != Verb::CollectSelection.wheel_label()
+        {
+            return false;
+        }
+        let slots = match row.process.as_deref() {
+            None => &self.before.slots,
+            Some(process) => {
+                // 桌面和资源管理器的复制收藏支持文件，文字选区不能代替它。
+                if process.starts_with('@')
+                    || canonical_process_name(process).is_none_or(|name| name == "explorer")
+                {
+                    return false;
+                }
+                let Some(app) = self
+                    .before
+                    .app_overrides
+                    .iter()
+                    .find(|a| a.process == process)
+                else {
+                    return false;
+                };
+                &app.slots
+            }
+        };
+        slots.iter().enumerate().any(|(index, slot)| {
+            slot.position == Some(row.position)
+                && slot.scene.is_none()
+                && slot.label == row.label
+                && super::legacy_id(&slot.action).is_some()
+                && distinct_position(slots, index, Route::EaClip(Verb::CollectSelection))
+        })
+    }
+
+    pub(super) fn effective_rows(&self, picks: &Picks) -> Vec<Row> {
+        let mut rows = self.rows.clone();
+        for &i in &picks.text_only {
+            if self.allows_text(i) {
+                rows[i].route = Route::EaClip(Verb::CollectSelection);
+            }
+        }
+        rows
+    }
+
+    pub(super) fn picked(
+        &self,
+        picks: &Picks,
+        bindings: &[settings::Binding],
+        excluded: &ExcludedApplications,
+    ) -> Result<Change, String> {
+        let mut change = self.subset(&picks.skipped, bindings, excluded)?;
+        if picks.text_only.is_empty() {
+            return Ok(change);
+        }
+        let stale = "文字收藏入口已变化，请重新核对。";
+        if picks.text_only.iter().any(|&i| !self.allows_text(i)) {
+            return Err(stale.into());
+        }
+        // subset 已验证所选行的内容与顺序。清空会移动格子，仍按原布局和完整方位定位。
+        let selected = (0..self.rows.len()).filter(|i| !picks.skipped.contains(i));
+        for (i, row) in selected.zip(&mut change.rows) {
+            if !picks.text_only.contains(&i) {
+                continue;
+            }
+            let slots = match &row.process {
+                None => &mut change.after.slots,
+                Some(process) => {
+                    &mut change
+                        .after
+                        .app_overrides
+                        .iter_mut()
+                        .find(|app| app.process == *process)
+                        .ok_or(stale)?
+                        .slots
+                }
+            };
+            let slot = slots
+                .iter_mut()
+                .find(|s| s.scene.is_none() && s.position == Some(row.position))
+                .ok_or(stale)?;
+            if slot.action != direct(Verb::CollectCopy)
+                || slot.label != Verb::CollectCopy.wheel_label()
+            {
+                return Err(stale.into());
+            }
+            row.route = Route::EaClip(Verb::CollectSelection);
+            slot.label.clone_from(&row.label);
+            slot.action = direct(Verb::CollectSelection);
+        }
+        change.after.validate()?;
+        Ok(change)
     }
 
     /// 按原核对行筛选，不能按提案提交顺序或显示名称重新对应格子。
@@ -50,7 +160,7 @@ impl Change {
         {
             return Err(changed.into());
         }
-        let selected = self.selected(skipped);
+        let selected = selected_rows(&self.rows, skipped);
         let entries: Vec<_> = selected
             .iter()
             .map(|row| row.entry(&self.before.id))
@@ -63,7 +173,7 @@ impl Change {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Row {
     pub process: Option<String>,
     pub label: String,
@@ -240,7 +350,9 @@ pub(super) fn distinct_position(slots: &[WheelSlot], index: usize, route: Route)
         // 改名后的目标也不能与隐藏格重名，旧版引用或附加参数都算已经放置。
         let duplicate = match route {
             Route::EditWheel => retire::edit_target(other),
-            Route::EaClip(verb) if route.replacement_label().is_some() => {
+            Route::EaClip(verb)
+                if verb == Verb::CollectSelection || route.replacement_label().is_some() =>
+            {
                 retire::plugin_target(other, verb)
             }
             _ => false,

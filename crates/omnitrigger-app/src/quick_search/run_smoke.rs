@@ -89,16 +89,17 @@ fn isolated_eaclip_search() {
             crate::message_input::init(cx);
             let hidden = || WindowOptions { show: false, focus: false, ..Default::default() };
             let main = open_test_workspace(cx, hidden());
-            let (workspace, theme, index, missing, missing_show, updating) = main.update(cx, |v, _, cx| {
+            let (workspace, theme, index, missing, updating) = main.update(cx, |v, _, cx| {
                 // 仅在建立索引时模拟日常插件。输入搜索词不会执行任何动作。
                 let original_plugins = v.plugins.clone();
                 v.test_data = false;
                 v.plugins.simulate_eaclip_install(Err(r"D:\private\example.exe".into()));
-                let missing = SearchIndex::from_workspace(v);
-                let missing_show = SearchIndex::from_workspace(v);
+                let missing = ["WjCd", "DKJTB", "XzSc", "FzSc"]
+                    .map(|term| (SearchIndex::from_workspace(v), term, "扩展页"));
                 for verb in [
                     Verb::FileMenu, Verb::ClipToggle, Verb::ClipShow, Verb::SearchToggle, Verb::NewNote,
                     Verb::OpenFavorites, Verb::SearchFavorites, Verb::SaveSelectedLink,
+                    Verb::CollectSelection, Verb::CollectCopy,
                 ] {
                     let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
                     let error = v.run_search_action(action, None, cx).unwrap_err();
@@ -113,7 +114,7 @@ fn isolated_eaclip_search() {
                 v.test_data = true;
                 v.browser_connector_ui.simulate_installed(false);
                 v.plugins = original_plugins;
-                (cx.weak_entity(), v.theme_mode, index, missing, missing_show, updating)
+                (cx.weak_entity(), v.theme_mode, index, missing, updating)
             }).unwrap();
             let search = cx.open_window(hidden(), |window, cx| {
                 let initial = index.results("");
@@ -134,6 +135,10 @@ fn isolated_eaclip_search() {
                 ("wysc", Verb::SavePageLink),
                 ("xzlj", Verb::SaveSelectedLink),
                 ("收藏选中网址", Verb::SaveSelectedLink),
+                ("选中收藏", Verb::CollectSelection),
+                ("只读文字收藏", Verb::CollectSelection),
+                ("XzSc", Verb::CollectSelection),
+                ("复制选区收藏", Verb::CollectCopy),
                 ("fzsc", Verb::CollectCopy),
                 ("新建笔记", Verb::NewNote),
                 ("XjBj", Verb::NewNote),
@@ -151,16 +156,30 @@ fn isolated_eaclip_search() {
                         "未将 {term} 的直连动作排在第一项");
                 }).unwrap();
             }
+            for (term, hint) in [("选中收藏", "不发送 Ctrl+C"), ("复制选区收藏", "会改写剪贴板")] {
+                search.update(cx, |v, w, cx| {
+                    let mut binding = settings::defaults().remove(0);
+                    binding.message = term.into();
+                    v.index.triggers = vec![SearchTrigger::from_binding(&binding)];
+                    v.fill_query(term, w, cx);
+                }).unwrap();
+                search.update(cx, |v, w, cx| {
+                    let Results::Destinations(items) = &v.results else { panic!("{term}") };
+                    assert!(matches!(items.first(), Some(Destination::RunAction { provider, .. })
+                        if provider.contains(hint)));
+                    v.selected = items.iter().position(|item| matches!(item, Destination::Trigger(_))).unwrap();
+                    v.fill_query(format!(" {term} "), w, cx);
+                }).unwrap();
+                search.update(cx, |v, _, _| assert_eq!(v.selected, 0)).unwrap();
+            }
             let mut no_target = search.update(cx, |v, _, _| {
                 std::mem::take(&mut v.index)
             }).unwrap();
             no_target.eaclip_shortcuts.missing_target();
-            for (index, term, hint) in [
-                (missing, "WjCd", "扩展页"),
-                (missing_show, "DKJTB", "扩展页"),
+            for (index, term, hint) in missing.into_iter().chain([
                 (updating, "文件菜单", "准备"),
                 (no_target, "JTB", "原窗口"),
-            ] {
+            ]) {
                 search.update(cx, |v, w, cx| {
                     v.index = index;
                     // 合成索引刷新，整个测试不查询 Windows 应用目录。

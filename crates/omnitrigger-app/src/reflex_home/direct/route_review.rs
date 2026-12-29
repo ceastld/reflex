@@ -1,14 +1,13 @@
 //! 待确认轮盘方案不注册临时触发器，沿用轮盘直连的保存检查和撤销记录。
 use super::*;
-use routes::Change;
-use std::collections::BTreeSet;
+use routes::{Change, Picks};
 
 #[cfg(test)]
 mod tests;
 
 impl Workspace {
-    fn current_route_selection(&self, change: &Rc<Change>, skipped: &Rc<BTreeSet<usize>>) -> bool {
-        Rc::ptr_eq(skipped, &self.home.route_skipped)
+    fn current_route_selection(&self, change: &Rc<Change>, picks: &Rc<Picks>) -> bool {
+        Rc::ptr_eq(picks, &self.home.route_picks)
             && self
                 .home
                 .draft
@@ -21,24 +20,22 @@ impl Workspace {
     pub(super) fn select_route_layout(
         &mut self,
         change: &Rc<Change>,
-        skipped: &Rc<BTreeSet<usize>>,
+        picks: &Rc<Picks>,
         row: usize,
         cx: &mut Context<Self>,
     ) {
         let Some(target) = change.rows.get(row) else {
             return;
         };
-        if !self.current_route_selection(change, skipped) {
+        if !self.current_route_selection(change, picks) {
             return;
         }
-        self.home.route_skipped = Rc::new(
-            change
-                .rows
-                .iter()
-                .enumerate()
-                .filter_map(|(i, other)| (other.process != target.process).then_some(i))
-                .collect(),
-        );
+        Rc::make_mut(&mut self.home.route_picks).skipped = change
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, other)| (other.process != target.process).then_some(i))
+            .collect();
         self.home.notice = None;
         cx.notify();
     }
@@ -46,23 +43,52 @@ impl Workspace {
     pub(super) fn toggle_routes(
         &mut self,
         change: &Rc<Change>,
-        skipped: &Rc<BTreeSet<usize>>,
+        picks: &Rc<Picks>,
         indices: &[usize],
         cx: &mut Context<Self>,
     ) {
-        if !self.current_route_selection(change, skipped)
+        if !self.current_route_selection(change, picks)
             || indices.is_empty()
             || indices.iter().any(|&i| i >= change.rows.len())
         {
             return;
         }
-        let select = indices.iter().any(|i| skipped.contains(i));
-        let next = Rc::make_mut(&mut self.home.route_skipped);
+        let select = indices.iter().any(|i| picks.skipped.contains(i));
+        let next = &mut Rc::make_mut(&mut self.home.route_picks).skipped;
         for i in indices {
             if select {
                 next.remove(i);
             } else {
                 next.insert(*i);
+            }
+        }
+        self.home.notice = None;
+        cx.notify();
+    }
+
+    /// 只改已勾选的原「复制选区收藏」格。改方式不会勾回用户排除的格子。
+    pub(super) fn set_route_text(
+        &mut self,
+        change: &Rc<Change>,
+        picks: &Rc<Picks>,
+        indices: &[usize],
+        text: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.current_route_selection(change, picks)
+            || indices.is_empty()
+            || indices
+                .iter()
+                .any(|&i| picks.skipped.contains(&i) || !change.allows_text(i))
+        {
+            return;
+        }
+        let selected = &mut Rc::make_mut(&mut self.home.route_picks).text_only;
+        for &i in indices {
+            if text {
+                selected.insert(i);
+            } else {
+                selected.remove(&i);
             }
         }
         self.home.notice = None;
@@ -86,7 +112,9 @@ impl Workspace {
         if !self.wheels.wheels.contains(&change.before) || !self.uses_wheel(&change.before) {
             return Err("当前轮盘或呼出组合已变化，请重新载入。".into());
         }
-        let selected = change.selected(&self.home.route_skipped);
+        let picks = &self.home.route_picks;
+        let rows = change.effective_rows(picks);
+        let selected = picks.selected_rows(&rows);
         if selected.is_empty() {
             return Err("请至少选择一格。".into());
         }
@@ -135,17 +163,11 @@ impl Workspace {
         }
         let locked = draft.lock_routes(&path, self.triggers.bindings())?;
         // 原方案负责版本检查。只按勾选的原行重新生成轮盘，不能反向修改整份预览。
-        let subset;
-        let change = if self.home.route_skipped.is_empty() {
-            change.as_ref()
-        } else {
-            subset = change.subset(
-                &self.home.route_skipped,
-                self.triggers.bindings(),
-                self.excluded_applications.saved(),
-            )?;
-            &subset
-        };
+        let change = change.picked(
+            &self.home.route_picks,
+            self.triggers.bindings(),
+            self.excluded_applications.saved(),
+        )?;
         let counts = change.counts();
         self.commit_history_change(&change.before, &change.after, counts, cx)?;
         let warning = locked.finish();
@@ -171,11 +193,11 @@ impl Workspace {
     pub(super) fn finish_route_review(
         &mut self,
         change: &Rc<Change>,
-        skipped: &Rc<BTreeSet<usize>>,
+        picks: &Rc<Picks>,
         save: bool,
         cx: &mut Context<Self>,
     ) {
-        if !Rc::ptr_eq(skipped, &self.home.route_skipped) {
+        if !Rc::ptr_eq(picks, &self.home.route_picks) {
             return;
         }
         if let Err(reason) = self.close_route_review(change, save, cx) {

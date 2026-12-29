@@ -11,13 +11,14 @@ use super::{title_rank, Destination};
 
 #[derive(Default)]
 pub(super) struct EaClipShortcuts {
-    panel_notice: Option<&'static str>,
+    unavailable_reason: Option<&'static str>,
     clipboard: bool,
     clipboard_show: bool,
     search_toggle: bool,
     files: bool,
     page_link: bool,
     selected_link: bool,
+    text_draft: bool,
     copy_draft: bool,
     new_note: bool,
     search_favorites: bool,
@@ -38,13 +39,14 @@ impl EaClipShortcuts {
         }
         let available = |verb| resolve(&PluginActionRef::eaclip(verb)) == Some(verb);
         Self {
-            panel_notice: Some("EaClip 暂不可用，请在扩展页检查。"),
+            unavailable_reason: Some("EaClip 暂不可用，请在扩展页检查。"),
             clipboard: available(Verb::ClipToggle),
             clipboard_show: available(Verb::ClipShow),
             search_toggle: available(Verb::SearchToggle),
             files: available(Verb::FileMenu),
             page_link: available(Verb::SavePageLink),
             selected_link: available(Verb::SaveSelectedLink),
+            text_draft: available(Verb::CollectSelection),
             copy_draft: available(Verb::CollectCopy),
             new_note: available(Verb::NewNote),
             search_favorites: available(Verb::SearchFavorites),
@@ -54,15 +56,20 @@ impl EaClipShortcuts {
 
     fn blocked(reason: &'static str) -> Self {
         Self {
-            panel_notice: Some(reason),
+            unavailable_reason: Some(reason),
             ..Self::default()
         }
     }
 
     pub(super) fn missing_target(&mut self) {
-        if self.panel_notice.is_some() {
+        if self.unavailable_reason.is_some() {
             *self = Self::blocked("未能识别原窗口，请回到目标窗口重新打开快搜。");
         }
+    }
+
+    pub(super) fn protected_query(&self, query: &str) -> Option<Verb> {
+        self.unavailable_reason?;
+        Verb::panel_query(query).or_else(|| Verb::collection_query(query))
     }
 
     pub(super) fn lookup<'a>(
@@ -75,8 +82,8 @@ impl EaClipShortcuts {
         }
         // 日常档已启用时，精确直连词即使暂时不可用也保留首位，防止回车运行同名程序。
         Some(Shortcut::Unavailable(
-            Verb::panel_query(query)?,
-            self.panel_notice?,
+            self.protected_query(query)?,
+            self.unavailable_reason?,
         ))
     }
 
@@ -88,14 +95,15 @@ impl EaClipShortcuts {
             }
             "收藏网页链接" | "wysc" if self.page_link => Verb::SavePageLink,
             "收藏选中网址" | "xzlj" if self.selected_link => Verb::SaveSelectedLink,
-            "复制选区收藏" | "fzsc" if self.copy_draft => Verb::CollectCopy,
             "新建笔记" | "xjbj" if self.new_note => Verb::NewNote,
             "搜索收藏" | "sssc" if self.search_favorites => Verb::SearchFavorites,
             "打开收藏" | "dksc" if self.open_favorites => Verb::OpenFavorites,
-            _ => Verb::panel_query(query).filter(|verb| match verb {
+            _ => self.protected_query(query).filter(|verb| match verb {
                 Verb::FileMenu => self.files,
                 Verb::ClipToggle => self.clipboard,
                 Verb::ClipShow => self.clipboard_show,
+                Verb::CollectSelection => self.text_draft,
+                Verb::CollectCopy => self.copy_draft,
                 _ => false,
             })?,
         };
@@ -200,6 +208,7 @@ impl SearchAction {
     pub(super) fn from_plugin(action: &PluginCatalogAction) -> Self {
         let title = &action.title;
         let provider = match Verb::from_reference(&action.reference) {
+            Some(Verb::CollectSelection) => "EaClip · 只读选中文字，不发送 Ctrl+C",
             Some(Verb::CollectCopy) => "EaClip · Ctrl+C 会改写剪贴板",
             Some(Verb::SaveSelectedLink) => "EaClip · 只读所选网址，核对后保存",
             _ => &action.plugin_name,
@@ -571,6 +580,52 @@ mod tests {
     }
 
     #[test]
+    fn text_and_copy_drafts_require_their_own_exact_manifest_action() {
+        for (verb, aliases, other, hint) in [
+            (
+                Verb::CollectSelection,
+                &["选中收藏", "只读文字收藏", " XzSc "][..],
+                "fzsc",
+                "只读选中文字，不发送 Ctrl+C",
+            ),
+            (
+                Verb::CollectCopy,
+                &["复制选区收藏", " FzSc "][..],
+                "xzsc",
+                "Ctrl+C 会改写剪贴板",
+            ),
+        ] {
+            let mut index = shortcut_index(&Plugins::default(), false);
+            index.eaclip_shortcuts = EaClipShortcuts::new(true, false, |reference| {
+                Verb::from_reference(reference).filter(|resolved| *resolved == verb)
+            });
+            let expected = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+            for &query in aliases {
+                let legacy = package("legacy", query.trim());
+                let old = ActionSpec::Invoke(default_call(&legacy));
+                index.actions.insert(0, SearchAction::from_package(&legacy));
+                let items = destinations(&index, query);
+                assert!(
+                    matches!(&items[0], Destination::RunAction { action, provider, .. }
+                    if **action == expected && provider.contains(hint)),
+                    "{query}"
+                );
+                assert!(items[1..].iter().any(|item| matches!(item,
+                    Destination::RunAction { action, .. } if **action == old)));
+                assert!(!items[1..].iter().any(|item| matches!(item,
+                    Destination::RunAction { action, .. } if **action == expected)));
+            }
+            assert!(matches!(&destinations(&index, other)[0],
+                Destination::EaClipUnavailable { verb: blocked, .. } if *blocked != verb));
+            index.actions.retain(|entry| entry.action != expected);
+            for &query in aliases {
+                assert!(matches!(&destinations(&index, query)[0],
+                    Destination::EaClipUnavailable { verb: blocked, .. } if *blocked == verb));
+            }
+        }
+    }
+
+    #[test]
     fn eaclip_shortcuts_only_expand_exact_aliases_in_unscoped_queries() {
         let mut plugins = Plugins::default();
         plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 8)));
@@ -583,6 +638,7 @@ mod tests {
             (" JhSs ", Verb::SearchToggle),
             ("WySc", Verb::SavePageLink),
             ("XzLj", Verb::SaveSelectedLink),
+            ("XzSc", Verb::CollectSelection),
             ("FzSc", Verb::CollectCopy),
             ("XjBj", Verb::NewNote),
             ("SSSC", Verb::SearchFavorites),
@@ -591,13 +647,6 @@ mod tests {
             assert!(matches!(destinations(&index, query).as_slice(),
                 [Destination::RunAction { action, .. }]
                     if action.as_ref() == &ActionSpec::Plugin(PluginActionRef::eaclip(verb))));
-        }
-        for query in ["复制选区收藏", "fzsc"] {
-            let found = destinations(&index, query);
-            assert!(matches!(&found[0],
-                Destination::RunAction { provider, action, .. }
-                    if provider.contains("Ctrl+C 会改写剪贴板")
-                    && action.as_ref() == &ActionSpec::Plugin(PluginActionRef::eaclip(Verb::CollectCopy))));
         }
         for query in [
             "jt",
@@ -619,7 +668,12 @@ mod tests {
             "动作: xzlj",
             "动作: wysc",
             "网页收藏",
-            "选中收藏",
+            "选中收藏夹",
+            "只读文字",
+            "xzsc 1",
+            "动作: 选中收藏",
+            "动作: xzsc",
+            "动作: fzsc",
             "fzsc 1",
             "云笔记",
             "笔记",
@@ -665,7 +719,7 @@ mod tests {
                 destinations(index, "剪贴板")[0],
                 Destination::Page(Page::TextHistory)
             );
-            for query in ["jtb", "wjcd", "dkjtb"] {
+            for query in ["jtb", "wjcd", "dkjtb", "xzsc", "fzsc"] {
                 assert!(matches!(index.results(query), Results::ApplicationsLoading));
             }
         }
@@ -681,20 +735,20 @@ mod tests {
                     ..
                 ]
             ));
-            for query in ["jtb", "wjcd", "dkjtb"] {
+            for query in ["jtb", "wjcd", "dkjtb", "xzsc", "fzsc"] {
                 assert!(matches!(destinations(index, query).as_slice(),
                     [Destination::EaClipUnavailable { reason, .. }] if reason.contains("扩展页")));
             }
         }
         for index in [&disabled, &missing, &test_profile, &wrong] {
-            for query in ["jhss", "wysc", "xzlj", "fzsc", "xjbj", "sssc", "dksc"] {
+            for query in ["jhss", "wysc", "xzlj", "xjbj", "sssc", "dksc"] {
                 assert!(matches!(index.results(query), Results::ApplicationsLoading));
             }
         }
     }
 
     #[test]
-    fn unavailable_panel_queries_keep_namesakes_but_never_default_to_them() {
+    fn unavailable_direct_queries_keep_namesakes_but_never_default_to_them() {
         let mut plugins = Plugins::default();
         plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 9)));
         let mut index = shortcut_index(&plugins, false);
@@ -709,6 +763,11 @@ mod tests {
             ("打开剪贴板", Verb::ClipShow),
             ("打开剪贴板历史", Verb::ClipShow),
             ("DkJtB", Verb::ClipShow),
+            ("选中收藏", Verb::CollectSelection),
+            ("只读文字收藏", Verb::CollectSelection),
+            ("XzSc", Verb::CollectSelection),
+            ("复制选区收藏", Verb::CollectCopy),
+            ("FzSc", Verb::CollectCopy),
         ] {
             for catalog in [&mut index, &mut original] {
                 catalog

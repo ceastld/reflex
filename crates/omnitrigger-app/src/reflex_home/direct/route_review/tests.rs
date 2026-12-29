@@ -5,6 +5,7 @@ use crate::{
 };
 
 mod settings_notes;
+mod text_only;
 
 impl Workspace {
     /// 接续隔离窗口的 Chrome 补位测试。已有 26 个 Chrome 格和五份普通布局。
@@ -57,7 +58,7 @@ impl Workspace {
         drop(self.home_review(loaded, cx));
         assert!(self.try_home().is_err());
         assert!(self.confirm_home(cx).is_err());
-        self.finish_route_review(&change, &self.home.route_skipped.clone(), false, cx);
+        self.finish_route_review(&change, &self.home.route_picks.clone(), false, cx);
         assert!(reflex::pending(&path, false).unwrap().is_none());
         assert_eq!(Wheels::load(&path).unwrap(), before);
         stage();
@@ -126,9 +127,11 @@ impl Workspace {
         self.close_route_review(&current, false, cx).unwrap();
 
         self.check_partial_collection(request.clone(), &current.after, cx);
+        self.check_text_collection(&request, cx);
         reflex::stage_checked(&path, request, true, |_| panic!()).unwrap();
         self.reload_home(cx);
-        assert!(self.home.route_skipped.is_empty());
+        assert!(self.home.route_picks.skipped.is_empty());
+        assert!(self.home.route_picks.text_only.is_empty());
         let loaded = self.home.draft.as_ref().unwrap();
         let change = loaded.routes.clone().unwrap();
         drop(self.home_review(loaded, cx));
@@ -192,40 +195,40 @@ impl Workspace {
         let reason = self.check_route_review(&change).unwrap_err();
         assert!(reason.contains("Chrome.EXE") && reason.contains("收藏网页链接"));
         let all: Vec<_> = (0..change.rows.len()).collect();
-        let initial = self.home.route_skipped.clone();
+        let initial = self.home.route_picks.clone();
         assert_eq!(all.len(), 11);
-        assert!(initial.is_empty());
+        assert!(initial.skipped.is_empty() && initial.text_only.is_empty());
         self.toggle_routes(&change, &initial, &[page], cx);
-        let partial = self.home.route_skipped.clone();
-        assert_eq!(partial.len(), 1);
-        assert!(partial.contains(&page));
+        let partial = self.home.route_picks.clone();
+        assert_eq!(partial.skipped.len(), 1);
+        assert!(partial.skipped.contains(&page));
 
         // 旧快照不能勾回、提交或放弃当前已可独立保存的十格。
         self.select_route_layout(&change, &initial, page, cx);
         self.toggle_routes(&change, &initial, &[page], cx);
         self.finish_route_review(&change, &initial, true, cx);
         self.finish_route_review(&change, &initial, false, cx);
-        assert_eq!(self.home.route_skipped, partial);
+        assert!(Rc::ptr_eq(&self.home.route_picks, &partial));
         assert!(reflex::pending(&path, false).unwrap().is_some());
         assert_eq!(Wheels::load(&path).unwrap(), before);
 
         self.toggle_routes(&change, &partial, &all, cx);
-        let full = self.home.route_skipped.clone();
-        assert!(full.is_empty());
+        let full = self.home.route_picks.clone();
+        assert!(full.skipped.is_empty());
         self.toggle_routes(&change, &full, &all, cx);
-        let none = self.home.route_skipped.clone();
-        assert_eq!(none.len(), all.len());
+        let none = self.home.route_picks.clone();
+        assert_eq!(none.skipped.len(), all.len());
         drop(self.home_review(self.home.draft.as_ref().unwrap(), cx));
         self.browser_connector_ui.simulate_installed(true);
         assert!(self.close_route_review(&change, true, cx).is_err());
         self.browser_connector_ui.simulate_installed(false);
-        assert_eq!(self.home.route_skipped, none);
+        assert_eq!(self.home.route_picks.skipped, none.skipped);
         assert!(reflex::pending(&path, false).unwrap().is_some());
         assert_eq!(Wheels::load(&path).unwrap(), before);
 
         self.select_route_layout(&change, &none, page, cx);
-        let chrome = self.home.route_skipped.clone();
-        let picked = change.selected(&chrome);
+        let chrome = self.home.route_picks.clone();
+        let picked = chrome.selected_rows(&change.rows);
         assert_eq!(picked.len(), 2);
         assert!(picked
             .iter()
@@ -235,32 +238,37 @@ impl Workspace {
             .unwrap_err()
             .contains("连接器"));
         self.select_route_layout(&change, &chrome, all.len(), cx);
-        assert_eq!(self.home.route_skipped, chrome);
+        assert!(Rc::ptr_eq(&self.home.route_picks, &chrome));
         let common = change
             .rows
             .iter()
             .position(|r| r.process.is_none())
             .unwrap();
         self.select_route_layout(&change, &chrome, common, cx);
-        let shared = self.home.route_skipped.clone();
-        assert!(change.selected(&shared).iter().all(|r| r.process.is_none()));
+        let shared = self.home.route_picks.clone();
+        assert!(shared
+            .selected_rows(&change.rows)
+            .iter()
+            .all(|r| r.process.is_none()));
         self.check_route_review(&change).unwrap();
         assert_eq!(Wheels::load(&path).unwrap(), before);
 
         let selected: Vec<_> = all.into_iter().filter(|&i| i != page).collect();
         self.toggle_routes(&change, &shared, &selected, cx);
         self.reload_home(cx);
-        assert_eq!(self.home.route_skipped, partial);
+        assert_eq!(self.home.route_picks.skipped, partial.skipped);
+        assert!(self.home.route_picks.text_only.is_empty());
         let loaded = self.home.draft.as_ref().unwrap();
         let refreshed = loaded.routes.clone().unwrap();
         drop(self.home_review(loaded, cx));
-        let skipped = self.home.route_skipped.clone();
-        self.finish_route_review(&refreshed, &skipped, true, cx);
+        let picks = self.home.route_picks.clone();
+        self.finish_route_review(&refreshed, &picks, true, cx);
         let mut wanted = before.clone();
         wanted.wheels[0].clone_from(expected);
         assert_eq!(Wheels::load(&path).unwrap(), wanted);
         assert_eq!(self.wheels, wanted);
-        assert!(self.home.route_skipped.is_empty());
+        assert!(self.home.route_picks.skipped.is_empty());
+        assert!(self.home.route_picks.text_only.is_empty());
         assert!(self.home.draft.is_none());
         assert!(reflex::pending(&path, false).unwrap().is_none());
         let last = self.home.wheel_undo.clone().unwrap();

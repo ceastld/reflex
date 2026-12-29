@@ -117,7 +117,7 @@ fn subset_preserves_skipped_slots_and_keeps_the_second_addition_in_place() {
         )
     });
     let partial = full.subset(&skipped, &bindings, &none).unwrap();
-    assert_eq!(Row::counts(full.selected(&skipped)), (1, 1, 1));
+    assert_eq!(Row::counts(selected_rows(&full.rows, &skipped)), (1, 1, 1));
     assert_eq!(partial.counts(), (1, 1, 1));
     let slots = &mut expected.app_overrides[0].slots;
     slots[3].label = "新建笔记".into();

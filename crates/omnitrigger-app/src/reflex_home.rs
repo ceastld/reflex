@@ -14,8 +14,8 @@ mod tests;
 pub(super) struct Home {
     input: Entity<MessageInput>,
     draft: Option<Preview>,
-    // 下标指向原方案的行，和页面上的分组、排序无关。勾选仅在本窗口内有效。
-    route_skipped: std::rc::Rc<std::collections::BTreeSet<usize>>,
+    // 勾选和收藏方式共用一个快照，均按原行号记录，仅在本窗口内有效。
+    route_picks: std::rc::Rc<routes::Picks>,
     wheel_batch: Option<direct::Review>,
     wheel_undo: Option<std::rc::Rc<direct::Undo>>,
     invalid: Option<String>,
@@ -45,7 +45,7 @@ impl Home {
         Self {
             input,
             draft: None,
-            route_skipped: Default::default(),
+            route_picks: Default::default(),
             wheel_batch: None,
             wheel_undo: None,
             invalid: None,
@@ -158,7 +158,7 @@ impl Workspace {
             .zip(next.as_ref())
             .is_some_and(|(old, new)| old.same_route_proposal(new))
         {
-            self.home.route_skipped = Default::default();
+            self.home.route_picks = Default::default();
         }
         self.home.draft = next;
         cx.notify();

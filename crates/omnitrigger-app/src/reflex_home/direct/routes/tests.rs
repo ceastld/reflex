@@ -8,6 +8,7 @@ use crate::{
 mod cleanup;
 mod collections;
 mod local;
+mod text;
 
 fn source() -> WheelDefinition {
     let mut source = wheel(&clipboard(json!({"dataRoot":"PRIVATE"})));
