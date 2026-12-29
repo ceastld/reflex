@@ -28,7 +28,7 @@ impl NoteTarget {
     pub(super) fn hint(self) -> &'static str {
         match self {
             Self::Clear => "只清空所选格子，保留原有笔记。",
-            Self::New => "在日常 EaClip 新建空白笔记，编辑后手动保存。",
+            Self::New => "空白笔记需手动保存。需要 EaClip GPUI 0.34.13 或更新版。",
             Self::Search => "打开 EaClip 搜索窗口，初始范围为本机收藏。",
             Self::Open => "打开日常 EaClip 收藏页，并请求聚焦搜索框。",
         }

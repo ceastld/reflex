@@ -100,7 +100,8 @@ impl Change {
         {
             return Err(stale.into());
         }
-        let selected = picks.all_selected(&self.rows);
+        // 先复核原白名单与补选来源，再由 plan_notes 复核用户在快选中改过的用途。
+        let selected = picks.raw_selected(&self.rows);
         let entries: Vec<_> = selected
             .iter()
             .map(|row| row.entry(&self.before.id))

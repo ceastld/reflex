@@ -37,6 +37,8 @@ pub(crate) const INCOMPATIBLE: &str = "EaClip 未接受该动作，请检查版�
 pub(crate) const HOST_BUSY: &str = "EaClip 仍在忙，本次未提交。请稍后重试。";
 pub(crate) const CLIP_SHOW_VERSION: &str =
     "未确认 EaClip 为 0.34.13 或更新的 GPUI 版，未请求切页。";
+pub(crate) const NEW_NOTE_VERSION: &str =
+    "为保护未保存的草稿，新建笔记需要 EaClip 0.34.13 或更新的 GPUI 版。请核对运行版本。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -707,9 +709,7 @@ pub(crate) fn invoke(
     }
     let dir = root()?;
     let host = connect(&dir)?;
-    if verb == Verb::ClipShow {
-        running_host::require_clip_show(&host)?;
-    }
+    running_host::require_draft_protection(&host, verb)?;
     let snapshot = target.snapshot()?;
     verb.check_origin(snapshot.process_id, host.peer.pid)?;
     let hwnd = if snapshot.process_id == host.peer.pid || snapshot.process_id == std::process::id()

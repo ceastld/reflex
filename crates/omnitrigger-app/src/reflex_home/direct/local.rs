@@ -10,6 +10,25 @@ pub(in crate::reflex_home) struct Local {
     excluded: ExcludedApplications,
 }
 
+impl Local {
+    /// 接续中保留的笔记用途可能与当前轮盘重新生成的默认用途不同。
+    pub(super) fn same_batch(&self, other: &Self) -> bool {
+        let a = &self.change;
+        let b = &other.change;
+        a.before == b.before
+            && a.rows.len() == b.rows.len()
+            && a.rows.iter().all(|row| {
+                b.rows.iter().any(|candidate| {
+                    row == candidate
+                        || (row.label == "云笔记"
+                            && row.label == candidate.label
+                            && row.process == candidate.process
+                            && row.position == candidate.position)
+                })
+            })
+    }
+}
+
 impl Workspace {
     fn local_batch(&self, (change, quick): (Change, Picks)) -> Rc<Local> {
         Rc::new(Local {
@@ -164,13 +183,7 @@ impl Workspace {
         for (i, entry) in next.into_iter().chain(&self.home.local_routes).enumerate() {
             let resume = i == 0 && next.is_some();
             let change = &entry.change;
-            if !resume
-                && next.is_some_and(|l| {
-                    l.change.before.id == change.before.id
-                        && l.change.rows.len() == change.rows.len()
-                        && l.change.rows.iter().all(|r| change.rows.contains(r))
-                })
-            {
+            if !resume && next.is_some_and(|l| l.same_batch(entry)) {
                 continue;
             }
             let count = change.rows.len();

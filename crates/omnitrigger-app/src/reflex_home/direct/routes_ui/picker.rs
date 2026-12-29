@@ -147,14 +147,25 @@ impl Workspace {
         )
     }
 
-    pub(super) fn route_groups(&self, change: &Rc<routes::Change>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn route_groups(
+        &self,
+        change: &Rc<routes::Change>,
+        rows: &[routes::Row],
+        cx: &mut Context<Self>,
+    ) -> Div {
         let picks = self.home.route_picks.clone();
         let mut groups: Vec<(Route, Vec<usize>)> = Vec::new();
-        for (index, row) in change.rows.iter().enumerate() {
-            if let Some((_, indices)) = groups.iter_mut().find(|(route, _)| *route == row.route) {
+        for (index, row) in rows.iter().enumerate() {
+            // 复制和只读沿用「选中收藏」组。笔记按实际用途分组。
+            let target = if picks.alternatives.contains_key(&index) {
+                change.rows[index].route
+            } else {
+                row.route
+            };
+            if let Some((_, indices)) = groups.iter_mut().find(|(route, _)| *route == target) {
                 indices.push(index);
             } else {
-                groups.push((row.route, vec![index]));
+                groups.push((target, vec![index]));
             }
         }
         let mut bar = div().flex().flex_wrap().items_center().gap(px(8.));

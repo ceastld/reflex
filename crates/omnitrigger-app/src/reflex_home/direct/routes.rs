@@ -17,6 +17,7 @@ pub(in crate::reflex_home) use batches::{local_batches, remaining_batch};
 mod cleanup;
 pub(in crate::reflex_home) use cleanup::SettingsCleanup;
 mod extras;
+mod notes;
 mod quick;
 pub(in crate::reflex_home) use quick::QuickFilter;
 #[cfg(test)]
@@ -30,6 +31,7 @@ pub(in crate::reflex_home) struct Picks {
     pub(in crate::reflex_home) skipped: BTreeSet<usize>,
     pub(in crate::reflex_home) alternatives: BTreeMap<usize, Verb>,
     pub(in crate::reflex_home) extra: Option<Extras>,
+    notes: notes::Targets,
 }
 
 /// 用户另行核对的旧入口。索引与原方案分开，只有主动勾选的行才参与保存。
@@ -46,6 +48,13 @@ impl Picks {
     }
 
     pub(super) fn all_selected<'a>(&'a self, rows: &'a [Row]) -> Vec<&'a Row> {
+        self.raw_selected(rows)
+            .into_iter()
+            .map(|row| self.note_row(row))
+            .collect()
+    }
+
+    fn raw_selected<'a>(&'a self, rows: &'a [Row]) -> Vec<&'a Row> {
         let mut selected = self.selected_rows(rows);
         if let Some(extra) = &self.extra {
             selected.extend(extra.selected.iter().filter_map(|&i| extra.rows.get(i)));
@@ -91,7 +100,11 @@ impl Change {
     }
 
     pub(super) fn effective_rows(&self, picks: &Picks) -> Vec<Row> {
-        let mut rows = self.rows.clone();
+        let mut rows: Vec<_> = self
+            .rows
+            .iter()
+            .map(|row| picks.note_row(row).clone())
+            .collect();
         for (&i, &verb) in &picks.alternatives {
             if self.alternative(i) == Some(verb) {
                 rows[i].route = Route::EaClip(verb);
@@ -106,7 +119,8 @@ impl Change {
         bindings: &[settings::Binding],
         excluded: &ExcludedApplications,
     ) -> Result<Change, String> {
-        let mut change = self.plan_picks(picks, bindings, excluded)?;
+        let raw = self.plan_picks(picks, bindings, excluded)?;
+        let mut change = picks.plan_notes(self, raw, bindings, excluded)?;
         if picks.alternatives.is_empty() {
             return Ok(change);
         }

@@ -347,6 +347,7 @@ fn only_local_preflight_errors_skip_the_trigger_reset() {
         eaclip::PATHS_INVALID,
         eaclip::EDIT_PENDING,
         eaclip::CLIP_SHOW_VERSION,
+        eaclip::NEW_NOTE_VERSION,
         collect_copy::BUSY,
         collect_copy::FOCUS,
         collect_copy::UNSAFE,

@@ -14,7 +14,7 @@ fn purpose(route: Route) -> (&'static str, &'static str) {
                 Verb::SaveSelectedLink => "只读一个选中网址，不复制，核对后保存",
                 Verb::SaveTypedLink => "手填后确认，不自动读取剪贴板",
                 Verb::CollectPage => "需 Chrome 连接器，生成文字草稿",
-                Verb::NewNote => "新建本机空白草稿，不读取原笔记",
+                Verb::NewNote => "空白文字草稿，选好收藏夹后手动保存",
                 Verb::SearchFavorites => "搜索本机收藏，不读取原笔记",
                 Verb::OpenFavorites => "进入本机收藏页，不读取原笔记",
                 Verb::FileMenu => "桌面和资源管理器会传递选中路径",
@@ -53,6 +53,16 @@ struct Group<'a> {
 }
 
 impl Group<'_> {
+    fn note(&self) -> Option<Verb> {
+        match (self.label, self.route) {
+            (
+                "云笔记",
+                Route::EaClip(verb @ (Verb::OpenFavorites | Verb::SearchFavorites | Verb::NewNote)),
+            ) => Some(verb),
+            _ => None,
+        }
+    }
+
     fn layout_summary(&self, total: usize) -> String {
         if total == 1 {
             return self
@@ -134,6 +144,10 @@ fn groups<'a>(selected: &[&'a routes::Row]) -> Vec<Group<'a>> {
             .or_default()
             .push(row.route_position());
     }
+    // 按布局选出不同笔记用途后，让拆开的几行仍然相邻。
+    if let Some(first) = groups.iter().position(|g| g.note().is_some()) {
+        groups[first..].sort_by_key(|g| g.note().is_none());
+    }
     groups
 }
 
@@ -162,6 +176,55 @@ pub(super) fn other_replacements(others: &[&routes::Row]) -> Div {
 }
 
 impl Workspace {
+    // 用途按钮和勾选区并列，一次点击只允许改变其中一项。
+    fn note_choices(
+        &self,
+        change: &Rc<routes::Change>,
+        from: Verb,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut choices = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .w(px(327.));
+        for (index, (to, hint)) in [
+            (Verb::OpenFavorites, "打开本机收藏页并请求聚焦搜索框。"),
+            (Verb::SearchFavorites, "打开搜索窗口，初始范围为本机收藏。"),
+            (Verb::NewNote, "打开空白文字草稿，不读取剪贴板。核对收藏夹后手动保存。需要 EaClip GPUI 0.34.13 或更新版。"),
+        ].into_iter().enumerate() {
+            let current = from == to;
+            let allowed = !current && self.home.route_quick.as_deref().is_some_and(|all|
+                self.home.route_filter.can_set_note_target(change, all, from, to)
+            );
+            let description = if current {
+                format!("已选 {count} 格。{hint}")
+            } else if allowed {
+                format!("仅更改本行已勾选的 {count} 格。{hint}")
+            } else {
+                "该用途与当前布局的其他格冲突或不可用。可按布局分别核对。".to_owned()
+            };
+            let draft = change.clone();
+            let picks = self.home.route_picks.clone();
+            choices = choices.child(
+                small(button((from.id(), index), to.wheel_label(), Tone::Secondary, current || allowed))
+                    .h(px(24.))
+                    .when(current, |button| button
+                        .cursor(gpui::CursorStyle::Arrow)
+                        .bg(theme::rgb(theme::ACCENT_BG))
+                        .border_color(theme::rgb(theme::ACCENT_LINE))
+                        .text_color(theme::rgb(theme::ACCENT)))
+                    .tooltip(theme::text_tooltip(description.into()))
+                    .when(allowed, |button|button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_quick_note_target(&draft, &picks, from, to, cx);
+                    })))
+            );
+        }
+        choices
+    }
+
     pub(super) fn quick_summary(
         &self,
         change: &Rc<routes::Change>,
@@ -208,18 +271,26 @@ impl Workspace {
                 let picks = self.home.route_picks.clone();
                 let label = group.label.to_owned();
                 let route = group.route;
-                div()
-                    .id(("route-quick-summary", i))
+                let line = div()
                     .h(px(31.))
                     .flex_none()
+                    .flex()
+                    .items_center()
+                    .border_t_1()
+                    .border_color(theme::rgb(theme::DIVIDER));
+                let toggle = div()
+                    .id(("route-quick-summary", i))
+                    .h_full()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(7.))
                     .px(px(3.))
                     .cursor_pointer()
                     .hover(|el| el.bg(theme::rgb(theme::SURFACE_HI)))
-                    .border_t_1()
-                    .border_color(theme::rgb(theme::DIVIDER))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_quick_group(&draft, &picks, &label, route, cx);
+                    }))
                     .tooltip(theme::text_tooltip(hint.into()))
                     .child(picker::mark(count, group.count))
                     .child(
@@ -239,37 +310,47 @@ impl Workspace {
                             .w(px(72.))
                             .truncate(),
                     )
-                    .child(detail_line("→", theme::TEXT_MUTED).flex_none())
-                    .child(
-                        detail_line(
-                            group.target(),
-                            if count > 0 {
-                                theme::TEXT
-                            } else {
-                                theme::TEXT_MUTED
-                            },
+                    .child(detail_line("→", theme::TEXT_MUTED).flex_none());
+                let location = detail_line(
+                    picked.unwrap_or(&group).layout_summary(layouts),
+                    theme::TEXT_MUTED,
+                )
+                .flex_1()
+                .min_w_0()
+                .truncate();
+                if let Some(from) = group.note().filter(|_| count > 0) {
+                    return line
+                        .child(
+                            toggle
+                                .flex_none()
+                                .child(detail_line("EaClip", theme::TEXT).w(px(52.))),
                         )
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .w(px(132.))
-                        .truncate(),
-                    )
-                    .child(
-                        detail_line(purpose(group.route).1, theme::TEXT_SOFT)
-                            .w(px(236.))
-                            .truncate(),
-                    )
-                    .child(
-                        detail_line(
-                            picked.unwrap_or(&group).layout_summary(layouts),
-                            theme::TEXT_MUTED,
-                        )
+                        .child(self.note_choices(change, from, count, cx))
+                        .child(location);
+                }
+                line.child(
+                    toggle
                         .flex_1()
-                        .min_w_0()
-                        .truncate(),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_quick_group(&draft, &picks, &label, route, cx);
-                    }))
+                        .child(
+                            detail_line(
+                                group.target(),
+                                if count > 0 {
+                                    theme::TEXT
+                                } else {
+                                    theme::TEXT_MUTED
+                                },
+                            )
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .w(px(132.))
+                            .truncate(),
+                        )
+                        .child(
+                            detail_line(purpose(group.route).1, theme::TEXT_SOFT)
+                                .w(px(236.))
+                                .truncate(),
+                        )
+                        .child(location),
+                )
             }))
     }
 }
@@ -316,6 +397,41 @@ mod tests {
         let subset = groups(&[&general, &desktop]);
         assert_eq!(subset[0].count, 1);
         assert!(!subset[0].tooltip().contains("editor.exe"));
+    }
+
+    #[test]
+    fn note_choices_stay_together_when_split_by_layout() {
+        let open = row("云笔记", Route::EaClip(Verb::OpenFavorites), None, 1);
+        let link = row(
+            "网页收藏",
+            Route::EaClip(Verb::SaveTypedLink),
+            Some("@desktop"),
+            2,
+        );
+        let new = row(
+            "云笔记",
+            Route::EaClip(Verb::NewNote),
+            Some("editor.exe"),
+            1,
+        );
+        let sections = groups(&[&open, &link, &new]);
+        assert_eq!(sections[0].note(), Some(Verb::OpenFavorites));
+        assert_eq!(sections[1].note(), Some(Verb::NewNote));
+        assert_eq!(sections[2].label, "网页收藏");
+    }
+
+    #[test]
+    fn note_buttons_require_the_original_label_and_a_known_note_target() {
+        let mut note = row("云笔记", Route::EaClip(Verb::OpenFavorites), None, 0);
+        for verb in [Verb::OpenFavorites, Verb::SearchFavorites, Verb::NewNote] {
+            note.route = Route::EaClip(verb);
+            assert_eq!(groups(&[&note])[0].note(), Some(verb));
+        }
+        note.label = "自定义笔记".into();
+        assert_eq!(groups(&[&note])[0].note(), None);
+        note.label = "云笔记".into();
+        note.route = Route::EaClip(Verb::FileMenu);
+        assert_eq!(groups(&[&note])[0].note(), None);
     }
 
     #[test]

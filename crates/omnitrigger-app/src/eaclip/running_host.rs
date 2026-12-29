@@ -1,4 +1,4 @@
-//! 运行实例可能与安装清单所指的版本不同。诊断和切页共用同一份核验规则。
+//! 运行实例可能与安装清单所指的版本不同。诊断、切页和新建笔记共用同一份核验规则。
 use super::{Host, Verb, HISTORY_VERBS, WHEEL_VERBS};
 use crate::{
     plugins::{PluginActionRef, Plugins},
@@ -77,17 +77,30 @@ impl VerifiedBuild {
         json!({"kind": kind, "version": self.version.to_string(), "runtime": self.runtime})
     }
 
-    fn supports_clip_show(&self) -> bool {
-        // 0.34.13 起，GPUI 在处理跨页请求前检查未保存的收藏和短语。
+    fn supports_draft_protection(&self) -> bool {
+        // 0.34.13 起，GPUI 在切页或打开新草稿前检查未保存的收藏和短语。
         self.runtime == "gpui+rust" && self.version >= Version::new(0, 34, 13)
     }
 }
 
-pub(super) fn require_clip_show(host: &Host) -> Result<(), String> {
-    if query(host).is_some_and(|build| build.supports_clip_show()) {
+pub(super) fn require_draft_protection(host: &Host, verb: Verb) -> Result<(), String> {
+    check_draft_protection(verb, || query(host))
+}
+
+fn check_draft_protection(
+    verb: Verb,
+    running: impl FnOnce() -> Option<VerifiedBuild>,
+) -> Result<(), String> {
+    // 从其他窗口再次触发新建时，原草稿仍可能在后台编辑。
+    let message = match verb {
+        Verb::ClipShow => super::CLIP_SHOW_VERSION,
+        Verb::NewNote => super::NEW_NOTE_VERSION,
+        _ => return Ok(()),
+    };
+    if running().is_some_and(|build| build.supports_draft_protection()) {
         Ok(())
     } else {
-        Err(super::CLIP_SHOW_VERSION.into())
+        Err(message.into())
     }
 }
 
@@ -195,22 +208,39 @@ mod tests {
     }
 
     #[test]
-    fn explicit_clipboard_navigation_requires_a_verified_gpui_with_draft_protection() {
+    fn new_note_and_clip_show_require_a_verified_gpui_with_draft_protection() {
         for registered in [false, true] {
-            let supports = |version: &str, runtime: &str, same_owner| {
+            let running = |version: &str, runtime: &str, same_owner| {
                 let mut value = info(registered);
                 value["clipHost"]["fileVersion"] = json!(version);
                 value["clipHost"]["assemblyVersion"] = json!(version);
                 value["clipHost"]["runtime"] = json!(runtime);
                 verified(serde_json::from_value(value).ok(), registered, same_owner)
-                    .is_some_and(|build| build.supports_clip_show())
             };
-            assert!(supports("0.34.13", "gpui+rust", true));
-            assert!(supports("0.35.0", "gpui+rust", true));
-            assert!(!supports("0.34.12", "gpui+rust", true));
-            assert!(!supports("0.34.14", "tauri+rust", true));
-            assert!(!supports("0.34.14", "gpui+rust", false));
-            assert!(!supports("0.34.14-beta", "gpui+rust", true));
+            for (verb, expected) in [
+                (Verb::NewNote, crate::eaclip::NEW_NOTE_VERSION),
+                (Verb::ClipShow, crate::eaclip::CLIP_SHOW_VERSION),
+            ] {
+                let check = |host| check_draft_protection(verb, || host);
+                check(running("0.34.13", "gpui+rust", true)).unwrap();
+                check(running("0.35.0", "gpui+rust", true)).unwrap();
+                for build in [
+                    None,
+                    running("0.34.12", "gpui+rust", true),
+                    running("0.34.15", "tauri+rust", true),
+                    running("0.34.15", "gpui+rust", false),
+                    running("0.34.14-beta", "gpui+rust", true),
+                ] {
+                    assert_eq!(check(build).unwrap_err(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn existing_favorite_navigation_and_clip_toggle_skip_the_extra_probe() {
+        for verb in [Verb::OpenFavorites, Verb::SearchFavorites, Verb::ClipToggle] {
+            check_draft_protection(verb, || panic!("其他动作不额外查询宿主版本")).unwrap();
         }
     }
 
@@ -221,7 +251,7 @@ mod tests {
         let peer = crate::eaclip::listener(&dir, true).unwrap().unwrap();
         let host = Host::new(&dir, peer);
         assert!(host.ready().unwrap());
-        require_clip_show(&host).unwrap();
+        require_draft_protection(&host, Verb::ClipShow).unwrap();
     }
 
     #[test]

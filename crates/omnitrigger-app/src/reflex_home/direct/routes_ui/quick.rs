@@ -187,6 +187,14 @@ impl Workspace {
                 )
             })
             .child(self.quick_summary(change, &visible, selected, cx))
+            .when(selected.iter().any(|row| row.label == "云笔记"), |el| {
+                let text = if selected.iter().any(|row| row.route == Route::EaClip(Verb::NewNote)) {
+                    "旧笔记不会迁移。新建会打开空白草稿，核对收藏夹后手动保存。需 EaClip GPUI 0.34.13 或更新版。"
+                } else {
+                    "云笔记只改入口，不迁移旧笔记。右侧按钮只改本行已勾选的格子，可切换布局分别选择。"
+                };
+                el.child(detail_line(text, theme::TEXT_SOFT))
+            })
             .child(detail_line(
                 "只替换当前范围内勾选的格子，快捷键不变。其余格子保留原动作，可稍后继续核对。",
                 theme::TEXT_SOFT,

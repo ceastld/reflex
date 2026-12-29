@@ -3,6 +3,7 @@ use routes::Route;
 use std::collections::BTreeSet;
 
 mod local;
+mod note_targets;
 mod purposes;
 mod settings_cleanup;
 
@@ -420,6 +421,7 @@ impl Workspace {
             assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
         }
         self.check_settings_cleanup_flow(&before, &request, cx);
+        self.check_note_targets(&before, &request, cx);
         original
             .save_changes(&path, &before, &self.wheel_scenes)
             .unwrap();

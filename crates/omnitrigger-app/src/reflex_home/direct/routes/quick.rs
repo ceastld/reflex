@@ -15,6 +15,7 @@ enum Deferred {
 pub(in crate::reflex_home) struct QuickFilter {
     layout: Option<Option<String>>,
     deferred: BTreeSet<Deferred>,
+    pub(super) notes: notes::Targets,
 }
 
 impl QuickFilter {
@@ -23,9 +24,10 @@ impl QuickFilter {
     }
 
     pub(in crate::reflex_home) fn scoped(&self, change: &Change, all: &Picks) -> Option<Picks> {
+        let full = self.full(change, all)?;
         match self.layout() {
-            Some(process) => change.quick_layout(all, process),
-            None => (!all.all_selected(&change.rows).is_empty()).then(|| all.clone()),
+            Some(process) => change.quick_layout(&full, process),
+            None => Some(full),
         }
     }
 
@@ -84,7 +86,11 @@ impl QuickFilter {
         }
         if let Some(extra) = &scope.extra {
             for &i in &extra.selected {
-                if extra.rows.get(i).is_some_and(matches) {
+                if extra
+                    .rows
+                    .get(i)
+                    .is_some_and(|row| matches(scope.note_row(row)))
+                {
                     group.insert(Deferred::Extra(i));
                 }
             }

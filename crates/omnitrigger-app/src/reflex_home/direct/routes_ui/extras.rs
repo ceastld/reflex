@@ -55,7 +55,7 @@ impl Workspace {
         change: &Rc<routes::Change>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let extra = self.home.route_picks.extra.as_ref()?;
+        let extra = self.home.route_picks.effective_extras()?;
         let mut bar = div()
             .flex()
             .flex_wrap()
@@ -65,6 +65,8 @@ impl Workspace {
         for (route, title) in [
             (Route::EditWheel, "设置菜单 → 编辑轮盘"),
             (Route::EaClip(Verb::OpenFavorites), "云笔记 → 打开收藏"),
+            (Route::EaClip(Verb::SearchFavorites), "云笔记 → 搜索收藏"),
+            (Route::EaClip(Verb::NewNote), "云笔记 → 新建笔记"),
         ] {
             let indices: Vec<_> = extra
                 .rows
@@ -94,7 +96,7 @@ impl Workspace {
         process: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let extra = self.home.route_picks.extra.as_ref()?;
+        let extra = self.home.route_picks.effective_extras()?;
         let mut entries: Vec<_> = extra
             .rows
             .iter()
@@ -106,7 +108,7 @@ impl Workspace {
         }
         entries.sort_by_key(|(_, row)| match row.route {
             Route::EditWheel => 0,
-            Route::EaClip(Verb::OpenFavorites) => 1,
+            Route::EaClip(Verb::OpenFavorites | Verb::SearchFavorites | Verb::NewNote) => 1,
             Route::ClearDesktopPage | Route::EaClip(Verb::SaveTypedLink) => 2,
             _ => 3,
         });

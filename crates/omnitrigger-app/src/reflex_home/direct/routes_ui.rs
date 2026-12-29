@@ -243,7 +243,10 @@ impl Workspace {
             ));
         }
         let notes = [
-            (Verb::NewNote, "新建空白笔记后需手动保存。"),
+            (
+                Verb::NewNote,
+                "新建空白笔记需 EaClip GPUI 0.34.13 或更新版，请核对收藏夹并手动保存。",
+            ),
             (Verb::SearchFavorites, "搜索收藏默认查找本机收藏。"),
             (
                 Verb::OpenFavorites,
@@ -487,7 +490,7 @@ impl Workspace {
                 theme::TEXT_SOFT,
             ))
             .when_some(self.extra_header(change, &selected, cx), |el, header| el.child(header))
-            .when(change.rows.len() > 1, |el| el.child(self.route_groups(change, cx)))
+            .when(change.rows.len() > 1, |el| el.child(self.route_groups(change, &rows, cx)))
             .when_some(self.extra_groups(change, cx), |el, groups| el.child(groups))
             .child(list)
             .when(!local && !selected.is_empty() && original_count < change.rows.len(), |el| {

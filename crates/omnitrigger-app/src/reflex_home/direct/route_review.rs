@@ -59,6 +59,22 @@ impl Workspace {
         });
     }
 
+    pub(super) fn set_quick_note_target(
+        &mut self,
+        change: &Rc<Change>,
+        picks: &Rc<Picks>,
+        from: Verb,
+        to: Verb,
+        cx: &mut Context<Self>,
+    ) {
+        if self.home.route_previous.is_none() {
+            return;
+        }
+        self.update_quick_filter(change, picks, cx, |filter, all| {
+            filter.set_note_target(change, all, from, to)
+        });
+    }
+
     fn update_quick_filter(
         &mut self,
         change: &Rc<Change>,
@@ -80,6 +96,9 @@ impl Workspace {
             return;
         };
         let mut filter = self.home.route_filter.clone();
+        if self.home.route_previous.is_none() {
+            filter.restore_note_targets(picks);
+        }
         if !update(&mut filter, all) {
             return;
         }
@@ -149,7 +168,11 @@ impl Workspace {
             }
             Some(extra)
         };
-        Rc::make_mut(&mut self.home.route_picks).extra = next;
+        let current = Rc::make_mut(&mut self.home.route_picks);
+        if next.is_none() {
+            current.clear_extra_note_targets();
+        }
+        current.extra = next;
         self.home.notice = None;
         cx.notify();
     }
@@ -188,7 +211,9 @@ impl Workspace {
         if !self.current_route_selection(change, picks) {
             return;
         }
-        let Some(extra) = &picks.extra else { return };
+        let Some(extra) = picks.effective_extras() else {
+            return;
+        };
         let Some(first) = indices.first().and_then(|&i| extra.rows.get(i)) else {
             return;
         };
@@ -399,7 +424,14 @@ impl Workspace {
             None
         };
         let previous = change.clone();
-        let quick = self.home.route_quick.clone();
+        // 接续用整批预选，保留在逐格调整或清空设置前选好的笔记用途。
+        let mut filter = routes::QuickFilter::default();
+        filter.restore_note_targets(&self.home.route_picks);
+        let quick = self
+            .home
+            .route_quick
+            .as_deref()
+            .and_then(|all| filter.full(change, all));
         // 原方案负责版本检查。原行与另选行共同复核，一次写入，共用同一条撤销记录。
         let change = change.picked(
             &picks,

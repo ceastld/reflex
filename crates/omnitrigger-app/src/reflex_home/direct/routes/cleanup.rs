@@ -19,10 +19,11 @@ pub(in crate::reflex_home) struct SettingsCleanup {
 
 impl SettingsCleanup {
     pub(in crate::reflex_home) fn new(change: &Change, picks: &Picks) -> Option<Self> {
-        if picks
-            .skipped
-            .last()
-            .is_some_and(|&i| i >= change.rows.len())
+        if !picks.valid_notes(change)
+            || picks
+                .skipped
+                .last()
+                .is_some_and(|&i| i >= change.rows.len())
             || picks
                 .alternatives
                 .iter()

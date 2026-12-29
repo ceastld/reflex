@@ -395,7 +395,7 @@ fn eaclip_choice(action: &ActionSpec) -> Option<Verb> {
 
 fn eaclip_summary(verb: Verb) -> &'static str {
     match verb {
-        Verb::NewNote => "打开 EaClip 空白文字草稿，选择收藏文件夹后手动保存",
+        Verb::NewNote => "空白文字草稿，选好收藏夹后手动保存。需 EaClip GPUI 0.34.13 或更新版",
         Verb::SearchFavorites => "在聚合搜索中只查找 EaClip 收藏",
         Verb::OpenFavorites => "打开 EaClip 收藏页并聚焦搜索框，可能沿用上次的文件夹",
         Verb::FileMenu => "打开 EaClip 文件菜单，在资源管理器或 Windows 桌面会附带选中路径",

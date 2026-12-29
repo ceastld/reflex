@@ -69,7 +69,7 @@ pub(in crate::reflex_home) fn remaining_batch(
     bindings: &[settings::Binding],
     excluded: &ExcludedApplications,
 ) -> Option<(Change, Picks)> {
-    if saved.id != previous.before.id {
+    if saved.id != previous.before.id || !quick.valid_notes(previous) {
         return None;
     }
     let selected = quick.all_selected(&previous.rows);
