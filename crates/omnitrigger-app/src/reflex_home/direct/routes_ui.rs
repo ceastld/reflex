@@ -10,7 +10,9 @@ use crate::{
 use gpui::FontWeight;
 use std::collections::BTreeMap;
 
+mod extras;
 mod picker;
+mod remaining;
 
 fn confirmation((replaced, added, cleared): (usize, usize, usize)) -> (String, Tone) {
     if replaced + added + cleared == 0 {
@@ -117,7 +119,7 @@ impl Workspace {
         change: &Rc<routes::Change>,
         rows: &[routes::Row],
         cx: &mut Context<Self>,
-    ) -> (usize, Div) {
+    ) -> Div {
         let mut layouts: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (i, row) in rows.iter().enumerate() {
             layouts
@@ -125,13 +127,6 @@ impl Workspace {
                 .or_default()
                 .push((i, row));
         }
-        let count = layouts
-            .values()
-            .filter(|rows| {
-                rows.iter()
-                    .any(|(i, _)| !self.home.route_picks.skipped.contains(i))
-            })
-            .count();
         let mut list = div().flex().flex_col();
         let multiple = layouts.len() > 1;
         for (index, (process, mut rows)) in layouts.into_iter().enumerate() {
@@ -155,8 +150,7 @@ impl Workspace {
                 .when(multiple, |el| {
                     let draft = change.clone();
                     let picks = self.home.route_picks.clone();
-                    let hint =
-                        format!("只勾选「{name}」的 {} 格，取消其他布局的勾选。", rows.len());
+                    let hint = format!("勾选原方案中「{name}」的 {} 格，保留该布局已勾选的补充项，取消其他布局的勾选。", rows.len());
                     el.child(
                         detail_line("只选", theme::ACCENT)
                             .id(("route-only", first))
@@ -201,9 +195,12 @@ impl Workspace {
                     );
                 }
             }
+            if let Some(extra) = self.extra_layout_choices(change, process, cx) {
+                cells = cells.child(extra);
+            }
             list = list.child(line.child(cells));
         }
-        (count, list)
+        list
     }
 
     fn route_details(rows: &[&routes::Row], added: usize) -> (&'static str, Div) {
@@ -394,9 +391,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let rows = change.effective_rows(&self.home.route_picks);
-        let selected = self.home.route_picks.selected_rows(&rows);
+        let picks = &self.home.route_picks;
+        let selected = picks.all_selected(&rows);
+        let original_count = picks.selected_rows(&rows).len();
+        let layout_count = selected
+            .iter()
+            .map(|r| r.process.as_deref())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let also = picks
+            .extra
+            .as_ref()
+            .map(|extra| format!("，另选 {}/{} 格", extra.selected.len(), extra.rows.len()))
+            .unwrap_or_default();
         let counts @ (_, added, cleared) = routes::Row::counts(selected.iter().copied());
-        let (count, list) = self.layout_rows(change, &rows, cx);
+        let list = self.layout_rows(change, &rows, cx);
         let (target, hints) = Self::route_details(&selected, added);
         let (label, tone) = confirmation(counts);
         let problem = self.check_route_review(change).err();
@@ -437,16 +446,17 @@ impl Workspace {
             )
             .child(detail_line(
                 format!(
-                    "轮盘「{}」 · 已选 {}/{} 格，涉及 {count} 个布局。呼出方式和快捷键不变。",
+                    "轮盘「{}」 · 原方案已选 {original_count}/{} 格{also}，涉及 {layout_count} 个布局。呼出方式和快捷键不变。",
                     change.before.name,
-                    selected.len(),
                     change.rows.len()
                 ),
                 theme::TEXT_SOFT,
             ))
+            .when_some(self.extra_header(change, &selected, cx), |el, header| el.child(header))
             .when(change.rows.len() > 1, |el| el.child(self.route_groups(change, cx)))
+            .when_some(self.extra_groups(change, cx), |el, groups| el.child(groups))
             .child(list)
-            .when(!selected.is_empty() && selected.len() < change.rows.len(), |el| {
+            .when(!selected.is_empty() && original_count < change.rows.len(), |el| {
                 el.child(detail_line("未选的格子保持原样。保存后本次方案结束。", theme::TEXT_SOFT))
             })
             .when(cleared > 0, |el| {

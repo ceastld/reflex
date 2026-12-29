@@ -31,6 +31,7 @@ fn text_picks_remember_skipped_cells_and_keep_the_original_proposal() {
             .filter(|&i| change.allows_text(i))
             .map(|i| (i, Verb::CollectSelection))
             .collect(),
+        ..Picks::default()
     };
     assert_eq!(picks.alternatives.len(), 5);
     let rows = change.effective_rows(&picks);

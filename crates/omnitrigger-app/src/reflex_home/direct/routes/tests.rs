@@ -7,6 +7,7 @@ use crate::{
 
 mod cleanup;
 mod collections;
+mod extras;
 mod local;
 mod text;
 
@@ -122,6 +123,40 @@ pub(in crate::reflex_home::direct) fn settings_and_notes() -> WheelDefinition {
         app.slots[1].label = "其他操作".into();
         app.slots[1].action = ActionSpec::Notification;
     }
+    wheel
+}
+
+/// 六个布局共 23 个旧入口。两个直连格和其他普通格用来核对未选项没有漂移。
+pub(in crate::reflex_home::direct) fn collection_and_extras() -> WheelDefinition {
+    let mut wheel = collection_routes();
+    let notes = settings_and_notes();
+    let layouts = std::iter::once(&mut wheel.slots)
+        .chain(wheel.app_overrides.iter_mut().map(|app| &mut app.slots));
+    let additions =
+        std::iter::once(notes.slots).chain(notes.app_overrides.into_iter().map(|app| app.slots));
+    for (slots, extra) in layouts.zip(additions) {
+        for (sector, mut slot) in extra.into_iter().take(2).enumerate() {
+            slot.position = Some(WheelPosition {
+                ring: 1,
+                sector: sector as u8,
+                sectors: 8,
+                half_step: true,
+            });
+            slots.push(slot);
+        }
+    }
+    let desktop = &mut wheel.app_overrides[1];
+    assert_eq!(desktop.process, "@desktop");
+    let mut hidden = desktop.slots[4].clone();
+    hidden.label = "贴边隐藏".into();
+    hidden.position.as_mut().unwrap().sector = 7;
+    let ActionSpec::External(call) = &mut hidden.action else {
+        panic!("设置菜单应是旧外部入口");
+    };
+    call.command.args[0] = "quicker:runaction:12345678-1234-4abc-8def-0123456789f1".into();
+    call.disabled_reason = Some("已停用".into());
+    desktop.slots.push(hidden);
+    wheel.validate().unwrap();
     wheel
 }
 

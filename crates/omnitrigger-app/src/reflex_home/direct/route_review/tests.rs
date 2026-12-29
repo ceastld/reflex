@@ -4,6 +4,7 @@ use crate::{
     wheels::{WheelPosition, Wheels},
 };
 
+mod extras;
 mod settings_notes;
 mod text_only;
 
@@ -93,6 +94,7 @@ impl Workspace {
         self.check_chrome_desktop_proposal(cx);
         self.check_collection_proposal(cx);
         self.check_settings_notes_proposal(cx);
+        self.check_extra_routes(cx);
     }
 
     fn check_collection_proposal(&mut self, cx: &mut Context<Self>) {

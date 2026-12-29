@@ -12,6 +12,7 @@ use omnitrigger_core::{canonical_process_name, ExcludedApplications};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+mod extras;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -20,11 +21,27 @@ pub(super) mod tests;
 pub(in crate::reflex_home) struct Picks {
     pub(in crate::reflex_home) skipped: BTreeSet<usize>,
     pub(in crate::reflex_home) alternatives: BTreeMap<usize, Verb>,
+    pub(in crate::reflex_home) extra: Option<Extras>,
+}
+
+/// 用户另行核对的旧入口。索引与原方案分开，只有主动勾选的行才参与保存。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::reflex_home) struct Extras {
+    pub(super) rows: Vec<Row>,
+    pub(super) selected: BTreeSet<usize>,
 }
 
 impl Picks {
     pub(super) fn selected_rows<'a>(&self, rows: &'a [Row]) -> Vec<&'a Row> {
         selected_rows(rows, &self.skipped)
+    }
+
+    pub(super) fn all_selected<'a>(&'a self, rows: &'a [Row]) -> Vec<&'a Row> {
+        let mut selected = self.selected_rows(rows);
+        if let Some(extra) = &self.extra {
+            selected.extend(extra.selected.iter().filter_map(|&i| extra.rows.get(i)));
+        }
+        selected
     }
 }
 
@@ -110,7 +127,7 @@ impl Change {
         bindings: &[settings::Binding],
         excluded: &ExcludedApplications,
     ) -> Result<Change, String> {
-        let mut change = self.subset(&picks.skipped, bindings, excluded)?;
+        let mut change = self.plan_picks(picks, bindings, excluded)?;
         if picks.alternatives.is_empty() {
             return Ok(change);
         }
@@ -122,12 +139,16 @@ impl Change {
         {
             return Err(stale.into());
         }
-        // subset 已验证所选行的内容与顺序。清空会移动格子，仍按原布局和完整方位定位。
-        let selected = (0..self.rows.len()).filter(|i| !picks.skipped.contains(i));
-        for (i, row) in selected.zip(&mut change.rows) {
-            let Some(&verb) = picks.alternatives.get(&i) else {
+        // 额外行可插在原行之间，清空也会移动格子。只认原行身份和完整方位。
+        for (&i, &verb) in &picks.alternatives {
+            if picks.skipped.contains(&i) {
                 continue;
-            };
+            }
+            let row = change
+                .rows
+                .iter_mut()
+                .find(|row| **row == self.rows[i])
+                .ok_or(stale)?;
             let slots = match &row.process {
                 None => &mut change.after.slots,
                 Some(process) => {

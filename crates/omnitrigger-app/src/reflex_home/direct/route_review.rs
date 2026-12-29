@@ -16,7 +16,76 @@ impl Workspace {
                 .is_some_and(|current| Rc::ptr_eq(current, change))
     }
 
-    /// 仅在本次方案内选中同一布局的原始行。不会从轮盘另外补入候选。
+    pub(in crate::reflex_home) fn route_extra_count(&self, change: &Change) -> usize {
+        change
+            .extras(self.triggers.bindings(), self.excluded_applications.saved())
+            .rows
+            .len()
+    }
+
+    /// 只展开可核对的旧入口，默认不选中任何一格。收回时只清除这部分选择。
+    pub(super) fn show_route_extras(
+        &mut self,
+        change: &Rc<Change>,
+        picks: &Rc<Picks>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.current_route_selection(change, picks) {
+            return;
+        }
+        let next = if picks.extra.is_some() {
+            None
+        } else {
+            let extra = change.extras(self.triggers.bindings(), self.excluded_applications.saved());
+            if extra.rows.is_empty() {
+                self.home.notice = Some("这些布局中没有可另选的旧入口。".into());
+                cx.notify();
+                return;
+            }
+            Some(extra)
+        };
+        Rc::make_mut(&mut self.home.route_picks).extra = next;
+        self.home.notice = None;
+        cx.notify();
+    }
+
+    /// 另选组只能属于同一用途。清空独立勾选，不能由勾选整组或布局带入。
+    pub(super) fn toggle_route_extras(
+        &mut self,
+        change: &Rc<Change>,
+        picks: &Rc<Picks>,
+        indices: &[usize],
+        cx: &mut Context<Self>,
+    ) {
+        if !self.current_route_selection(change, picks) {
+            return;
+        }
+        let Some(extra) = &picks.extra else { return };
+        let Some(first) = indices.first().and_then(|&i| extra.rows.get(i)) else {
+            return;
+        };
+        if (first.route.clears() && indices.len() != 1)
+            || indices
+                .iter()
+                .any(|&i| extra.rows.get(i).is_none_or(|r| r.route != first.route))
+        {
+            return;
+        }
+        let select = indices.iter().any(|i| !extra.selected.contains(i));
+        if let Some(extra) = &mut Rc::make_mut(&mut self.home.route_picks).extra {
+            for &i in indices {
+                if select {
+                    extra.selected.insert(i);
+                } else {
+                    extra.selected.remove(&i);
+                }
+            }
+        }
+        self.home.notice = None;
+        cx.notify();
+    }
+
+    /// 只选当前布局的原方案。保留同布局已明确勾选的补充项，绝不自动补选。
     pub(super) fn select_route_layout(
         &mut self,
         change: &Rc<Change>,
@@ -30,12 +99,21 @@ impl Workspace {
         if !self.current_route_selection(change, picks) {
             return;
         }
-        Rc::make_mut(&mut self.home.route_picks).skipped = change
+        let next = Rc::make_mut(&mut self.home.route_picks);
+        next.skipped = change
             .rows
             .iter()
             .enumerate()
             .filter_map(|(i, other)| (other.process != target.process).then_some(i))
             .collect();
+        if let Some(extra) = &mut next.extra {
+            extra.selected.retain(|&i| {
+                extra
+                    .rows
+                    .get(i)
+                    .is_some_and(|r| r.process == target.process)
+            });
+        }
         self.home.notice = None;
         cx.notify();
     }
@@ -117,9 +195,12 @@ impl Workspace {
         }
         let picks = &self.home.route_picks;
         let rows = change.effective_rows(picks);
-        let selected = picks.selected_rows(&rows);
+        let selected = picks.all_selected(&rows);
         if selected.is_empty() {
             return Err("请至少选择一格。".into());
+        }
+        if selected.len() > 32 {
+            return Err("一次最多调整 32 格，请减少勾选。".into());
         }
         for row in selected {
             if let Some(reason) = row
@@ -165,7 +246,7 @@ impl Workspace {
             return Err("请先完成或取消未保存的轮盘编辑。".into());
         }
         let locked = draft.lock_routes(&path, self.triggers.bindings())?;
-        // 原方案负责版本检查。只按勾选的原行重新生成轮盘，不能反向修改整份预览。
+        // 原方案负责版本检查。原行与另选行共同复核，一次写入，共用同一条撤销记录。
         let change = change.picked(
             &self.home.route_picks,
             self.triggers.bindings(),

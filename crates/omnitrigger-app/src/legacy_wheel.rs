@@ -1,5 +1,15 @@
 //! 首页、轮盘编辑器与运行提示共用旧入口识别。这里只提供替换建议，不改变执行路径。
-use crate::{eaclip::Verb, wheels::WheelSlot, ActionSpec};
+use crate::{eaclip::Verb, external_action::ExternalAction, wheels::WheelSlot, ActionSpec};
+
+/// 只识别配置中声明的启动器。显示来源和统计依赖时，带参数和已停用的入口也算。
+pub(crate) fn quicker_launcher(entry: &ExternalAction) -> bool {
+    let path = std::path::Path::new(&entry.command.program);
+    entry.provider.trim().eq_ignore_ascii_case("Quicker")
+        && path.is_absolute()
+        && path.file_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case(std::ffi::OsStr::new("QuickerStarter.exe"))
+        })
+}
 
 pub(crate) fn legacy_id(action: &ActionSpec) -> Option<uuid::Uuid> {
     let ActionSpec::External(entry) = action else {
@@ -8,14 +18,10 @@ pub(crate) fn legacy_id(action: &ActionSpec) -> Option<uuid::Uuid> {
     let [arg] = entry.command.args.as_slice() else {
         return None;
     };
-    let path = std::path::Path::new(&entry.command.program);
     if entry.disabled_reason.is_some()
         || entry.command.working_directory.is_some()
-        || !entry.provider.eq_ignore_ascii_case("Quicker")
-        || !path.is_absolute()
-        || !path
-            .file_name()
-            .is_some_and(|s| s.eq_ignore_ascii_case(std::ffi::OsStr::new("QuickerStarter.exe")))
+        || entry.provider != entry.provider.trim()
+        || !quicker_launcher(entry)
     {
         return None;
     }

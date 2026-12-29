@@ -10,15 +10,10 @@ impl PanelItem {
     pub(super) fn source_label(&self, direct: Option<PanelDirect>) -> Option<&'static str> {
         direct?;
         match &self.binding.action {
-            ActionSpec::External(action) => {
-                let program = std::path::Path::new(&action.command.program);
-                let quicker = action.provider.trim().eq_ignore_ascii_case("Quicker")
-                    && program.is_absolute()
-                    && program.file_name().is_some_and(|name| {
-                        name.eq_ignore_ascii_case(std::ffi::OsStr::new("QuickerStarter.exe"))
-                    });
-                Some(if quicker { "Quicker" } else { "外部动作" })
+            ActionSpec::External(action) if crate::legacy_wheel::quicker_launcher(action) => {
+                Some("Quicker")
             }
+            ActionSpec::External(_) => Some("外部动作"),
             ActionSpec::Invoke(_) if crate::legacy_wheel::product_clip(&self.binding.action) => {
                 Some("旧动作包")
             }

@@ -1,0 +1,111 @@
+//! 原方案之外的选择单列显示，只在用户打开后出现，始终与原方案合并保存。
+use super::{picker::Choice, *};
+
+impl Workspace {
+    pub(super) fn extra_header(
+        &self,
+        change: &Rc<routes::Change>,
+        selected: &[&routes::Row],
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let summary = remaining::summary(change, selected);
+        let picks = self.home.route_picks.clone();
+        let label = match &picks.extra {
+            Some(extra) if !extra.selected.is_empty() => {
+                Some(format!("取消另选的 {} 格并收起", extra.selected.len()))
+            }
+            Some(_) => Some("收起其他入口".to_owned()),
+            None if self.home.route_extra_count > 0 => {
+                Some(format!("查看其余 {} 个旧入口", self.home.route_extra_count))
+            }
+            None => None,
+        };
+        if summary.is_none() && label.is_none() {
+            return None;
+        }
+        let draft = change.clone();
+        Some(div().flex().items_center().gap(px(8.))
+            .when_some(summary, |el, text| el.child(detail_line(text, theme::TEXT_SOFT)))
+            .child(div().flex_1())
+            .when_some(label, |el, label| el.child(
+                small(button("routes-extras", label, Tone::Secondary, true))
+                    .tooltip(theme::text_tooltip("仅查看原方案所涉布局的设置、笔记和桌面旧入口。收起时取消这些补充选择。".into()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.show_route_extras(&draft, &picks, cx);
+                    }))
+            )))
+    }
+
+    pub(super) fn extra_groups(
+        &self,
+        change: &Rc<routes::Change>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let extra = self.home.route_picks.extra.as_ref()?;
+        let mut bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .child(detail_line("另选", theme::ACCENT).font_weight(FontWeight::SEMIBOLD));
+        for (route, title) in [
+            (Route::EditWheel, "设置菜单 → 编辑轮盘"),
+            (Route::EaClip(Verb::OpenFavorites), "云笔记 → 打开收藏"),
+        ] {
+            let indices: Vec<_> = extra
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| (row.route == route).then_some(i))
+                .collect();
+            if indices.is_empty() {
+                continue;
+            }
+            let n = indices
+                .iter()
+                .filter(|i| extra.selected.contains(i))
+                .count();
+            let label = detail_line(format!("{title} {n}/{}", indices.len()), theme::TEXT);
+            bar = bar.child(self.route_choice(change, indices, label, Choice::ExtraGroup, cx));
+        }
+        if extra.rows.iter().any(|row| row.route.clears()) {
+            bar = bar.child(detail_line("清空需逐格勾选", theme::RECORD));
+        }
+        Some(bar)
+    }
+
+    pub(super) fn extra_layout_choices(
+        &self,
+        change: &Rc<routes::Change>,
+        process: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let extra = self.home.route_picks.extra.as_ref()?;
+        let mut entries: Vec<_> = extra
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.process.as_deref() == process)
+            .collect();
+        if entries.is_empty() {
+            return None;
+        }
+        entries.sort_by_key(|(_, row)| match row.route {
+            Route::EditWheel => 0,
+            Route::EaClip(Verb::OpenFavorites) => 1,
+            Route::ClearDesktopPage => 2,
+            _ => 3,
+        });
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .rounded(px(6.))
+                .bg(theme::rgb(theme::SURFACE_HI))
+                .children(entries.into_iter().map(|(i, row)| {
+                    self.route_choice(change, vec![i], row.route_cell(), Choice::ExtraCell, cx)
+                })),
+        )
+    }
+}

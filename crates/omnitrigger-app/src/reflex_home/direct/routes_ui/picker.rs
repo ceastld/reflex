@@ -2,6 +2,14 @@
 use super::*;
 use crate::assets::Icon;
 
+#[derive(Clone, Copy)]
+pub(super) enum Choice {
+    Cell,
+    Group,
+    ExtraCell,
+    ExtraGroup,
+}
+
 fn mark(count: usize, total: usize) -> Div {
     let color = if count == 0 {
         theme::TEXT_DIM
@@ -32,16 +40,28 @@ impl Workspace {
         change: &Rc<routes::Change>,
         indices: Vec<usize>,
         content: Div,
-        group: bool,
+        choice: Choice,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let picks = self.home.route_picks.clone();
+        let extra = matches!(choice, Choice::ExtraCell | Choice::ExtraGroup);
         let count = indices
             .iter()
-            .filter(|i| !picks.skipped.contains(i))
+            .filter(|i| {
+                if extra {
+                    picks.extra.as_ref().is_some_and(|x| x.selected.contains(i))
+                } else {
+                    !picks.skipped.contains(i)
+                }
+            })
             .count();
         let draft = change.clone();
-        let key = if group { "route-group" } else { "route-cell" };
+        let key = match choice {
+            Choice::Cell => "route-cell",
+            Choice::Group => "route-group",
+            Choice::ExtraCell => "route-extra-cell",
+            Choice::ExtraGroup => "route-extra-group",
+        };
         div()
             .id((key, indices[0]))
             .flex_none()
@@ -56,7 +76,11 @@ impl Workspace {
             .child(mark(count, indices.len()))
             .child(content.when(count == 0, |el| el.opacity(0.65)))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.toggle_routes(&draft, &picks, &indices, cx);
+                if extra {
+                    this.toggle_route_extras(&draft, &picks, &indices, cx);
+                } else {
+                    this.toggle_routes(&draft, &picks, &indices, cx);
+                }
             }))
     }
 
@@ -68,7 +92,7 @@ impl Workspace {
         row: &routes::Row,
         cx: &mut Context<Self>,
     ) -> Div {
-        let cell = self.route_choice(change, vec![i], row.route_cell(), false, cx);
+        let cell = self.route_choice(change, vec![i], row.route_cell(), Choice::Cell, cx);
         let line = div().flex_none().flex().items_center().child(cell);
         let Some(alternative) = change.alternative(i) else {
             return line;
@@ -144,7 +168,7 @@ impl Workspace {
                     .filter(|i| !picks.skipped.contains(i))
                     .count();
                 let label = detail_line(format!("{name} {n}/{}", indices.len()), theme::TEXT);
-                bar = bar.child(self.route_choice(change, indices, label, true, cx));
+                bar = bar.child(self.route_choice(change, indices, label, Choice::Group, cx));
             }
         }
         let eligible: Vec<_> = (0..change.rows.len())
@@ -179,10 +203,11 @@ impl Workspace {
             );
         }
         let draft = change.clone();
-        let label = if picks.skipped.is_empty() {
-            "全不选"
-        } else {
-            "全选"
+        let label = match (picks.extra.is_some(), picks.skipped.is_empty()) {
+            (true, true) => "原方案全不选",
+            (true, false) => "原方案全选",
+            (false, true) => "全不选",
+            (false, false) => "全选",
         };
         bar.child(div().flex_1()).child(
             small(button("routes-all", label, Tone::Ghost, true)).on_click(cx.listener(
