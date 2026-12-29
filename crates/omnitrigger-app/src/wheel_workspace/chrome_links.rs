@@ -16,6 +16,8 @@ pub(crate) const BOOKMARK_HINT: &str =
     "书签菜单需要浏览器连接器和扩展的书签权限。多个配置在线时，请在 EaClip 选择“书签来源”。";
 pub(crate) const SAVE_LINK_HINT: &str =
     "通过连接器读取 Chrome 普通网页。在 Reflex 核对标题、网址和收藏文件夹，点“保存链接”才写入 EaClip。";
+pub(crate) const TYPED_LINK_HINT: &str =
+    "手动输入 HTTP(S) 网址，确认后才保存到 EaClip。无需浏览器或选区，不自动读取剪贴板。";
 pub(crate) const PAGE_TEXT_HINT: &str =
     "通过连接器将 Chrome 普通网页标题和网址交给 EaClip，作为文字草稿手动保存。";
 pub(crate) const COLLECT_COPY_HINT: &str =
@@ -28,6 +30,7 @@ pub(crate) fn eaclip_hint(verb: Verb) -> Option<&'static str> {
         Verb::ReopenList => Some("显示最近关闭的文件夹列表，选择后再打开。"),
         Verb::CollectPage => Some(PAGE_TEXT_HINT),
         Verb::SavePageLink => Some(SAVE_LINK_HINT),
+        Verb::SaveTypedLink => Some(TYPED_LINK_HINT),
         Verb::SaveSelectedLink => Some("只读原窗口中选中的一个 HTTP(S) 网址，核对后保存为 EaClip 链接。无需浏览器连接器，不复制。"),
         Verb::SaveSelectedFiles => Some(SAVE_FILES_HINT),
         Verb::CollectSelection => Some("只读取选中的文字，不改写剪贴板。在 EaClip 核对后保存。"),
@@ -237,6 +240,26 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::plugins::PluginActionRef;
+
+    #[test]
+    fn typed_links_are_explicit_choices_without_a_browser_or_file_selection() {
+        let verb = Verb::SaveTypedLink;
+        let reference = PluginActionRef::eaclip(verb);
+        assert_eq!(Verb::from_wheel_action(&reference), Some(verb));
+        assert!(!verb.needs_target());
+        assert_eq!(eaclip_hint(verb), Some(TYPED_LINK_HINT));
+        let action = ActionSpec::Plugin(reference);
+        assert!(!uses_connector(&action) && !needs_file_selection(&action));
+        let scenes = CompiledScenes::default();
+        for scope in [
+            None,
+            Some(WheelScope::App("@desktop".into())),
+            Some(WheelScope::App("omnitrigger.exe".into())),
+            Some(WheelScope::App("chrome.exe".into())),
+        ] {
+            assert_eq!(scope_mismatch(scope.as_ref(), &scenes, &action), None);
+        }
+    }
 
     #[test]
     fn file_favorites_require_a_shell_layout_and_an_appropriate_foreground_scene() {

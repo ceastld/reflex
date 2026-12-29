@@ -2718,6 +2718,54 @@ mod tests {
     }
 
     #[test]
+    fn typed_link_keeps_its_own_slot_on_the_desktop_and_in_the_general_layout() {
+        use crate::{eaclip::Verb, plugins::PluginActionRef, wheel_scenes::TargetContext};
+        use omnitrigger_core::WindowRole;
+
+        let verb = Verb::SaveTypedLink;
+        let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+        let mut definition = wheel(&[at(0, 0, 8)]);
+        definition
+            .copy_layout_to_application(None, "@desktop")
+            .unwrap();
+        let mut ids = HashMap::new();
+        let mut triggers =
+            crate::service::TriggerService::new(Vec::new(), crate::service::SettingsFile);
+        for (app, process, role, sector) in [
+            (None, "omnitrigger.exe", WindowRole::Application, 1),
+            (Some("@desktop"), "explorer.exe", WindowRole::Desktop, 2),
+        ] {
+            let scope = app.map(|name: &str| WheelScope::App(name.into()));
+            let mut view = scope_view(&definition, scope.as_ref(), &none());
+            put_action(
+                &mut view,
+                (0, sector),
+                verb.wheel_label().into(),
+                action.clone(),
+            )
+            .unwrap();
+            store_view(&mut definition, scope.as_ref(), view, &none()).unwrap();
+            let active = ActiveWheel::for_target(
+                &definition,
+                &none(),
+                app,
+                TargetContext {
+                    process: Some(process),
+                    role,
+                },
+                &mut ids,
+                &mut triggers,
+            )
+            .unwrap();
+            let (_, _, slot) = active.selection(1).unwrap();
+            assert_eq!(slot.action, action);
+            assert_eq!(slot.label, "手动收藏网址");
+            assert_eq!(slot.position, at(0, sector, 8));
+        }
+        definition.validate().unwrap();
+    }
+
+    #[test]
     fn file_favorites_check_explorer_and_window_role_before_display_or_quick_drag() {
         use crate::{eaclip::Verb, plugins::PluginActionRef, wheel_scenes::TargetContext};
         use omnitrigger_core::WindowRole::{Application, Desktop, Taskbar, Unknown};

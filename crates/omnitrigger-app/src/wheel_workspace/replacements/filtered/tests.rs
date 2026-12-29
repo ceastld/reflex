@@ -1207,10 +1207,16 @@ fn link_and_draft_presets_follow_each_chrome_cell_without_spreading_to_other_lay
 }
 
 #[test]
-fn file_favorites_are_never_inferred_from_an_old_name_or_a_saved_action() {
+fn manual_favorites_are_never_inferred_from_an_old_name_or_a_saved_action() {
+    for verb in [Verb::SaveSelectedFiles, Verb::SaveTypedLink] {
+        check_manual_favorite(verb);
+    }
+}
+
+fn check_manual_favorite(verb: Verb) {
     let (mut wheels, mut bindings) = fixture();
-    let name = Verb::SaveSelectedFiles.wheel_label();
-    let action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SaveSelectedFiles));
+    let name = verb.wheel_label();
+    let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
     let slots = &mut wheels.wheels[0].slots;
     slots[0].label = name.into();
     slots[1].label = name.into();

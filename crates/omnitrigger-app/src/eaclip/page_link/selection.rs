@@ -14,7 +14,7 @@ const INVALID: &str = "请只选中一个完整的 HTTP 或 HTTPS 网址，不�
 const CHANGED: &str = "选中的网址已变化，未保存。请重新选择。";
 const UNAVAILABLE: &str = "未能连接 EaClip，未保存。请检查扩展状态。";
 
-fn title(address: &str) -> Option<String> {
+pub(super) fn title(address: &str) -> Option<String> {
     static INVISIBLE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]").unwrap()
     });

@@ -94,11 +94,11 @@ fn isolated_eaclip_search() {
                 let original_plugins = v.plugins.clone();
                 v.test_data = false;
                 v.plugins.simulate_eaclip_install(Err(r"D:\private\example.exe".into()));
-                let missing = ["WjCd", "DKJTB", "XzSc", "FzSc", "WjSc"]
+                let missing = ["WjCd", "DKJTB", "XzSc", "FzSc", "WjSc", "SdScWz"]
                     .map(|term| (SearchIndex::from_workspace(v), term, "扩展页"));
                 for verb in [
                     Verb::FileMenu, Verb::ClipToggle, Verb::ClipShow, Verb::SearchToggle, Verb::NewNote,
-                    Verb::OpenFavorites, Verb::SearchFavorites, Verb::SaveSelectedLink,
+                    Verb::OpenFavorites, Verb::SearchFavorites, Verb::SaveSelectedLink, Verb::SaveTypedLink,
                     Verb::CollectSelection, Verb::CollectCopy, Verb::SaveSelectedFiles,
                 ] {
                     let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
@@ -135,6 +135,8 @@ fn isolated_eaclip_search() {
                 ("wysc", Verb::SavePageLink),
                 ("xzlj", Verb::SaveSelectedLink),
                 ("收藏选中网址", Verb::SaveSelectedLink),
+                ("手动收藏网址", Verb::SaveTypedLink),
+                ("SDSCWZ", Verb::SaveTypedLink),
                 ("选中收藏", Verb::CollectSelection),
                 ("只读文字收藏", Verb::CollectSelection),
                 ("XzSc", Verb::CollectSelection),
@@ -162,6 +164,7 @@ fn isolated_eaclip_search() {
                 ("选中收藏", "不发送 Ctrl+C"),
                 ("复制选区收藏", "会改写剪贴板"),
                 ("收藏选中文件", "核对后只收藏路径"),
+                ("手动收藏网址", "手动输入网址，确认后保存链接"),
             ] {
                 search.update(cx, |v, w, cx| {
                     let mut binding = settings::defaults().remove(0);

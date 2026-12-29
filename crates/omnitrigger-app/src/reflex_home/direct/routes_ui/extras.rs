@@ -93,7 +93,7 @@ impl Workspace {
         entries.sort_by_key(|(_, row)| match row.route {
             Route::EditWheel => 0,
             Route::EaClip(Verb::OpenFavorites) => 1,
-            Route::ClearDesktopPage => 2,
+            Route::ClearDesktopPage | Route::EaClip(Verb::SaveTypedLink) => 2,
             _ => 3,
         });
         Some(
@@ -104,7 +104,29 @@ impl Workspace {
                 .rounded(px(6.))
                 .bg(theme::rgb(theme::SURFACE_HI))
                 .children(entries.into_iter().map(|(i, row)| {
-                    self.route_choice(change, vec![i], row.route_cell(), Choice::ExtraCell, cx)
+                    let cell =
+                        self.route_choice(change, vec![i], row.route_cell(), Choice::ExtraCell, cx);
+                    let line = div().flex_none().flex().items_center().child(cell);
+                    let Some((_, other)) = extra.alternate_page.filter(|(index, _)| *index == i)
+                    else {
+                        return line;
+                    };
+                    let draft = change.clone();
+                    let picks = self.home.route_picks.clone();
+                    let label = if other.clears() {
+                        "改为清空"
+                    } else {
+                        "改为手填网址"
+                    };
+                    line.child(
+                        small(button(("route-page-mode", i), label, Tone::Secondary, true))
+                            .tooltip(theme::text_tooltip(
+                                "切换会取消这一格的勾选，请核对后重新勾选。".into(),
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.switch_route_page(&draft, &picks, i, cx);
+                            })),
+                    )
                 })),
         )
     }

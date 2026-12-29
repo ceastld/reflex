@@ -50,6 +50,7 @@ fn test_profile_accepts_local_search_and_history_only_and_rejects_invalid_refere
         Verb::SavePageLink,
         Verb::ClipShow,
         Verb::SaveSelectedFiles,
+        Verb::SaveTypedLink,
     ] {
         let err = stage_cli(&path, proposal(&path, verb), true, true).unwrap_err();
         assert_eq!(err.code, "action_unavailable");
@@ -90,12 +91,13 @@ fn daily_plan_checks_installation_once_and_only_requires_connector_for_page_acti
     check(request).unwrap();
     check(proposal(&path, Verb::ClipShow)).unwrap();
     check(proposal(&path, Verb::SaveSelectedFiles)).unwrap();
+    check(proposal(&path, Verb::SaveTypedLink)).unwrap();
     for verb in [Verb::SavePageLink, Verb::CollectPage] {
         let err = check(proposal(&path, verb)).unwrap_err();
         assert_eq!(err.code, "action_unavailable");
         assert!(err.reason.contains("连接器"));
     }
-    assert_eq!(loads, 5);
+    assert_eq!(loads, 6);
 }
 
 #[test]

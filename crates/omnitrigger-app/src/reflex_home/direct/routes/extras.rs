@@ -1,5 +1,27 @@
 use super::*;
 
+impl Extras {
+    /// 同一格只展示一种处理方式。切换后需重新勾选，不能沿用另一种操作的同意。
+    pub(in crate::reflex_home::direct) fn switch_page(&mut self, index: usize) {
+        let Some((i, other)) = &mut self.alternate_page else {
+            return;
+        };
+        if *i == index {
+            std::mem::swap(&mut self.rows[index].route, other);
+            self.selected.remove(&index);
+        }
+    }
+
+    fn matches_current(&self, mut expected: Self) -> bool {
+        if self.alternate_page != expected.alternate_page {
+            if let Some((index, _)) = expected.alternate_page {
+                expected.switch_page(index);
+            }
+        }
+        self.rows == expected.rows && self.alternate_page == expected.alternate_page
+    }
+}
+
 impl Change {
     pub(in crate::reflex_home::direct) fn extras(
         &self,
@@ -8,14 +30,15 @@ impl Change {
     ) -> Extras {
         let layouts: HashSet<_> = self.rows.iter().map(|row| row.process.as_deref()).collect();
         let mut seen = HashSet::new();
-        let rows = candidates(&self.before, bindings, excluded)
+        let mut clear_page = None;
+        let rows: Vec<_> = candidates(&self.before, bindings, excluded)
             .into_iter()
             .filter(|candidate| {
                 let row = &candidate.row;
                 matches!(
                     row.route,
                     Route::EditWheel
-                        | Route::EaClip(Verb::OpenFavorites)
+                        | Route::EaClip(Verb::OpenFavorites | Verb::SaveTypedLink)
                         | Route::ClearDesktopPage
                         | Route::ClearDisabledHide
                 ) && layouts.contains(&row.process.as_deref())
@@ -24,13 +47,27 @@ impl Change {
                             && old.position.ring == row.position.ring
                             && old.position.sector == row.position.sector
                     })
-                    && seen.insert((candidate.layout, row.position.ring, row.position.sector))
+            })
+            .filter(|candidate| {
+                let row = &candidate.row;
+                if row.route == Route::ClearDesktopPage {
+                    clear_page = Some(row.position);
+                }
+                seen.insert((candidate.layout, row.position.ring, row.position.sector))
             })
             .map(|candidate| candidate.row)
             .collect();
+        // 网页收藏的替换在清空之前列出。只有两种操作都可用时才提供切换。
+        let alternate_page = rows
+            .iter()
+            .position(|row| {
+                row.route == Route::EaClip(Verb::SaveTypedLink) && Some(row.position) == clear_page
+            })
+            .map(|i| (i, Route::ClearDesktopPage));
         Extras {
             rows,
             selected: BTreeSet::new(),
+            alternate_page,
         }
     }
 
@@ -55,7 +92,7 @@ impl Change {
             .selected
             .last()
             .is_some_and(|&i| i >= extra.rows.len())
-            || self.extras(bindings, excluded).rows != extra.rows
+            || !extra.matches_current(self.extras(bindings, excluded))
         {
             return Err(stale.into());
         }

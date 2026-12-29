@@ -27,6 +27,75 @@ fn fixture() -> WheelDefinition {
 }
 
 #[test]
+fn typed_desktop_link_and_clear_are_exclusive_and_never_reoffered_for_a_proposed_cell() {
+    let source = fixture();
+    let bindings = trigger(&source);
+    let none = ExcludedApplications::default();
+    let entry = |operation: &str, action: &str| {
+        json!({"wheel_route":{
+            "wheel":source.id, "process":"@desktop", "position":source.app_overrides[0].slots[0].position,
+            "operation":operation, "action":action
+        }})
+    };
+    let typed = entry("replace", "save-typed-link");
+    let clear = entry("clear", "clear-desktop-page");
+    assert!(list(&source, &bindings, &none).contains(&typed));
+    assert!(clear_entries(&source, &bindings, &none).contains(&clear));
+    assert!(plan(&source, &bindings, &none, &[typed.clone(), clear.clone()]).is_err());
+    for item in [typed, clear] {
+        let change = plan(&source, &bindings, &none, &[item]).unwrap();
+        let extra = change.extras(&bindings, &none);
+        assert!(extra.alternate_page.is_none());
+        assert!(extra
+            .rows
+            .iter()
+            .all(|row| row.position != change.rows[0].position));
+        assert_eq!(
+            change.picked(&Picks::default(), &bindings, &none).unwrap(),
+            change
+        );
+    }
+}
+
+#[test]
+fn typed_link_requires_a_unique_desktop_target_but_can_replace_the_last_ordinary_slot() {
+    let mut source = fixture();
+    let mut bindings = trigger(&source);
+    let none = ExcludedApplications::default();
+    let typed = list(&source, &bindings, &none)
+        .into_iter()
+        .find(|entry| entry["wheel_route"]["action"] == "save-typed-link")
+        .unwrap();
+    let request = [typed];
+    for mut other in [
+        slot(" 手动收藏网址 ", ActionSpec::Notification),
+        slot("别名", plugin(Verb::SaveTypedLink)),
+    ] {
+        if let ActionSpec::Plugin(reference) = &mut other.action {
+            reference.action_version += 1;
+            reference.parameters.insert("extra".into(), json!(true));
+        }
+        let mut changed = source.clone();
+        let hidden = &mut changed.app_overrides[0].slots[5];
+        hidden.label = other.label;
+        hidden.action = other.action;
+        assert!(plan(&changed, &bindings, &none, &request).is_err());
+        assert_eq!(clear_entries(&changed, &bindings, &none).len(), 2);
+    }
+    let slots = &mut source.app_overrides[0].slots;
+    slots.retain(|slot| slot.label == "网页收藏" || slot.scene.is_some());
+    assert!(clear_entries(&source, &bindings, &none).is_empty());
+    assert_eq!(
+        plan(&source, &bindings, &none, &request).unwrap().counts(),
+        (1, 0, 0)
+    );
+    let excluded = ExcludedApplications::new(vec!["explorer".into()]).unwrap();
+    assert!(plan(&source, &bindings, &excluded, &request).is_err());
+    bindings[0].enabled = false;
+    assert!(plan(&source, &bindings, &none, &request).is_err());
+}
+
+#[test]
 fn explicit_cleanup_keeps_original_coordinates_for_mixed_replacements_and_additions() {
     let mut source = fixture();
     source

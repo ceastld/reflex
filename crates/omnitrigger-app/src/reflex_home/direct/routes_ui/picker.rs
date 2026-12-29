@@ -59,6 +59,15 @@ impl Workspace {
         let key = match choice {
             Choice::Cell => "route-cell",
             Choice::Group => "route-group",
+            Choice::ExtraCell
+                if picks
+                    .extra
+                    .as_ref()
+                    .and_then(|e| e.rows.get(indices[0]))
+                    .is_some_and(|row| row.route == Route::ClearDesktopPage) =>
+            {
+                "route-extra-clear-page"
+            }
             Choice::ExtraCell => "route-extra-cell",
             Choice::ExtraGroup => "route-extra-group",
         };

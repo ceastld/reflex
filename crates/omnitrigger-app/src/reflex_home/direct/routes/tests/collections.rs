@@ -8,12 +8,12 @@ fn has(entries: &[Value], process: &str, verb: Verb) -> bool {
 }
 
 #[test]
-fn six_layouts_distinguish_current_page_selected_link_and_copy() {
+fn six_layouts_distinguish_current_page_typed_link_selected_link_and_copy() {
     let source = collection_routes();
     let bindings = trigger(&source);
     let none = ExcludedApplications::default();
     let entries = list(&source, &bindings, &none);
-    assert_eq!(entries.len(), 11);
+    assert_eq!(entries.len(), 12);
     assert!(entries
         .iter()
         .all(|entry| entry["wheel_route"]["operation"] == "replace"));
@@ -30,7 +30,10 @@ fn six_layouts_distinguish_current_page_selected_link_and_copy() {
                 slots[1].label = "收藏网页链接".into();
                 slots[1].action = plugin(Verb::SavePageLink);
             }
-            2 => {}
+            2 => {
+                slots[1].label = "手动收藏网址".into();
+                slots[1].action = plugin(Verb::SaveTypedLink);
+            }
             _ => {
                 slots[1].label = "收藏选中网址".into();
                 slots[1].action = plugin(Verb::SaveSelectedLink);
@@ -43,7 +46,9 @@ fn six_layouts_distinguish_current_page_selected_link_and_copy() {
         assert!(!row.added);
         let original = match row.route {
             Route::EaClip(Verb::CollectCopy) => "选中收藏",
-            Route::EaClip(Verb::SavePageLink | Verb::SaveSelectedLink) => "网页收藏",
+            Route::EaClip(Verb::SavePageLink | Verb::SaveSelectedLink | Verb::SaveTypedLink) => {
+                "网页收藏"
+            }
             _ => panic!("不应添加其他用途"),
         };
         assert_eq!(row.label, original);
@@ -100,7 +105,7 @@ fn hidden_names_and_renamed_plugin_references_block_only_the_duplicate_target() 
     hidden.action = plugin(Verb::CollectCopy);
     source.app_overrides[3].slots.push(hidden);
     let entries = list(&source, &bindings, &ExcludedApplications::default());
-    assert_eq!(entries.len(), 8);
+    assert_eq!(entries.len(), 9);
     assert!(!has(&entries, "Chrome.EXE", Verb::SavePageLink));
     assert!(!has(&entries, "Code.exe", Verb::SaveSelectedLink));
     assert!(!has(&entries, "reader.exe", Verb::CollectCopy));
@@ -122,7 +127,7 @@ fn conflicting_commands_or_shared_ids_block_only_the_affected_collection() {
         let mut altered = source.clone();
         altered.app_overrides[2].slots.push(other);
         let entries = list(&altered, &bindings, &none);
-        assert_eq!(entries.len(), 5);
+        assert_eq!(entries.len(), 6);
         assert!(entries
             .iter()
             .all(|entry| entry["wheel_route"]["action"] != "collect-copy"));

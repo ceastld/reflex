@@ -55,13 +55,14 @@ pub(crate) enum Verb {
     CollectPage,
     SavePageLink,
     SaveSelectedLink,
+    SaveTypedLink,
     SaveSelectedFiles,
     ReopenList,
 }
 
 pub(crate) const HISTORY_VERBS: [Verb; 2] = [Verb::ClipToggle, Verb::SearchToggle];
 
-pub(crate) const WHEEL_VERBS: [Verb; 14] = [
+pub(crate) const WHEEL_VERBS: [Verb; 15] = [
     Verb::NewNote,
     Verb::SearchFavorites,
     Verb::OpenFavorites,
@@ -76,6 +77,7 @@ pub(crate) const WHEEL_VERBS: [Verb; 14] = [
     Verb::ReopenList,
     Verb::ClipShow,
     Verb::SaveSelectedFiles,
+    Verb::SaveTypedLink,
 ];
 
 impl Verb {
@@ -107,6 +109,8 @@ impl Verb {
             Some(Self::CollectCopy)
         } else if query == "收藏选中文件" || query.eq_ignore_ascii_case("wjsc") {
             Some(Self::SaveSelectedFiles)
+        } else if query == "手动收藏网址" || query.eq_ignore_ascii_case("sdscwz") {
+            Some(Self::SaveTypedLink)
         } else {
             None
         }
@@ -125,6 +129,7 @@ impl Verb {
                     | Self::SearchFavorites
                     | Self::OpenFavorites
                     | Self::SaveSelectedLink
+                    | Self::SaveTypedLink
                     | Self::SaveSelectedFiles
                     | Self::CollectSelection
                     | Self::CollectCopy
@@ -163,6 +168,7 @@ impl Verb {
             Self::CollectPage => "collect-page",
             Self::SavePageLink => "save-page-link",
             Self::SaveSelectedLink => "save-selected-link",
+            Self::SaveTypedLink => "save-typed-link",
             Self::SaveSelectedFiles => "save-selected-files",
             Self::ReopenList => "reopen-list",
         }
@@ -184,6 +190,7 @@ impl Verb {
             Self::CollectPage => "网页收藏",
             Self::SavePageLink => "收藏网页链接",
             Self::SaveSelectedLink => "收藏选中网址",
+            Self::SaveTypedLink => "手动收藏网址",
             Self::SaveSelectedFiles => "收藏选中文件",
             Self::ReopenList => "重开列表",
         }
@@ -199,7 +206,10 @@ impl Verb {
     pub(crate) fn reviews_favorite(self) -> bool {
         matches!(
             self,
-            Self::SavePageLink | Self::SaveSelectedLink | Self::SaveSelectedFiles
+            Self::SavePageLink
+                | Self::SaveSelectedLink
+                | Self::SaveSelectedFiles
+                | Self::SaveTypedLink
         )
     }
 
@@ -753,6 +763,8 @@ mod tests {
             (" FZSC ", Verb::CollectCopy),
             ("收藏选中文件", Verb::SaveSelectedFiles),
             (" WjSc ", Verb::SaveSelectedFiles),
+            ("手动收藏网址", Verb::SaveTypedLink),
+            (" SdScWz ", Verb::SaveTypedLink),
         ] {
             assert_eq!(Verb::collection_query(name), Some(verb));
             assert_eq!(Verb::panel_query(name), None);
@@ -760,7 +772,15 @@ mod tests {
                 &crate::plugins::PluginActionRef::eaclip(verb)
             ));
         }
-        for name in ["选中", "复制选中收藏", "xzsc x", "只读文字", "fzsc1"] {
+        for name in [
+            "选中",
+            "复制选中收藏",
+            "xzsc x",
+            "只读文字",
+            "fzsc1",
+            "网页收藏",
+            "sdscwz x",
+        ] {
             assert_eq!(Verb::collection_query(name), None);
         }
     }
@@ -791,8 +811,11 @@ mod tests {
             Verb::SaveSelectedLink,
             Verb::SavePageLink,
             Verb::SaveSelectedFiles,
+            Verb::SaveTypedLink,
         ] {
-            assert!(verb.reviews_favorite() && verb.needs_target());
+            assert!(verb.reviews_favorite());
+            assert_eq!(verb.needs_target(), verb != Verb::SaveTypedLink);
+            assert_eq!(verb.needs_page_connector(), verb == Verb::SavePageLink);
             assert!(!verb.opens_draft());
             assert!(verb.request(9, None).is_err());
             assert!(verb.request(9, Some("https://example.org")).is_err());

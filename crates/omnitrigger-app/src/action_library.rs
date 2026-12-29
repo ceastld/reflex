@@ -696,6 +696,9 @@ impl Workspace {
                     crate::eaclip::Verb::SaveSelectedFiles => {
                         Some(crate::wheel_workspace::chrome_links::SAVE_FILES_HINT)
                     }
+                    crate::eaclip::Verb::SaveTypedLink => {
+                        Some(crate::wheel_workspace::chrome_links::TYPED_LINK_HINT)
+                    }
                     _ => verb.clipboard_hint(),
                 })
             }

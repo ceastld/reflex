@@ -1522,6 +1522,7 @@ mod tests {
             (Verb::CollectCopy, "collect-copy", "复制选区收藏", 89),
             (Verb::CollectPage, "collect-page", "网页收藏", 68),
             (Verb::SavePageLink, "save-page-link", "收藏网页链接", 80),
+            (Verb::SaveTypedLink, "save-typed-link", "手动收藏网址", 76),
             (
                 Verb::SaveSelectedLink,
                 "save-selected-link",

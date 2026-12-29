@@ -19,6 +19,7 @@ fn text_picks_remember_skipped_cells_and_keep_the_original_proposal() {
     let bindings = trigger(&wheel);
     let none = ExcludedApplications::default();
     let mut entries = list(&wheel, &bindings, &none);
+    entries.retain(|item| item["wheel_route"]["action"] != Verb::SaveTypedLink.id());
     assert_eq!(entries.len(), 11);
     entries.extend(super::super::cleanup(&wheel, &bindings, &none));
     entries.reverse();

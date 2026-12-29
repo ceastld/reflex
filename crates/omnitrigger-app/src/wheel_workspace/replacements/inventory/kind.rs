@@ -211,6 +211,7 @@ mod tests {
             Verb::ClipToggle,
             Verb::SearchToggle,
             Verb::SaveSelectedLink,
+            Verb::SaveTypedLink,
             Verb::SaveSelectedFiles,
         ] {
             let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));

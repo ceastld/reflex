@@ -68,7 +68,7 @@ impl Workspace {
         for (with_notes, keep_page) in [(false, false), (true, true), (true, false)] {
             let catalog = reflex::wheel_routes::list(&path, &id).unwrap();
             let items = catalog["items"].as_array().unwrap();
-            assert_eq!(items.len(), 18);
+            assert_eq!(items.len(), 19);
             let mut request = Request {
                 title: "编辑轮盘和本机笔记".into(),
                 base: Some(catalog["base"].as_str().unwrap().into()),

@@ -112,7 +112,14 @@ impl Workspace {
         let request = Request {
             title: "选区和网页收藏".into(),
             base: Some(catalog["base"].as_str().unwrap().into()),
-            changes: catalog["items"].as_array().unwrap().clone(),
+            // 旧方案的 11 格不含桌面手填网址，重新载入不能把新选项带入。
+            changes: catalog["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["wheel_route"]["action"] != Verb::SaveTypedLink.id())
+                .cloned()
+                .collect(),
         };
         assert_eq!(request.changes.len(), 11);
 

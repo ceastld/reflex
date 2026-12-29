@@ -405,9 +405,9 @@ fn eaclip_summary(verb: Verb) -> &'static str {
     }
 }
 
-// 文件路径收藏只在编辑轮盘时明确添加，不从旧格名称或同名的已保存动作推断。
+// 文件路径收藏和手动收藏网址只在编辑轮盘时明确添加，不从同名格或已有动作推断。
 fn replacement_verb(verb: Verb) -> bool {
-    verb != Verb::SaveSelectedFiles
+    !matches!(verb, Verb::SaveSelectedFiles | Verb::SaveTypedLink)
 }
 
 fn can_copy(action: &ActionSpec) -> bool {

@@ -29,6 +29,7 @@ pub(in crate::reflex_home) struct Picks {
 pub(in crate::reflex_home) struct Extras {
     pub(super) rows: Vec<Row>,
     pub(super) selected: BTreeSet<usize>,
+    pub(super) alternate_page: Option<(usize, Route)>,
 }
 
 impl Picks {
@@ -286,6 +287,7 @@ impl Route {
                 | Verb::OpenFavorites
                 | Verb::CollectCopy
                 | Verb::SavePageLink
+                | Verb::SaveTypedLink
                 | Verb::SaveSelectedLink
                 | Verb::SaveSelectedFiles),
             ) => Some(verb.wheel_label()),
@@ -301,9 +303,9 @@ impl Route {
         process: &str,
     ) -> bool {
         let supported = match self {
-            Self::ClearDesktopPage | Self::ClearDisabledHide => {
-                process.eq_ignore_ascii_case("@desktop")
-            }
+            Self::ClearDesktopPage
+            | Self::ClearDisabledHide
+            | Self::EaClip(Verb::SaveTypedLink) => process.eq_ignore_ascii_case("@desktop"),
             Self::EditWheel
             | Self::EaClip(Verb::NewNote | Verb::SearchFavorites | Verb::OpenFavorites) => true,
             Self::EaClip(Verb::CollectCopy) => {

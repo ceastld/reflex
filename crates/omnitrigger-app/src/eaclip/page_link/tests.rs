@@ -1,6 +1,8 @@
 use super::*;
 use std::cell::{Cell, RefCell};
 
+mod typed;
+
 const URL: &str = "https://example.test/文章?a=1&b=%23#section";
 
 #[derive(Default)]

@@ -59,9 +59,13 @@ pub(super) fn route_cells(wheel: &WheelDefinition) -> Vec<(usize, usize, Route)>
                 let Some(app) = cell.layout.checked_sub(1).map(|i| &wheel.app_overrides[i]) else {
                     continue;
                 };
-                if app.process.eq_ignore_ascii_case("@desktop")
-                    && app.slots.iter().filter(|s| s.scene.is_none()).count() > 1
-                {
+                if !app.process.eq_ignore_ascii_case("@desktop") {
+                    continue;
+                }
+                if cell.kind == Kind::Page {
+                    entries.push(at(Route::EaClip(Verb::SaveTypedLink)));
+                }
+                if app.slots.iter().filter(|s| s.scene.is_none()).count() > 1 {
                     entries.push(at(if cell.kind == Kind::Page {
                         Route::ClearDesktopPage
                     } else {

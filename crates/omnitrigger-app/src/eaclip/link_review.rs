@@ -1,5 +1,5 @@
-//! 只核对已捕获的链接或路径。窗口不访问文件和宿主，也不回传网址或路径。
-use super::page_link::{valid_title, Decision, Folder, Prompt, Subject};
+//! 捕获的链接和路径只读。仅手动填写时回传网址，窗口本身不访问文件或宿主。
+use super::page_link::{typed_title, valid_title, Decision, Folder, Prompt, Subject};
 use crate::{
     caption,
     message_input::MessageInput,
@@ -137,6 +137,10 @@ pub(super) fn open(prompt: Prompt, cx: &mut App) -> Result<WindowHandle<Review>,
 fn open_window(prompt: Prompt, show: bool, cx: &mut App) -> Result<WindowHandle<Review>, String> {
     let (title, failure) = match &prompt.subject {
         Subject::Link { .. } => ("Reflex · 保存网页到 EaClip", "无法打开网页收藏核对窗口。"),
+        Subject::TypedLink => (
+            "Reflex · 手动收藏网址到 EaClip",
+            "无法打开手动收藏网址窗口。",
+        ),
         Subject::Files(paths) => {
             if !(1..=32).contains(&paths.len()) {
                 return Err("请一次选择 1 至 32 项。".into());
@@ -200,6 +204,7 @@ impl Review {
     fn focus_content(&self, window: &mut Window, cx: &App) {
         match &self.content {
             Content::Link { title, .. } => title.read(cx).focus_handle(cx).focus(window),
+            Content::TypedLink(fields) => fields.url.read(cx).focus_handle(cx).focus(window),
             Content::Files(_) => self.focus.focus(window),
         }
     }
@@ -241,6 +246,16 @@ impl Review {
             Content::Link { title, .. } => {
                 let title = title.read(cx);
                 !title.is_composing() && self.form.save(title.text_ref())
+            }
+            Content::TypedLink(fields) => {
+                let Some((url, title)) = fields.checked(cx) else {
+                    return;
+                };
+                self.form.submit(|parent_id| Decision::SaveTyped {
+                    title,
+                    url: url.to_owned(),
+                    parent_id,
+                })
             }
             Content::Files(_) => self.form.save_files(),
         };

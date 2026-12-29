@@ -27,11 +27,13 @@ const EXPIRED: &str = "收藏核对已超时，未保存。";
 const CHANGED: &str = "收藏文件夹已变化，未保存。请重新选择。";
 const BAD_PAGE: &str = "请在 Chrome 普通窗口中选择可收藏的网页。";
 const BAD_TITLE: &str = "标题不能为空，最多 512 个 UTF-16 单元。";
+const BAD_TYPED_URL: &str = "请填写一个完整的 HTTP 或 HTTPS 网址，不含账号、空格或其他文字。";
 const REVIEW_TIME: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Subject {
     Link { title: String, url: String },
+    TypedLink,
     Files(Vec<String>),
 }
 
@@ -45,6 +47,11 @@ pub(super) enum Decision {
     LoadFolders,
     Save {
         title: String,
+        parent_id: Option<String>,
+    },
+    SaveTyped {
+        title: String,
+        url: String,
         parent_id: Option<String>,
     },
     SaveFiles {
@@ -76,7 +83,11 @@ fn valid_url(url: &str) -> bool {
         && script_browser::page::web_address(url)
 }
 
-// 在 worker 内保留原网址。界面只能提交标题和选过的文件夹编号。
+/// 与选中网址共用完整性检查。只解析域名，不访问网址，也不改写将要保存的原文。
+pub(super) fn typed_title(url: &str) -> Option<String> {
+    selection::title(url)
+}
+
 struct Link<'a> {
     title: &'a str,
     url: &'a str,
@@ -101,7 +112,47 @@ fn review(
     token: CancellationToken,
     deadline: Instant,
 ) -> Result<&'static str, String> {
+    review_with(|| Ok(store), subject, show, token, deadline)
+}
+
+enum Confirmed<'a> {
+    Link { title: String, url: &'a str },
+    Files(&'a [String]),
+}
+
+/// 只有手填窗口能提交新网址。网页、选区和文件必须继续使用后台留存的原始快照。
+fn confirm<'a>(subject: &'a Subject, decision: &'a Decision) -> Result<Confirmed<'a>, String> {
+    let (title, url) = match (subject, decision) {
+        (Subject::Link { url, .. }, Decision::Save { title, .. }) => (title.clone(), url),
+        (Subject::TypedLink, Decision::SaveTyped { title, url, .. }) => {
+            let domain = typed_title(url).ok_or(BAD_TYPED_URL)?;
+            (
+                if title.is_empty() {
+                    domain
+                } else {
+                    title.clone()
+                },
+                url,
+            )
+        }
+        (Subject::Files(paths), Decision::SaveFiles { .. }) => return Ok(Confirmed::Files(paths)),
+        _ => return Err("收藏内容与确认操作不符，未保存。".into()),
+    };
+    if !valid_title(&title) {
+        return Err(BAD_TITLE.into());
+    }
+    Ok(Confirmed::Link { title, url })
+}
+
+fn review_with<'a, S: Store + 'a>(
+    get_store: impl Fn() -> Result<&'a S, String>,
+    subject: Subject,
+    show: Sender<Prompt>,
+    token: CancellationToken,
+    deadline: Instant,
+) -> Result<&'static str, String> {
     let directories = match &subject {
+        Subject::TypedLink => Vec::new(),
         Subject::Link { title, url } => {
             if !valid_url(url) || title.chars().any(unsafe_text) || title.trim().is_empty() {
                 return Err(BAD_PAGE.into());
@@ -138,12 +189,16 @@ fn review(
         match command {
             Decision::Cancel => return Ok(CANCELLED),
             Decision::LoadFolders => {
-                let result = loaded.get_or_insert_with(|| store.folders());
+                let result = loaded.get_or_insert_with(|| get_store()?.folders());
                 if send.send(result.clone()).is_err() {
                     return Ok(CANCELLED);
                 }
             }
-            Decision::Save { ref parent_id, .. } | Decision::SaveFiles { ref parent_id } => {
+            Decision::Save { ref parent_id, .. }
+            | Decision::SaveTyped { ref parent_id, .. }
+            | Decision::SaveFiles { ref parent_id } => {
+                let confirmed = confirm(&subject, &command)?;
+                let store = get_store()?;
                 let folder = if let Some(id) = parent_id {
                     let selected = loaded
                         .as_ref()
@@ -163,12 +218,8 @@ fn review(
                 if Instant::now() >= deadline {
                     return Err(EXPIRED.into());
                 }
-                // 确认包不能改变已展示的类型，也不携带目标网址或文件路径。
-                return match (&subject, command) {
-                    (Subject::Link { url, .. }, Decision::Save { title, .. }) => {
-                        if !valid_title(&title) {
-                            return Err(BAD_TITLE.into());
-                        }
+                return match confirmed {
+                    Confirmed::Link { title, url } => {
                         store.add(Link {
                             title: title.trim(),
                             url,
@@ -176,11 +227,10 @@ fn review(
                         })?;
                         Ok(SAVED)
                     }
-                    (Subject::Files(paths), Decision::SaveFiles { .. }) => {
+                    Confirmed::Files(paths) => {
                         store.add_files(paths, &directories, folder)?;
                         Ok(files::SAVED)
                     }
-                    _ => Err("收藏内容与确认操作不符，未保存。".into()),
                 };
             }
         }
@@ -222,6 +272,21 @@ pub(crate) fn prepare(
     let token = cancel.clone();
     let run = move || {
         let (host, subject) = match verb {
+            super::Verb::SaveTypedLink => {
+                // 手填时未选文件夹就取消，无需为打开空表单而启动宿主。
+                let host = std::cell::LazyCell::new(|| {
+                    root()
+                        .and_then(|dir| connect(&dir))
+                        .map_err(|_| "未能连接 EaClip，请检查扩展状态。".to_owned())
+                });
+                return review_with(
+                    || host.as_ref().map_err(Clone::clone),
+                    Subject::TypedLink,
+                    show,
+                    token,
+                    Instant::now() + REVIEW_TIME,
+                );
+            }
             super::Verb::SaveSelectedFiles => {
                 let (host, paths) = files::capture(&target, &token)?;
                 (host, Subject::Files(paths))

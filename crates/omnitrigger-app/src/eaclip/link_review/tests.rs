@@ -59,15 +59,10 @@ fn folders() -> Vec<Folder> {
         .collect()
 }
 
-fn file_prompt() -> (Prompt, Receiver<Decision>) {
+fn with_folders(subject: Subject) -> (Prompt, Receiver<Decision>) {
     let (request, decisions) = mpsc::channel();
     let (reply, inbox) = mpsc::channel();
     reply.send(Ok(folders())).unwrap();
-    let subject = Subject::Files(vec![
-        r"D:\示例\设计记录\快捷键草稿.txt".into(),
-        r"D:\示例\归档资料".into(),
-        r"D:\示例\项目\输入设备与快捷键\测试样本\目录名称含有空格的测试项目\2026 年 12 月\使用说明.md".into(),
-    ]);
     (
         Prompt {
             subject,
@@ -76,6 +71,14 @@ fn file_prompt() -> (Prompt, Receiver<Decision>) {
         },
         decisions,
     )
+}
+
+fn file_prompt() -> (Prompt, Receiver<Decision>) {
+    with_folders(Subject::Files(vec![
+        r"D:\示例\设计记录\快捷键草稿.txt".into(),
+        r"D:\示例\归档资料".into(),
+        r"D:\示例\项目\输入设备与快捷键\测试样本\目录名称含有空格的测试项目\2026 年 12 月\使用说明.md".into(),
+    ]))
 }
 
 #[test]
@@ -252,8 +255,82 @@ fn path_preview_keeps_long_names_spaces_and_unicode_graphemes() {
 }
 
 #[cfg(windows)]
+const TYPED_URL: &str = "https://Example.test/path?q=A%20B#section";
+
+#[cfg(windows)]
+fn check_typed_input(review: &mut Review, window: &mut Window, cx: &mut Context<Review>) -> bool {
+    use gpui::EntityInputHandler;
+
+    let Content::TypedLink(fields) = &review.content else {
+        return false;
+    };
+    let (url, title) = (fields.url.clone(), fields.title.clone());
+    if !url.read(cx).focus_handle(cx).is_focused(window)
+        || !url.read(cx).text_ref().is_empty()
+        || !title.read(cx).text_ref().is_empty()
+        || review.content.confirmation(cx).1
+    {
+        return false;
+    }
+    for invalid in [
+        "https://example.test/\n",
+        " https://example.test",
+        "https://example.test/\t",
+        "file:///local",
+    ] {
+        url.update(cx, |input, cx| {
+            let len = input.text_ref().encode_utf16().count();
+            input.replace_text_in_range(Some(0..len), invalid, window, cx);
+        });
+        if url.read(cx).text_ref() != invalid || review.content.confirmation(cx).1 {
+            return false;
+        }
+        review.save(window, cx);
+    }
+    url.update(cx, |input, cx| {
+        input.set_text("", cx);
+        input.replace_and_mark_text_in_range(None, TYPED_URL, None, window, cx);
+    });
+    if review.content.confirmation(cx).1 {
+        return false;
+    }
+    review.save(window, cx);
+    url.update(cx, |input, cx| input.unmark_text(window, cx));
+    if !review.content.confirmation(cx).1 {
+        return false;
+    }
+    // 从有效网址整段粘贴超限文本，不能留下可提交的前缀，也不能提交旧网址。
+    let over = format!("{TYPED_URL}{}", "😀".repeat(4096));
+    url.update(cx, |input, cx| {
+        input.replace_text_in_range(Some(0..TYPED_URL.len()), &over, window, cx);
+    });
+    if !url.read(cx).edit_rejected() || review.content.confirmation(cx).1 {
+        return false;
+    }
+    review.save(window, cx);
+    url.update(cx, |input, cx| input.set_text(TYPED_URL, cx));
+    for invalid in ["  ", "标题\n", &"😀".repeat(257)] {
+        title.update(cx, |input, cx| input.set_text(invalid.to_owned(), cx));
+        if review.content.confirmation(cx).1 {
+            return false;
+        }
+        review.save(window, cx);
+    }
+    title.update(cx, |input, cx| {
+        input.set_text("", cx);
+        input.replace_and_mark_text_in_range(None, "自定标题", None, window, cx);
+    });
+    if review.content.confirmation(cx).1 {
+        return false;
+    }
+    review.save(window, cx);
+    title.update(cx, |input, cx| input.unmark_text(window, cx));
+    review.form.request.is_some() && review.content.confirmation(cx).1
+}
+
+#[cfg(windows)]
 #[test]
-#[ignore = "独立隐藏 GPUI 窗口，仅使用合成的网页、路径和收藏文件夹消息"]
+#[ignore = "独立隐藏 GPUI 窗口，仅使用合成的网页、手填网址、路径和收藏文件夹消息"]
 fn hidden_link_review_confirms_only_the_chosen_destination() {
     let (request, decisions) = mpsc::channel();
     let (reply, inbox) = mpsc::channel();
@@ -267,6 +344,8 @@ fn hidden_link_review_confirms_only_the_chosen_destination() {
     };
     let (files, saved) = file_prompt();
     let (cancel, cancelled) = file_prompt();
+    let (typed, typed_result) = with_folders(Subject::TypedLink);
+    let (root, root_result) = with_folders(Subject::TypedLink);
     gpui::Application::new()
         .with_assets(crate::Assets)
         .run(move |cx| {
@@ -274,7 +353,26 @@ fn hidden_link_review_confirms_only_the_chosen_destination() {
             let handle = open_window(prompt, false, cx).unwrap();
             let files = open_window(files, false, cx).unwrap();
             let cancel = open_window(cancel, false, cx).unwrap();
+            let root = open_window(root, false, cx).unwrap();
+            let typed = open_window(typed, false, cx).unwrap();
             cx.spawn(async move |cx| {
+                let _ = root.update(cx, |review, window, cx| {
+                    if let Content::TypedLink(fields) = &review.content {
+                        fields
+                            .url
+                            .update(cx, |input, cx| input.set_text(TYPED_URL, cx));
+                    }
+                    review.save(window, cx);
+                    review.save(window, cx);
+                });
+                let _ = typed.update(cx, |review, window, cx| {
+                    if !check_typed_input(review, window, cx) {
+                        review.cancel(window);
+                        return;
+                    }
+                    review.browse(window, cx);
+                    review.save(window, cx);
+                });
                 let _ = handle.update(cx, |review, window, cx| {
                     let Content::Link { title, .. } = &review.content else {
                         review.cancel(window);
@@ -312,7 +410,7 @@ fn hidden_link_review_confirms_only_the_chosen_destination() {
                     review.save(window, cx);
                 });
                 let _ = reply.send(Ok(folders()));
-                for (view, index) in [(handle, 1), (files, 0)] {
+                for (view, index) in [(handle, 1), (files, 0), (typed, 1)] {
                     for _ in 0..80 {
                         cx.background_executor()
                             .timer(Duration::from_millis(25))
@@ -347,4 +445,15 @@ fn hidden_link_review_confirms_only_the_chosen_destination() {
     assert!(saved.try_recv().is_err());
     assert!(matches!(cancelled.try_recv(), Ok(Decision::Cancel)));
     assert!(cancelled.try_recv().is_err());
+    assert!(
+        matches!(root_result.try_recv(), Ok(Decision::SaveTyped { title, url, parent_id: None })
+        if title == "example.test" && url == TYPED_URL)
+    );
+    assert!(root_result.try_recv().is_err());
+    assert!(matches!(typed_result.try_recv(), Ok(Decision::LoadFolders)));
+    assert!(
+        matches!(typed_result.try_recv(), Ok(Decision::SaveTyped { title, url, parent_id: Some(id) })
+        if title == "自定标题" && url == TYPED_URL && id == "folder-1")
+    );
+    assert!(typed_result.try_recv().is_err());
 }

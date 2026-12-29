@@ -174,7 +174,9 @@ impl Workspace {
                 Route::EaClip(
                     Verb::CollectCopy | Verb::CollectSelection | Verb::SaveSelectedFiles,
                 ) => 5,
-                Route::EaClip(Verb::SavePageLink | Verb::SaveSelectedLink) => 6,
+                Route::EaClip(
+                    Verb::SavePageLink | Verb::SaveSelectedLink | Verb::SaveTypedLink,
+                ) => 6,
                 Route::EditWheel => 7,
                 Route::EaClip(Verb::NewNote | Verb::SearchFavorites | Verb::OpenFavorites) => 8,
                 Route::EaClip(_) => 4,
@@ -283,6 +285,12 @@ impl Workspace {
                 )
                 .font_weight(FontWeight::SEMIBOLD),
             );
+        }
+        if has(Route::EaClip(Verb::SaveTypedLink)) {
+            hints = hints.child(detail_line(
+                "桌面「网页收藏」改为手动填写网址，可选填标题和选择文件夹。不自动读取剪贴板、选区或网页，点击保存才写入日常 EaClip。",
+                theme::TEXT_SOFT,
+            ));
         }
         if has(Route::EaClip(Verb::SaveSelectedLink)) {
             hints = hints.child(detail_line(

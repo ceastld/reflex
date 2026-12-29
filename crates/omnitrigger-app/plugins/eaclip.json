@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "hostApiVersion": 1,
   "id": "eaclip",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "name": "EaClip",
   "description": "在本机使用 EaClip 的剪贴板、搜索、菜单和收藏，支持选区、网页链接和文件路径。",
   "settings": [],
@@ -188,6 +188,20 @@
       "runner": { "kind": "eaclip", "verb": "save-selected-link" },
       "concurrency": { "group": "link", "maxRunning": 1, "onBusy": "reject" },
       "effects": ["selection_read", "favorite_tree_read", "favorite_link_write"]
+    },
+    {
+      "id": "save-typed-link",
+      "version": 1,
+      "title": "手动收藏网址",
+      "description": "输入或粘贴一个 HTTP(S) 网址，可选填标题和选择收藏文件夹。点击保存后才写入 EaClip 链接收藏。不自动读取剪贴板、选区或网页。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 76 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "save-typed-link" },
+      "concurrency": { "group": "link", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["favorite_tree_read", "favorite_link_write"]
     },
     {
       "id": "collect-copy",

@@ -166,6 +166,7 @@ fn only_current_page_collection_checks_the_browser_before_eaclip() {
     for verb in [
         Verb::CollectCopy,
         Verb::SaveSelectedLink,
+        Verb::SaveTypedLink,
         Verb::SavePageLink,
     ] {
         change.rows[0].route = routes::Route::EaClip(verb);

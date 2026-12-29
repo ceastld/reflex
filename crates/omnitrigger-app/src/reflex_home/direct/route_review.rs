@@ -49,7 +49,30 @@ impl Workspace {
         cx.notify();
     }
 
-    /// 另选组只能属于同一用途。清空独立勾选，不能由勾选整组或布局带入。
+    pub(super) fn switch_route_page(
+        &mut self,
+        change: &Rc<Change>,
+        picks: &Rc<Picks>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.current_route_selection(change, picks)
+            || picks
+                .extra
+                .as_ref()
+                .and_then(|e| e.alternate_page)
+                .is_none_or(|(i, _)| i != index)
+        {
+            return;
+        }
+        if let Some(extra) = &mut Rc::make_mut(&mut self.home.route_picks).extra {
+            extra.switch_page(index);
+        }
+        self.home.notice = None;
+        cx.notify();
+    }
+
+    /// 另选组只能属于同一用途。桌面网页格和清空都需独立勾选。
     pub(super) fn toggle_route_extras(
         &mut self,
         change: &Rc<Change>,
@@ -64,7 +87,8 @@ impl Workspace {
         let Some(first) = indices.first().and_then(|&i| extra.rows.get(i)) else {
             return;
         };
-        if (first.route.clears() && indices.len() != 1)
+        if ((first.route.clears() || first.route == routes::Route::EaClip(Verb::SaveTypedLink))
+            && indices.len() != 1)
             || indices
                 .iter()
                 .any(|&i| extra.rows.get(i).is_none_or(|r| r.route != first.route))

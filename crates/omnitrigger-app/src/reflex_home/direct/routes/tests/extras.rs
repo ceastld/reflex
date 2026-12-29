@@ -22,6 +22,14 @@ fn extras_start_empty_and_preserve_both_collection_alternatives_after_clearing()
     let change = collections(&wheel, &bindings);
     let mut extra = change.extras(&bindings, &none);
     assert!(extra.selected.is_empty());
+    assert_eq!(Row::counts(&extra.rows), (11, 0, 1));
+    let (page, mode) = extra.alternate_page.unwrap();
+    assert_eq!(mode, Route::ClearDesktopPage);
+    assert_eq!(extra.rows[page].route, Route::EaClip(Verb::SaveTypedLink));
+    extra.selected.insert(page);
+    extra.switch_page(page);
+    assert!(extra.selected.is_empty());
+    assert_eq!(extra.rows[page].route, Route::ClearDesktopPage);
     assert_eq!(Row::counts(&extra.rows), (10, 0, 2));
     assert_eq!(
         extra
@@ -126,7 +134,7 @@ fn extras_reject_stale_or_tampered_rows_and_out_of_range_indices() {
     let blocked = ExcludedApplications::new(vec!["chrome".into()]).unwrap();
     assert!(change.picked(&picks, &bindings, &blocked).is_err());
     assert!(change.picked(&picks, &[], &none).is_err());
-    for mutation in 0..5 {
+    for mutation in 0..7 {
         let mut invalid = picks.clone();
         let edited = invalid.extra.as_mut().unwrap();
         match mutation {
@@ -136,6 +144,8 @@ fn extras_reject_stale_or_tampered_rows_and_out_of_range_indices() {
             3 => {
                 edited.selected.insert(extra.rows.len());
             }
+            4 => edited.alternate_page = None,
+            5 => edited.rows[extra.alternate_page.unwrap().0].route = Route::ClearDesktopPage,
             _ => {
                 invalid.skipped.insert(change.rows.len());
             }

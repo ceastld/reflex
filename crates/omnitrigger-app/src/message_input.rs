@@ -74,6 +74,7 @@ enum TextMode {
     SingleLine,
     Json,
     PreserveWhitespace,
+    Exact { rejected: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -193,6 +194,33 @@ impl MessageInput {
         self
     }
 
+    /// 原样核对的字段不折叠空白、不截断粘贴。整次拒绝后，提交方必须等待下一次编辑。
+    pub(super) fn with_exact_text(mut self, max_utf16: usize) -> Self {
+        self.mode = TextMode::Exact { rejected: false };
+        self.character_limit = max_utf16;
+        self
+    }
+
+    pub(super) fn edit_rejected(&self) -> bool {
+        matches!(self.mode, TextMode::Exact { rejected: true })
+    }
+
+    fn accepts_edit(&mut self, range: Range<usize>, text: &str) -> bool {
+        let TextMode::Exact { rejected } = &mut self.mode else {
+            return true;
+        };
+        if *rejected && range.is_empty() && text.is_empty() {
+            return false;
+        }
+        *rejected = self.content[..range.start]
+            .encode_utf16()
+            .chain(text.encode_utf16())
+            .chain(self.content[range.end..].encode_utf16())
+            .nth(self.character_limit)
+            .is_some();
+        !*rejected
+    }
+
     pub(super) fn with_undo_history(mut self) -> Self {
         self.edit_history = Some(EditHistory::default());
         self
@@ -227,6 +255,10 @@ impl MessageInput {
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text = text.into();
+        if !self.accepts_edit(0..self.content.len(), &text) {
+            cx.notify();
+            return;
+        }
         let text = if self.mode == TextMode::Json {
             json_line_separators(&text)
         } else {
@@ -603,6 +635,9 @@ impl MessageInput {
         let range = range
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selection());
+        if !self.accepts_edit(range.clone(), text) {
+            return;
+        }
         let escaped;
         let (text, selected) = if self.mode == TextMode::Json {
             let selected = selected.map(|selection| {
@@ -1226,10 +1261,10 @@ fn single_line(text: &str, limit: usize) -> String {
 }
 
 fn prepare_input(text: &str, limit: usize, mode: TextMode) -> String {
-    if mode == TextMode::PreserveWhitespace {
-        limit_text(text, limit)
-    } else {
-        single_line(text, limit)
+    match mode {
+        TextMode::PreserveWhitespace => limit_text(text, limit),
+        TextMode::Exact { .. } => text.to_owned(),
+        TextMode::SingleLine | TextMode::Json => single_line(text, limit),
     }
 }
 
