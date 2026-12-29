@@ -123,6 +123,7 @@ impl Workspace {
         }
         let local = self.local_batch(((*shown.change).clone(), (*shown.quick).clone()));
         self.home.route_quick = Some(local.quick.clone());
+        self.home.route_filter = Default::default();
         self.home.route_previous = Some(local.quick.clone());
         self.home.route_picks = Rc::new((*local.quick).clone());
         self.home.route_extra_count = 0;

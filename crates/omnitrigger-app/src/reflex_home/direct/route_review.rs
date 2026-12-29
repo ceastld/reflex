@@ -25,13 +25,43 @@ impl Workspace {
         (extra.rows.len(), change.quick_picks(extra).map(Rc::new))
     }
 
-    /// 预选只在当前窗口内生效。按布局切换总是从全量预选重新筛选。
     pub(super) fn quick_route_review(
         &mut self,
         change: &Rc<Change>,
         picks: &Rc<Picks>,
         layout: Option<Option<&str>>,
         cx: &mut Context<Self>,
+    ) {
+        if self.home.route_previous.is_none() && layout.is_some() {
+            return;
+        }
+        self.update_quick_filter(change, picks, cx, |filter, all| {
+            filter.select(change, all, layout)
+        });
+    }
+
+    pub(super) fn toggle_quick_group(
+        &mut self,
+        change: &Rc<Change>,
+        picks: &Rc<Picks>,
+        label: &str,
+        route: routes::Route,
+        cx: &mut Context<Self>,
+    ) {
+        if self.home.route_previous.is_none() {
+            return;
+        }
+        self.update_quick_filter(change, picks, cx, |filter, all| {
+            filter.toggle(change, all, label, route)
+        });
+    }
+
+    fn update_quick_filter(
+        &mut self,
+        change: &Rc<Change>,
+        picks: &Rc<Picks>,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut routes::QuickFilter, &Picks) -> bool,
     ) {
         if !self.current_route_snapshot(change, picks)
             || self.test_data
@@ -40,28 +70,29 @@ impl Workspace {
             || (self.home.wheel_batch.is_some() && self.active_local().is_none())
             || self.recording
             || self.legacy_close_requested
-            || (self.home.route_previous.is_none() && layout.is_some())
         {
             return;
         }
         let Some(all) = self.home.route_quick.as_deref() else {
             return;
         };
-        let next = match layout {
-            Some(process) => {
-                let Some(scoped) = change.quick_layout(all, process) else {
-                    return;
-                };
-                scoped
-            }
-            None => all.clone(),
+        let mut filter = self.home.route_filter.clone();
+        if !update(&mut filter, all) {
+            return;
+        }
+        let Some(next) = filter.picked(change, all) else {
+            return;
         };
+        if self.home.route_previous.is_none() || filter.layout() != self.home.route_filter.layout()
+        {
+            self.home.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        }
         self.home
             .route_previous
             .get_or_insert_with(|| picks.clone());
+        self.home.route_filter = filter;
         self.home.route_picks = Rc::new(next);
         self.home.notice = None;
-        self.home.scroll.set_offset(gpui::point(px(0.), px(0.)));
         cx.notify();
     }
 
@@ -82,6 +113,7 @@ impl Workspace {
         let Some(previous) = self.home.route_previous.take() else {
             return;
         };
+        self.home.route_filter = Default::default();
         // 即使返回了相同的选择，上一页仍在队列里的「保存」「放弃」也不能生效。
         self.home.route_picks = Rc::new(if restore {
             (*previous).clone()

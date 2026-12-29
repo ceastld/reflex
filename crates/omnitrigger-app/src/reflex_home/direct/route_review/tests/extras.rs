@@ -3,12 +3,14 @@ use routes::Route;
 use std::collections::BTreeSet;
 
 mod local;
+mod purposes;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
     Manual,
     ClearPage,
     Quick,
+    ByPurpose,
     Chrome,
     Continue,
 }
@@ -33,8 +35,8 @@ fn expected(before: &Wheels, case: Case) -> Wheels {
                 "网页收藏" if process == Some("Chrome.EXE") => Verb::SavePageLink,
                 "网页收藏" if !desktop => Verb::SaveSelectedLink,
                 "网页收藏" if case != Case::ClearPage => Verb::SaveTypedLink,
-                "云笔记" => Verb::OpenFavorites,
-                "设置菜单" => {
+                "云笔记" if case != Case::ByPurpose => Verb::OpenFavorites,
+                "设置菜单" if case != Case::ByPurpose => {
                     slot.action = ActionSpec::EditWheel {};
                     slot.label = "编辑轮盘".into();
                     continue;
@@ -313,6 +315,7 @@ impl Workspace {
             Case::Manual,
             Case::ClearPage,
             Case::Quick,
+            Case::ByPurpose,
             Case::Chrome,
             Case::Continue,
         ] {
@@ -327,6 +330,7 @@ impl Workspace {
                     self.pick_extra_routes(&change, case == Case::ClearPage, cx)
                 }
                 Case::Quick => self.check_quick_picks(&change, cx),
+                Case::ByPurpose => self.check_quick_purposes(&change, cx),
                 Case::Chrome | Case::Continue => {
                     self.quick_route_review(&change, &self.home.route_picks.clone(), None, cx);
                     self.quick_route_review(
@@ -345,19 +349,29 @@ impl Workspace {
             }
             let selected = self.home.route_picks.clone();
             let previous = self.home.route_previous.clone();
+            let filter = self.home.route_filter.clone();
             assert_eq!(
                 previous.is_some(),
-                matches!(case, Case::Quick | Case::Chrome | Case::Continue)
+                matches!(
+                    case,
+                    Case::Quick | Case::ByPurpose | Case::Chrome | Case::Continue
+                )
             );
             self.reload_home(cx);
             assert_eq!(self.home.route_picks, selected);
             assert_eq!(self.home.route_previous, previous);
+            assert_eq!(self.home.route_filter, filter);
             let loaded = self.home.draft.as_ref().unwrap();
             drop(self.home_review(loaded, cx));
             let current = loaded.routes.clone().unwrap();
+            if case == Case::ByPurpose {
+                self.check_refreshed_purposes(&current, cx);
+                assert_eq!(self.home.route_picks, selected);
+            }
             let picks = self.home.route_picks.clone();
             self.leave_quick_routes(&change, &picks, true, cx);
             self.quick_route_review(&change, &picks, None, cx);
+            self.toggle_quick_group(&change, &picks, "设置菜单", Route::EditWheel, cx);
             assert_eq!(self.home.route_previous, previous);
             self.show_route_extras(&change, &picks, cx);
             assert!(Rc::ptr_eq(&self.home.route_picks, &picks));
@@ -377,6 +391,7 @@ impl Workspace {
             self.browser_connector_ui.simulate_installed(false);
             assert!(reflex::pending(&path, false).unwrap().is_none());
             assert_eq!(*self.home.route_picks, Picks::default());
+            assert_eq!(self.home.route_filter, routes::QuickFilter::default());
             assert!(self.home.route_quick.is_none() && self.home.route_previous.is_none());
             assert_eq!(self.wheels, expected(&before, case));
             assert_eq!(Wheels::load(&path).unwrap(), self.wheels);
@@ -392,6 +407,9 @@ impl Workspace {
                 self.reload_home(cx);
             } else {
                 let undo = self.home.wheel_undo.clone().unwrap();
+                if case == Case::ByPurpose {
+                    self.check_deferred_purposes(cx);
+                }
                 self.undo_retirement(&undo, cx).unwrap();
             }
             assert!(self.home.route_quick.is_none() && self.home.route_previous.is_none());

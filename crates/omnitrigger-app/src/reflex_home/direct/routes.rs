@@ -16,6 +16,7 @@ mod batches;
 pub(in crate::reflex_home) use batches::{local_batches, remaining_batch};
 mod extras;
 mod quick;
+pub(in crate::reflex_home) use quick::QuickFilter;
 #[cfg(test)]
 pub(super) mod tests;
 

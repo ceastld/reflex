@@ -10,7 +10,7 @@ pub(super) enum Choice {
     ExtraGroup,
 }
 
-fn mark(count: usize, total: usize) -> Div {
+pub(super) fn mark(count: usize, total: usize) -> Div {
     let color = if count == 0 {
         theme::TEXT_DIM
     } else {

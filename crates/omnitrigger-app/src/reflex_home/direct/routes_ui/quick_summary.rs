@@ -140,56 +140,117 @@ fn groups<'a>(selected: &[&'a routes::Row]) -> Vec<Group<'a>> {
     groups
 }
 
-pub(super) fn summary(selected: &[&routes::Row]) -> Div {
-    let layouts = selected
-        .iter()
-        .map(|row| row.process.as_deref())
-        .collect::<std::collections::BTreeSet<_>>()
-        .len();
-    div()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .children(groups(selected).into_iter().enumerate().map(|(i, group)| {
-            div()
-                .id(("route-quick-summary", i))
-                .h(px(28.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .border_t_1()
-                .border_color(theme::rgb(theme::DIVIDER))
-                .tooltip(theme::text_tooltip(group.tooltip().into()))
-                .child(
-                    detail_line(format!("{} 格", group.count), theme::ACCENT)
+impl Workspace {
+    pub(super) fn quick_summary(
+        &self,
+        change: &Rc<routes::Change>,
+        visible: &[&routes::Row],
+        selected: &[&routes::Row],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let layouts = visible
+            .iter()
+            .map(|row| row.process.as_deref())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let chosen = groups(selected);
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .children(groups(visible).into_iter().enumerate().map(|(i, group)| {
+                let picked = chosen
+                    .iter()
+                    .find(|g| g.label == group.label && g.route == group.route);
+                let count = picked.map_or(0, |g| g.count);
+                let amount = if count == group.count {
+                    format!("{count} 格")
+                } else if count == 0 {
+                    "保留".into()
+                } else {
+                    format!("{count}/{}", group.count)
+                };
+                let hint = match picked {
+                    None => format!(
+                        "保留原动作，点击重新勾选这 {} 格。\n{}",
+                        group.count,
+                        group.tooltip()
+                    ),
+                    Some(p) if count < group.count => format!(
+                        "点击勾选本组全部 {} 格。当前仅替换以下格子。\n{}",
+                        group.count,
+                        p.tooltip()
+                    ),
+                    Some(_) => format!("点击取消勾选，保留本组原动作。\n{}", group.tooltip()),
+                };
+                let draft = change.clone();
+                let picks = self.home.route_picks.clone();
+                let label = group.label.to_owned();
+                let route = group.route;
+                div()
+                    .id(("route-quick-summary", i))
+                    .h(px(31.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .px(px(3.))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme::rgb(theme::SURFACE_HI)))
+                    .border_t_1()
+                    .border_color(theme::rgb(theme::DIVIDER))
+                    .tooltip(theme::text_tooltip(hint.into()))
+                    .child(picker::mark(count, group.count))
+                    .child(
+                        detail_line(
+                            amount,
+                            if count == 0 {
+                                theme::TEXT_MUTED
+                            } else {
+                                theme::ACCENT
+                            },
+                        )
                         .flex_none()
-                        .w(px(38.)),
-                )
-                .child(
-                    detail_line(group.label.to_owned(), theme::TEXT_SOFT)
-                        .w(px(72.))
-                        .truncate(),
-                )
-                .child(detail_line("→", theme::TEXT_MUTED).flex_none())
-                .child(
-                    detail_line(group.target(), theme::TEXT)
+                        .w(px(34.)),
+                    )
+                    .child(
+                        detail_line(group.label.to_owned(), theme::TEXT_SOFT)
+                            .w(px(72.))
+                            .truncate(),
+                    )
+                    .child(detail_line("→", theme::TEXT_MUTED).flex_none())
+                    .child(
+                        detail_line(
+                            group.target(),
+                            if count > 0 {
+                                theme::TEXT
+                            } else {
+                                theme::TEXT_MUTED
+                            },
+                        )
                         .font_weight(FontWeight::SEMIBOLD)
                         .w(px(132.))
                         .truncate(),
-                )
-                .child(
-                    detail_line(purpose(group.route).1, theme::TEXT_SOFT)
-                        .w(px(236.))
-                        .truncate(),
-                )
-                .child(
-                    detail_line(group.layout_summary(layouts), theme::TEXT_MUTED)
+                    )
+                    .child(
+                        detail_line(purpose(group.route).1, theme::TEXT_SOFT)
+                            .w(px(236.))
+                            .truncate(),
+                    )
+                    .child(
+                        detail_line(
+                            picked.unwrap_or(&group).layout_summary(layouts),
+                            theme::TEXT_MUTED,
+                        )
                         .flex_1()
                         .min_w_0()
                         .truncate(),
-                )
-        }))
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_quick_group(&draft, &picks, &label, route, cx);
+                    }))
+            }))
+    }
 }
 
 #[cfg(test)]

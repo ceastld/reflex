@@ -20,6 +20,8 @@ pub(super) struct Home {
     route_previous: Option<std::rc::Rc<routes::Picks>>,
     // 载入时生成可直连的组合和补选数量，避免逐帧扫描轮盘。
     route_quick: Option<std::rc::Rc<routes::Picks>>,
+    // 快选页的显示范围和临时取消项。切换应用后仍可回到之前的勾选。
+    route_filter: routes::QuickFilter,
     route_extra_count: usize,
     // 仅在内存中保留可直接核对的轮盘和上一批尚未处理的原格。
     local_routes: Vec<std::rc::Rc<direct::Local>>,
@@ -56,6 +58,7 @@ impl Home {
             route_picks: Default::default(),
             route_previous: None,
             route_quick: None,
+            route_filter: Default::default(),
             route_extra_count: 0,
             local_routes: Vec::new(),
             route_continue: None,
@@ -184,6 +187,9 @@ impl Workspace {
             self.home.notice = Some("可直连的格子发生变化，请重新核对。".into());
         }
         self.home.route_extra_count = count;
+        if self.home.route_previous.is_none() {
+            self.home.route_filter = Default::default();
+        }
         self.home.route_quick = quick;
         self.home.draft = next;
         self.refresh_local_routes();

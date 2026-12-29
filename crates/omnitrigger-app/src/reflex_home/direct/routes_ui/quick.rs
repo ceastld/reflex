@@ -6,10 +6,13 @@ impl Workspace {
         &self,
         change: &Rc<routes::Change>,
         all: &routes::Picks,
-        selected: &[&routes::Row],
         cx: &mut Context<Self>,
     ) -> Div {
         let rows = all.all_selected(&change.rows);
+        let mut filter = self.home.route_filter.clone();
+        filter.select(change, all, None);
+        let checked = filter.picked(change, all).unwrap_or_default();
+        let remaining = checked.all_selected(&change.rows);
         let mut counts = BTreeMap::new();
         for row in &rows {
             *counts.entry(row.process.as_deref()).or_insert(0usize) += 1;
@@ -28,27 +31,31 @@ impl Workspace {
         );
         for (index, (layout, count)) in options.enumerate() {
             let name = layout.map_or("全部", routes::layout_name);
-            let current = match layout {
-                None => selected.len() == rows.len(),
-                Some(process) => {
-                    (single || selected.len() < rows.len())
-                        && selected.iter().all(|r| r.process.as_deref() == process)
-                }
-            };
+            let current = single || layout == self.home.route_filter.layout();
+            let chosen = remaining
+                .iter()
+                .filter(|r| layout.is_none_or(|p| r.process.as_deref() == p))
+                .count();
             let draft = change.clone();
             let picks = self.home.route_picks.clone();
             let layout = layout.map(|process| process.map(str::to_owned));
-            let hint = if layout.is_some() {
-                format!("只选「{name}」的 {count} 格，其他布局保持原样。")
-            } else {
-                format!("选中原方案涉及的布局中可预选的 {count} 格。")
-            };
+            let hint = format!("「{name}」已勾选 {chosen}/{count} 格。切换范围会保留勾选，确认时只替换当前范围内勾选的格子。");
             let chip = small(button(
                 ("quick-scope", index),
-                format!("{name}  {count}"),
+                name.to_owned(),
                 Tone::Secondary,
                 true,
             ))
+            // 给计数保留固定空间，防止取消勾选后分组换行，把下一行推到指针下。
+            .gap(px(4.))
+            .px(px(7.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(if count > 9 { 38. } else { 22. }))
+                    .text_right()
+                    .child(format!("{chosen}/{count}")),
+            )
             .max_w(px(216.))
             .truncate()
             .when(current, |el| {
@@ -73,6 +80,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let picks = self.home.route_picks.clone();
+        let Some(scoped) = self.home.route_filter.scoped(change, all) else {
+            return detail_line("可选布局已变化，请刷新后重新核对。", theme::DANGER);
+        };
+        let rows = change.effective_rows(&scoped);
+        let visible = scoped.all_selected(&rows);
         let problem = self.check_route_review(change).err();
         let ready = problem.is_none();
         let mut actions = div().flex().flex_wrap().items_center().gap(px(8.));
@@ -106,7 +118,11 @@ impl Workspace {
         let draft = change.clone();
         let save = button(
             "quick-confirm",
-            format!("确认替换 {} 格", selected.len()),
+            if selected.is_empty() {
+                "确认替换".into()
+            } else {
+                format!("确认替换 {} 格", selected.len())
+            },
             Tone::Primary,
             ready,
         )
@@ -137,9 +153,12 @@ impl Workspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("核对直连 · {}", change.before.name)),
                     )
-                    .child(detail_line("尚未保存", theme::ACCENT)),
+                    .child(detail_line(
+                        format!("已选 {}/{} 格 · 尚未保存", selected.len(), visible.len()),
+                        theme::ACCENT,
+                    )),
             )
-            .child(self.quick_layouts(change, all, selected, cx))
+            .child(self.quick_layouts(change, all, cx))
             .when_some(remaining::summary(change, selected), |el, text| {
                 el.child(
                     div()
@@ -149,12 +168,12 @@ impl Workspace {
                         .gap(px(8.))
                         .child(detail_line(text, theme::TEXT_SOFT))
                         .child(div().flex_1())
-                        .child(detail_line("悬停查看布局和方位", theme::TEXT_MUTED)),
+                        .child(detail_line("按行勾选 · 悬停查看方位", theme::TEXT_MUTED)),
                 )
             })
-            .child(quick_summary::summary(selected))
+            .child(self.quick_summary(change, &visible, selected, cx))
             .child(detail_line(
-                "只原位替换上列格子，快捷键不变。未选的格子保持原样，可回到「我的操作」继续核对。",
+                "只替换当前范围内勾选的格子，快捷键不变。其余格子保留原动作，可稍后继续核对。",
                 theme::TEXT_SOFT,
             ))
             .when(self.home.wheel_undo.is_some(), |el| {

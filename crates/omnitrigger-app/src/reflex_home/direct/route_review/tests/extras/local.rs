@@ -23,6 +23,38 @@ fn remaining(view: &Workspace, chrome: &Wheels) -> Rc<Local> {
 }
 
 impl Workspace {
+    pub(super) fn check_deferred_purposes(&mut self, cx: &mut Context<Self>) {
+        let next = self.home.route_continue.clone().unwrap();
+        assert_eq!(next.change.before, self.wheels.wheels[0]);
+        let change = open(self, &next, cx);
+        let active = self.home.route_picks.clone();
+        let effective = change.effective_rows(&active);
+        let rows = active.all_selected(&effective);
+        assert_eq!(routes::Row::counts(rows.iter().copied()), (10, 0, 0));
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.route == Route::EditWheel)
+                .count(),
+            6
+        );
+        self.toggle_quick_group(
+            &change,
+            &active,
+            "云笔记",
+            Route::EaClip(Verb::OpenFavorites),
+            cx,
+        );
+        let edits = self.home.route_picks.clone();
+        let rows = edits.all_selected(&effective);
+        assert_eq!(rows.len(), 6);
+        assert!(rows.iter().all(|row| row.route == Route::EditWheel));
+        let plugin = self.plugin_settings_error.replace("插件未就绪".into());
+        self.check_route_review(&change).unwrap();
+        self.plugin_settings_error = plugin;
+        self.leave_quick_routes(&change, &edits, true, cx);
+        assert!(self.home.wheel_batch.is_none());
+    }
+
     pub(super) fn check_local_after_chrome(&mut self, before: &Wheels, cx: &mut Context<Self>) {
         let path = settings::path();
         assert!(path.starts_with(std::env::temp_dir()));
