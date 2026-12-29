@@ -22,6 +22,8 @@ pub(super) struct Home {
     route_quick: Option<std::rc::Rc<routes::Picks>>,
     // 快选页的显示范围和临时取消项。切换应用后仍可回到之前的勾选。
     route_filter: routes::QuickFilter,
+    // 清空旧设置入口只能由单独的核对页提交，不能跨刷新复用。
+    settings_cleanup: Option<std::rc::Rc<routes::SettingsCleanup>>,
     route_extra_count: usize,
     // 仅在内存中保留可直接核对的轮盘和上一批尚未处理的原格。
     local_routes: Vec<std::rc::Rc<direct::Local>>,
@@ -59,6 +61,7 @@ impl Home {
             route_previous: None,
             route_quick: None,
             route_filter: Default::default(),
+            settings_cleanup: None,
             route_extra_count: 0,
             local_routes: Vec::new(),
             route_continue: None,
@@ -154,6 +157,7 @@ impl Workspace {
 
     pub(super) fn reload_home(&mut self, cx: &mut Context<Self>) {
         self.finish_trial();
+        self.home.settings_cleanup = None;
         self.home.wheel_batch = None;
         self.home.scroll.set_offset(point(px(0.), px(0.)));
         self.home.expanded = false;

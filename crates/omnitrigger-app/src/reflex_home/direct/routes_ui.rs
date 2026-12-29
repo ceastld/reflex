@@ -10,6 +10,7 @@ use crate::{
 use gpui::FontWeight;
 use std::collections::BTreeMap;
 
+mod cleanup;
 mod extras;
 mod picker;
 mod quick;
@@ -35,11 +36,15 @@ fn confirmation((replaced, added, cleared): (usize, usize, usize)) -> (String, T
 }
 
 impl routes::Row {
-    fn route_cell(&self) -> Div {
+    fn route_position(&self) -> String {
         let p = self.position;
         let ring = RING_NAMES[usize::from(p.ring)];
         let direction = direction_name(p.sector, (p.sectors, p.half_step));
-        let position = format!("{ring}{direction} {}/{}", p.sector + 1, p.sectors);
+        format!("{ring}{direction} {}/{}", p.sector + 1, p.sectors)
+    }
+
+    fn route_cell(&self) -> Div {
+        let position = self.route_position();
         if self.route.clears() {
             let reason = if self.route == Route::ClearDesktopPage {
                 "桌面没有当前网页可收藏。"
@@ -403,6 +408,9 @@ impl Workspace {
         let rows = change.effective_rows(&self.home.route_picks);
         let picks = &self.home.route_picks;
         let selected = picks.all_selected(&rows);
+        if let Some(cleanup) = &self.home.settings_cleanup {
+            return self.settings_cleanup_card(change, cleanup, &selected, cx);
+        }
         if let Some(all) = self
             .home
             .route_quick

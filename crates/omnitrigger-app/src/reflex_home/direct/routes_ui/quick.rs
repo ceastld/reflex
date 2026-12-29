@@ -115,6 +115,21 @@ impl Workspace {
                 })),
             );
         }
+        if routes::SettingsCleanup::new(change, &picks).is_some() {
+            let draft = change.clone();
+            let shown = picks.clone();
+            actions = actions.child(
+                button(
+                    "quick-settings-cleanup",
+                    "清空设置菜单…",
+                    Tone::Secondary,
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_settings_cleanup(&draft, &shown, cx);
+                })),
+            );
+        }
         let draft = change.clone();
         let save = button(
             "quick-confirm",

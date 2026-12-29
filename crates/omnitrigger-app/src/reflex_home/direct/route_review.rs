@@ -2,6 +2,8 @@
 use super::*;
 use routes::{Change, Picks};
 
+mod cleanup;
+
 #[cfg(test)]
 mod tests;
 
@@ -11,7 +13,8 @@ impl Workspace {
     }
 
     fn current_route_snapshot(&self, change: &Rc<Change>, picks: &Rc<Picks>) -> bool {
-        Rc::ptr_eq(picks, &self.home.route_picks)
+        self.home.settings_cleanup.is_none()
+            && Rc::ptr_eq(picks, &self.home.route_picks)
             && self
                 .active_routes()
                 .is_some_and(|current| Rc::ptr_eq(current, change))
@@ -303,6 +306,10 @@ impl Workspace {
     }
 
     pub(super) fn check_route_review(&self, change: &Change) -> Result<(), String> {
+        self.checked_route_picks(change).map(|_| ())
+    }
+
+    fn checked_route_picks(&self, change: &Change) -> Result<Rc<Picks>, String> {
         if self.test_data || self.legacy_close_requested || self.wheels_error.is_some() {
             return Err("请在可用的日常轮盘中核对这份方案。".into());
         }
@@ -324,8 +331,8 @@ impl Workspace {
         }) {
             return Err("当前布局或呼出组合已变化，请刷新后重新核对。".into());
         }
-        let picks = &self.home.route_picks;
-        let rows = change.effective_rows(picks);
+        let picks = self.reviewed_picks(change)?;
+        let rows = change.effective_rows(&picks);
         let selected = picks.all_selected(&rows);
         if selected.is_empty() {
             return Err("请至少选择一格。".into());
@@ -334,6 +341,10 @@ impl Workspace {
             return Err("一次最多调整 32 格，请减少勾选。".into());
         }
         for row in selected {
+            // 这些临时的编辑目标仅用于复核原格身份，最终不会写入编辑动作。
+            if self.home.settings_cleanup.is_some() && row.route == routes::Route::EditWheel {
+                continue;
+            }
             if let Some(reason) = row
                 .route
                 .action()
@@ -346,7 +357,7 @@ impl Workspace {
                 ));
             }
         }
-        Ok(())
+        Ok(picks)
     }
 
     fn close_route_review(
@@ -364,13 +375,16 @@ impl Workspace {
         }
         let draft = self.home.draft.as_ref();
         if !save {
+            if self.home.settings_cleanup.is_some() {
+                return Err("请先返回直连核对页。".into());
+            }
             if let Some(draft) = draft {
                 settings::reflex::discard(&path, Some(draft))?;
             }
             self.reload_home(cx);
             return Ok(());
         }
-        self.check_route_review(change)?;
+        let picks = self.checked_route_picks(change)?;
         if self.has_wheel_editor_draft(cx) {
             return Err("请先完成或取消未保存的轮盘编辑。".into());
         }
@@ -388,16 +402,34 @@ impl Workspace {
         let quick = self.home.route_quick.clone();
         // 原方案负责版本检查。原行与另选行共同复核，一次写入，共用同一条撤销记录。
         let change = change.picked(
-            &self.home.route_picks,
+            &picks,
             self.triggers.bindings(),
             self.excluded_applications.saved(),
         )?;
-        let counts = change.counts();
-        self.commit_history_change(&change.before, &change.after, counts, cx)?;
+        let (after, counts) = if let Some(cleanup) = &self.home.settings_cleanup {
+            let after = cleanup.apply(&change)?;
+            let cleared = cleanup.selected.len();
+            (
+                after,
+                (
+                    change
+                        .rows
+                        .len()
+                        .checked_sub(cleared)
+                        .ok_or("清空数量已变化。")?,
+                    0,
+                    cleared,
+                ),
+            )
+        } else {
+            let counts = change.counts();
+            (change.after, counts)
+        };
+        self.commit_history_change(&change.before, &after, counts, cx)?;
         drop(local_lock);
         let warning = locked.and_then(|guard| guard.finish());
         self.home.route_continue =
-            quick.and_then(|picks| self.remaining_routes(&previous, &picks, &change.after));
+            quick.and_then(|picks| self.remaining_routes(&previous, &picks, &after));
         self.reload_home(cx);
         self.home.notice = Some(warning.unwrap_or_else(|| {
             if counts.2 > 0 {

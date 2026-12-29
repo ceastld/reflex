@@ -1,6 +1,10 @@
 use super::*;
 
-fn open(view: &mut Workspace, entry: &Rc<Local>, cx: &mut Context<Workspace>) -> Rc<Change> {
+pub(super) fn open(
+    view: &mut Workspace,
+    entry: &Rc<Local>,
+    cx: &mut Context<Workspace>,
+) -> Rc<Change> {
     view.open_local_routes(entry, cx);
     let Some(Review::Local(active)) = &view.home.wheel_batch else {
         panic!("未打开本机轮盘核对页");
@@ -13,11 +17,11 @@ fn open(view: &mut Workspace, entry: &Rc<Local>, cx: &mut Context<Workspace>) ->
     active.change.clone()
 }
 
-fn remaining(view: &Workspace, chrome: &Wheels) -> Rc<Local> {
+pub(super) fn remaining(view: &Workspace, source: &Wheels) -> Rc<Local> {
     view.home
         .local_routes
         .iter()
-        .find(|entry| entry.change.before == chrome.wheels[0])
+        .find(|entry| entry.change.before == source.wheels[0])
         .cloned()
         .expect("刷新后仍可从首页打开剩余入口")
 }

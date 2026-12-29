@@ -127,17 +127,38 @@ fn groups<'a>(selected: &[&'a routes::Row]) -> Vec<Group<'a>> {
                 groups.last_mut().unwrap()
             }
         };
-        let p = row.position;
-        let ring = RING_NAMES[usize::from(p.ring)];
-        let direction = direction_name(p.sector, (p.sectors, p.half_step));
         group.count += 1;
         group
             .layouts
             .entry(row.process.as_deref())
             .or_default()
-            .push(format!("{ring}{direction} {}/{}", p.sector + 1, p.sectors));
+            .push(row.route_position());
     }
     groups
+}
+
+pub(super) fn other_replacements(others: &[&routes::Row]) -> Div {
+    div().flex().flex_col().gap(px(4.)).pl(px(26.)).children(
+        groups(others).into_iter().enumerate().map(|(i, group)| {
+            div()
+                .id(("cleanup-other", i))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .tooltip(theme::text_tooltip(group.tooltip().into()))
+                .child(detail_line(format!("{} 格", group.count), theme::ACCENT).w(px(40.)))
+                .child(
+                    detail_line(format!("{} → {}", group.label, group.target()), theme::TEXT)
+                        .w(px(250.))
+                        .truncate(),
+                )
+                .child(
+                    detail_line(purpose(group.route).1, theme::TEXT_SOFT)
+                        .min_w_0()
+                        .flex_1(),
+                )
+        }),
+    )
 }
 
 impl Workspace {

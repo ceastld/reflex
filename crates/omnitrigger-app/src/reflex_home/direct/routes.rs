@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 mod batches;
 pub(in crate::reflex_home) use batches::{local_batches, remaining_batch};
+mod cleanup;
+pub(in crate::reflex_home) use cleanup::SettingsCleanup;
 mod extras;
 mod quick;
 pub(in crate::reflex_home) use quick::QuickFilter;

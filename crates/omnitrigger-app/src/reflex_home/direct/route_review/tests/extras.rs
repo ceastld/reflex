@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 mod local;
 mod purposes;
+mod settings_cleanup;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
@@ -418,6 +419,7 @@ impl Workspace {
             assert_eq!(std::fs::read(&path).unwrap(), bindings);
             assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
         }
+        self.check_settings_cleanup_flow(&before, &request, cx);
         original
             .save_changes(&path, &before, &self.wheel_scenes)
             .unwrap();
