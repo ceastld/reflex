@@ -489,6 +489,9 @@ impl Workspace {
                     ),
             )
         })
+        .when(!self.test_data, |card| {
+            card.child(self.wheel_policy_control(cx))
+        })
     }
 }
 
@@ -780,6 +783,7 @@ fn isolated_extension_ui() {
                     );
                     assert_eq!(v.triggers.bindings(), before.as_slice());
                     assert!(!v.executor.is_plugin_running(ID));
+                    v.check_wheel_policy_ui(cx);
                     v.test_data = true;
                 })
                 .unwrap();

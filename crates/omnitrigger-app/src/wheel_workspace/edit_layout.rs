@@ -11,6 +11,13 @@ struct Destination {
     cell: (u8, u8),
 }
 
+#[derive(Clone, Copy)]
+struct LocalEdit<'a> {
+    original: &'a (WheelSlotKey, WheelSlot),
+    bindings: &'a [crate::settings::Binding],
+    excluded: &'a omnitrigger_core::ExcludedApplications,
+}
+
 fn destination(
     wheels: &Wheels,
     scenes: &CompiledScenes,
@@ -18,6 +25,7 @@ fn destination(
     id: u64,
     name: &str,
     entry: &WheelSlot,
+    local: Option<LocalEdit<'_>>,
 ) -> Option<Destination> {
     let mut keys = ids
         .iter()
@@ -38,14 +46,30 @@ fn destination(
         Some(process) => &wheel.override_for_process(Some(process))?.slots,
     };
     let source = slots.get(key.source_index)?;
-    // resolve_for_target 清空了展示格的场景名，所属场景只能从原始槽位取得。
-    if source.action != entry.action || source.position != entry.position {
+    if source.position != entry.position {
         return None;
     }
-    if let Some(scene) = &source.scene {
-        scene_scope(scenes, scene).ok()?;
+    if let Some(local) = local {
+        // 展示时可临时改名。原格和当前投影都须逐项一致，禁止从场景格进入。
+        let (original_key, original) = local.original;
+        if key != original_key || source != original || source.scene.is_some() {
+            return None;
+        }
+        let actions =
+            crate::reflex_home::routes::wheel_local_actions(wheel, local.bindings, local.excluded);
+        if actions.get(key) != Some(entry) {
+            return None;
+        }
+    } else {
+        if source.action != entry.action || source.label != entry.label {
+            return None;
+        }
+        // resolve_for_target 清空了展示格的场景名，所属场景只能从原始槽位取得。
+        if let Some(scene) = &source.scene {
+            scene_scope(scenes, scene).ok()?;
+        }
     }
-    let (scope, cell) = wheel_slot_view_location(wheel, key, &entry.label, scenes)?;
+    let (scope, cell) = wheel_slot_view_location(wheel, key, &source.label, scenes)?;
     Some(Destination {
         wheel_id: wheel.id.clone(),
         scope,
@@ -117,6 +141,7 @@ impl Workspace {
         id: u64,
         name: &str,
         entry: &WheelSlot,
+        local_source: Option<&(WheelSlotKey, WheelSlot)>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         if self.recording
@@ -126,6 +151,9 @@ impl Workspace {
         {
             return Err("当前无法编辑轮盘。");
         }
+        if local_source.is_some() && !self.wheel_quicker_disabled() {
+            return Err("轮盘设置已变化，请重新呼出。");
+        }
         let target = destination(
             &self.wheels,
             &self.wheel_scenes,
@@ -133,6 +161,11 @@ impl Workspace {
             id,
             name,
             entry,
+            local_source.map(|original| LocalEdit {
+                original,
+                bindings: self.triggers.bindings(),
+                excluded: self.excluded_applications.saved(),
+            }),
         )
         .ok_or("原轮盘格已变化，请重新呼出。")?;
         if self.has_wheel_draft(cx) {
@@ -153,9 +186,10 @@ impl Workspace {
         id: u64,
         name: &str,
         entry: &WheelSlot,
+        local_source: Option<&(WheelSlotKey, WheelSlot)>,
         cx: &mut Context<Self>,
     ) {
-        let result = self.locate_invoking_layout(id, name, entry, cx);
+        let result = self.locate_invoking_layout(id, name, entry, local_source, cx);
         let _ = self
             .main_window
             .update(cx, |_, window, _| crate::reveal_workspace_window(window));

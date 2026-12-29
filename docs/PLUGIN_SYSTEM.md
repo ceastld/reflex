@@ -68,6 +68,8 @@ Reflex 核对原窗口、焦点和按键状态，阻止已识别的终端和密�
 
 `installedVersion` 来自本机安装清单。`runningHost` 描述实际监听进程，包含 `kind`（标准安装 `installed` 或已登记开发实例 `registeredDev`）、运行版本 `version` 和 `runtime`（`gpui+rust` 或 `tauri+rust`）。运行版本可能与安装版本不同。宿主已就绪但版本或运行时无法核实时，`runningHost` 为 `null`。
 
+在日常档的「扩展 → EaClip」可以[停用轮盘中的 Quicker](RADIAL_WHEELS.md#在轮盘停用-quicker)。`--check-eaclip` 会在 `wheelQuickerPolicy` 单列开关 `disabled`、按用途汇总的候选数 `replacements`、无法替换的直接调用数 `blocked` 和原本已停用的格数 `alreadyDisabled`。这些数量统计全部已保存轮盘，不代表当前窗口能使用的格数，也不计入已保存的直连数量。
+
 ### 聚合搜索改用日常 EaClip
 
 在「我的操作」中可以核对旧独立副本的聚合搜索命令。先处理已有方案并留空需求输入框，点对应组合旁的「核对直连…」。确认页会列出原版本、组合和适用范围。点「确认保存」后，只有这条绑定的动作改为 `search-toggle`，旧程序和数据均保留。可用「撤销上次更改」核对并恢复原命令。

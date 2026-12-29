@@ -9,6 +9,7 @@ mod edit_layout;
 pub(super) mod history;
 pub(super) mod layout_copy;
 mod legacy_feedback;
+pub(super) mod local_mode;
 pub(crate) mod reopen;
 pub(super) mod replacements;
 mod trial;
@@ -129,6 +130,7 @@ fn remap_wheel_runtime_ids(old: &Wheels, new: &Wheels, ids: &mut HashMap<WheelSl
 #[derive(Clone)]
 pub(super) struct ActiveWheel {
     trial: Option<trial::TrialView>,
+    local: Option<local_mode::Projection>,
     definition: WheelDefinition,
     application: Option<String>,
     runtime_ids: Vec<u64>,
@@ -184,6 +186,7 @@ impl ActiveWheel {
             && chrome_links::file_layout(process, context.role);
         Ok(Self {
             trial: None,
+            local: None,
             definition,
             application,
             runtime_ids,
@@ -193,6 +196,9 @@ impl ActiveWheel {
     }
 
     fn target_error(&self, slot: &WheelSlot) -> Option<&'static str> {
+        if let Some(reason) = self.local.as_ref().and_then(|policy| policy.blocked(slot)) {
+            return Some(reason);
+        }
         if !self.file_selection && chrome_links::needs_file_selection(&slot.action) {
             return Some(chrome_links::FILES_ONLY);
         }
@@ -2065,6 +2071,8 @@ impl Workspace {
                 self.show_toast(Vec::new(), reason, HitSource::Wheel, cx);
                 return;
             }
+        } else {
+            self.apply_local_wheel(&mut wheel, &definition, process.as_deref(), context);
         }
         let allowed = wheel.trial.as_ref().map(|t| t.enabled.clone());
         let wheel_size = crate::radial_wheel::wheel_size(&wheel.definition);
@@ -2387,10 +2395,20 @@ impl Workspace {
                 );
                 if let Some(index) = selected {
                     match drag.wheel.selection(index) {
-                        Ok((id, name, entry)) => {
-                            self.execute_wheel_entry(id, name, entry, drag.target, cx)
+                        Ok((id, name, entry)) => self.execute_wheel_entry(
+                            id,
+                            name,
+                            entry,
+                            drag.wheel.local_source(id),
+                            drag.target,
+                            cx,
+                        ),
+                        Err(reason) => {
+                            self.error = Some(reason.into());
+                            if drag.wheel.local.is_some() {
+                                self.show_toast(Vec::new(), reason.into(), HitSource::Wheel, cx);
+                            }
                         }
-                        Err(reason) => self.error = Some(reason.into()),
                     }
                 } else {
                     self.status = "已回到起点，取消轮盘。".into();
@@ -2405,9 +2423,15 @@ impl Workspace {
         id: u64,
         wheel_name: String,
         entry: WheelSlot,
+        local_source: Option<&(WheelSlotKey, WheelSlot)>,
         target: omnitrigger_windows::ShortcutTarget,
         cx: &mut Context<Self>,
     ) {
+        if let Some(reason) = self.wheel_action_issue(id, &entry, local_source) {
+            self.error = Some(reason.into());
+            self.show_toast(Vec::new(), reason.into(), HitSource::Wheel, cx);
+            return;
+        }
         let cell = self.history_cell(id, &wheel_name, &entry);
         let label = format!("{wheel_name} · {}", entry.label);
         if let Some(reason) = self.action_unavailable_reason(&entry.action) {
@@ -2436,7 +2460,7 @@ impl Workspace {
             return;
         }
         if matches!(entry.action, ActionSpec::EditWheel {}) {
-            self.edit_invoking_layout(id, &wheel_name, &entry, cx);
+            self.edit_invoking_layout(id, &wheel_name, &entry, local_source, cx);
             return;
         }
         if matches!(entry.action, ActionSpec::Notification) {
@@ -2490,10 +2514,11 @@ impl Workspace {
                     let target = self.wheel_target;
                     let target_unchanged = target.is_some()
                         && omnitrigger_windows::capture_shortcut_target().ok() == target;
-                    let selected = self
-                        .active_wheel
-                        .as_ref()
-                        .map(|wheel| wheel.click_selection(self, target, slot, reopen_list));
+                    let selected = self.active_wheel.as_ref().map(|wheel| {
+                        wheel.click_selection(self, target, slot, reopen_list).map(
+                            |(id, name, entry)| (id, name, entry, wheel.local_source(id).cloned()),
+                        )
+                    });
                     let trial = self
                         .active_wheel
                         .as_ref()
@@ -2505,9 +2530,14 @@ impl Workspace {
                     }
                     if let (Some(selected), Some(target)) = (selected, target) {
                         match selected {
-                            Ok((id, name, entry)) => {
-                                self.execute_wheel_entry(id, name, entry, target, cx)
-                            }
+                            Ok((id, name, entry, original)) => self.execute_wheel_entry(
+                                id,
+                                name,
+                                entry,
+                                original.as_ref(),
+                                target,
+                                cx,
+                            ),
                             Err(reason) if trial => {
                                 self.show_toast(Vec::new(), reason.into(), HitSource::Wheel, cx)
                             }

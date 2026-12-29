@@ -221,6 +221,12 @@ struct PluginSettings {
     eaclip_enabled: bool,
     #[serde(
         default,
+        rename = "wheelQuickerDisabled",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    wheel_quicker_disabled: bool,
+    #[serde(
+        default,
         rename = "skydiveEnabled",
         skip_serializing_if = "std::ops::Not::not"
     )]
@@ -259,6 +265,7 @@ impl Plugins {
                 version: 1,
                 inspector_enabled: false,
                 eaclip_enabled: false,
+                wheel_quicker_disabled: false,
                 skydive_enabled: false,
                 legacy: None,
                 raishot: RaiShotSettings {
@@ -421,6 +428,26 @@ impl Plugins {
                 manifest_sha256: None,
             })
             .manifest_sha256 = Some(digest);
+    }
+
+    pub(crate) fn wheel_quicker_disabled(&self) -> bool {
+        self.settings.wheel_quicker_disabled
+    }
+
+    pub(crate) fn set_wheel_quicker_disabled(
+        &self,
+        config: &Path,
+        disabled: bool,
+    ) -> Result<Self, PluginError> {
+        Self::edit_settings(config, |latest| {
+            if self.wheel_quicker_disabled() != latest.wheel_quicker_disabled() {
+                return Err(PluginError::Settings(
+                    "轮盘中的 Quicker 设置已改变，请刷新后重试。".into(),
+                ));
+            }
+            latest.settings.wheel_quicker_disabled = disabled;
+            Ok(())
+        })
     }
 
     pub fn eaclip_enabled(&self) -> bool {
@@ -1448,11 +1475,80 @@ mod tests {
     }
 
     #[test]
+    fn wheel_quicker_setting_is_optional_and_strictly_boolean() {
+        let legacy = serde_json::json!({
+            "version": 1, "raishot": {"enabled": true, "cliPath": ""}
+        });
+        let mut document = legacy.clone();
+        document["wheelQuickerDisabled"] = false.into();
+        for input in [&legacy, &document] {
+            let settings = decode_settings(&input.to_string()).unwrap();
+            assert!(!settings.wheel_quicker_disabled);
+            assert_eq!(serde_json::to_value(settings).unwrap(), legacy);
+        }
+        for invalid in [
+            serde_json::json!("false"),
+            serde_json::json!(1),
+            serde_json::Value::Null,
+        ] {
+            document["wheelQuickerDisabled"] = invalid;
+            assert!(decode_settings(&document.to_string()).is_err());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wheel_quicker_edits_lock_and_merge_only_the_expected_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("bindings.json");
+        let path = dir.path().join("plugins.json");
+        let stale = Plugins::load(&config).unwrap();
+        assert!(!stale.wheel_quicker_disabled());
+        let mut latest = serde_json::json!({
+            "version": 1, "raishot": {"enabled": false, "cliPath": "旧路径"},
+            "legacy": {"enabled": true, "manifest_sha256": "a".repeat(64)}
+        });
+        std::fs::write(&path, latest.to_string()).unwrap();
+        let disabled = stale.set_wheel_quicker_disabled(&config, true).unwrap();
+        assert!(disabled.wheel_quicker_disabled());
+        assert!(Plugins::load(&config).unwrap().wheel_quicker_disabled());
+        latest["wheelQuickerDisabled"] = true.into();
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&before).unwrap(),
+            latest
+        );
+        assert!(stale.set_wheel_quicker_disabled(&config, false).is_err());
+        let guard = crate::legacy_upgrade::IndexGuard::acquire(&config).unwrap();
+        assert!(disabled.set_wheel_quicker_disabled(&config, false).is_err());
+        drop(guard);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let restored = disabled.set_wheel_quicker_disabled(&config, false).unwrap();
+        assert!(!restored.wheel_quicker_disabled());
+        latest
+            .as_object_mut()
+            .unwrap()
+            .remove("wheelQuickerDisabled");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap(),
+            latest
+        );
+        latest["wheelQuickerDisabled"] = "true".into();
+        let invalid = latest.to_string();
+        std::fs::write(&path, &invalid).unwrap();
+        assert!(restored.set_wheel_quicker_disabled(&config, true).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+        assert!(!config.exists());
+    }
+
+    #[test]
     fn eaclip_only_accepts_builtin_verbs_and_test_profile_stays_local() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("bindings.json");
         let disabled = Plugins::load(&config).unwrap();
+        disabled.set_wheel_quicker_disabled(&config, true).unwrap();
         let mut enabled = disabled.set_eaclip_enabled(&config, true, None).unwrap();
+        assert!(enabled.wheel_quicker_disabled());
         enabled.eaclip_version = Err(PluginError::EaClipUnavailable("没有日常程序".into()));
         for (verb, id, key) in [
             (Verb::ClipToggle, "clip-toggle", 81),
@@ -1497,10 +1593,10 @@ mod tests {
         )
         .is_err());
         assert!(disabled.set_eaclip_enabled(&config, false, None).is_err());
-        assert!(!enabled
-            .set_eaclip_enabled(&config, false, None)
-            .unwrap()
-            .eaclip_enabled());
+        let stopped = enabled.set_eaclip_enabled(&config, false, None).unwrap();
+        assert!(!stopped.eaclip_enabled());
+        assert!(stopped.wheel_quicker_disabled());
+        assert!(Plugins::load(&config).unwrap().wheel_quicker_disabled());
         assert!(!config.exists());
     }
 

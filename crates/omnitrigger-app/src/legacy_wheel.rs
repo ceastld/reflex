@@ -1,4 +1,4 @@
-//! 首页、轮盘编辑器与运行提示共用旧入口识别。这里只提供替换建议，不改变执行路径。
+//! 首页、轮盘编辑器与运行提示共用旧入口识别。轮盘停用偏好使用独立判定。
 use crate::{eaclip::Verb, external_action::ExternalAction, wheels::WheelSlot, ActionSpec};
 
 /// 只识别配置中声明的启动器。显示来源和统计依赖时，带参数和已停用的入口也算。
@@ -24,6 +24,43 @@ pub(crate) fn calls_quicker(action: &ActionSpec) -> bool {
         }
         _ => false,
     }
+}
+
+/// 仅供轮盘显式停用时使用。按程序名或声明的来源拦截，不推断动作身份和参数。
+pub(crate) fn direct_quicker_call(action: &ActionSpec) -> bool {
+    use crate::local_action::LocalStep;
+
+    match action {
+        ActionSpec::Command(command) => quicker_program(&command.program, true),
+        ActionSpec::External(entry) => {
+            entry.provider.trim().eq_ignore_ascii_case("Quicker")
+                || quicker_program(&entry.command.program, true)
+        }
+        ActionSpec::Local(local) => local.steps.iter().any(|step| {
+            matches!(step, LocalStep::Open { target }
+                if drive_path(target) && !target.contains("${") && quicker_program(target, false))
+        }),
+        _ => false,
+    }
+}
+
+fn drive_path(value: &str) -> bool {
+    matches!(value.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+fn quicker_program(program: &str, implicit_exe: bool) -> bool {
+    // 程序可写裸文件名或相对路径。网址末尾的文件名不是本机程序。
+    let program = match program.as_bytes() {
+        [drive, b':', ..] if drive.is_ascii_alphabetic() => &program[2..],
+        _ => program,
+    };
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    (name.eq_ignore_ascii_case("QuickerStarter.exe")
+        || name.eq_ignore_ascii_case("Quicker.exe")
+        || (implicit_exe
+            && (name.eq_ignore_ascii_case("QuickerStarter")
+                || name.eq_ignore_ascii_case("Quicker"))))
+        && (!program.contains(':') || std::path::Path::new(program).is_absolute())
 }
 
 /// 轮盘和面板只展示已知类别，不拼接自由填写的来源、可执行文件路径或参数。
@@ -86,5 +123,90 @@ pub(crate) fn recognize(slot: &WheelSlot) -> Option<Verb> {
         Some(Verb::ClipToggle)
     } else {
         quicker_history(slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        execution::CommandAction,
+        local_action::{LocalAction, LocalStep},
+        plugins::PluginActionRef,
+    };
+
+    fn command(program: &str) -> CommandAction {
+        CommandAction {
+            program: program.into(),
+            args: vec![],
+            working_directory: None,
+        }
+    }
+
+    #[test]
+    fn wheel_guard_recognizes_direct_programs_without_widening_legacy_identity() {
+        for program in [
+            "Quicker.exe",
+            "QuickerStarter",
+            "C:/Tools/Quicker",
+            "D:Quicker.exe",
+            r"D:tools\QuickerStarter",
+            r"C:\Tools\QUICKERSTARTER.EXE",
+            "./Quicker.exe",
+        ] {
+            let action = ActionSpec::Command(command(program));
+            assert!(direct_quicker_call(&action));
+            assert!(!calls_quicker(&action));
+        }
+        for (provider, program) in [
+            ("其他工具", "C:/Quicker.exe"),
+            (" quicker ", "C:/custom.exe"),
+        ] {
+            let action = ActionSpec::External(ExternalAction {
+                provider: provider.into(),
+                command: command(program),
+                disabled_reason: Some("已停用".into()),
+            });
+            assert!(direct_quicker_call(&action));
+            assert!(!calls_quicker(&action));
+            assert_eq!(legacy_id(&action), None);
+        }
+        let mut other = command("C:/Quicker/EaClip/cliphost-gpui.exe");
+        other.args.push("QuickerStarter.exe".into());
+        assert!(!direct_quicker_call(&ActionSpec::Command(other)));
+        assert!(!direct_quicker_call(&ActionSpec::Plugin(
+            PluginActionRef::eaclip(Verb::ClipToggle)
+        )));
+    }
+
+    #[test]
+    fn wheel_guard_checks_only_literal_local_open_steps() {
+        let local = |target: &str| {
+            ActionSpec::Local(LocalAction {
+                version: 1,
+                steps: vec![
+                    LocalStep::SetClipboard {
+                        text: "C:/Quicker.exe".into(),
+                    },
+                    LocalStep::ReadClipboard {
+                        variable: "clip".into(),
+                    },
+                    LocalStep::Open {
+                        target: target.into(),
+                    },
+                ],
+            })
+        };
+        assert!(direct_quicker_call(&local("C:/Tools/QuickerStarter.exe")));
+        for target in [
+            "https://example.test/Quicker.exe",
+            "C:/Quicker.exe.txt",
+            "C:/Quicker",
+            "C:/Quicker/EaClip.exe",
+            "C:/${clip}/Quicker.exe",
+            "${clip}",
+        ] {
+            assert!(!direct_quicker_call(&local(target)));
+        }
     }
 }

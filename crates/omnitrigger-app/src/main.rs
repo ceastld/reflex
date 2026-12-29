@@ -860,6 +860,7 @@ struct Workspace {
     script_projects: script_projects::ScriptProjects,
     plugins: Plugins,
     plugin_settings_error: Option<String>,
+    wheel_policy_review: Option<wheel_workspace::local_mode::Summary>,
     browser_connector_ui: browser_connector_ui::BrowserConnectorUi,
     browser_executor: browser_actions::BrowserExecutor,
     browser_editor: browser_actions_ui::BrowserEditor,
@@ -1412,6 +1413,7 @@ impl Workspace {
             trigger_browser,
             plugins,
             plugin_settings_error,
+            wheel_policy_review: None,
             browser_connector_ui,
             browser_executor: browser_actions::BrowserExecutor::new(settings::path()),
             browser_editor,
@@ -1606,6 +1608,7 @@ impl Workspace {
         }
         self.smooth_scroll.cancel_all();
         if self.page != page {
+            self.wheel_policy_review = None;
             self.diagnostic_section = None;
         }
         if page != Page::Home {
@@ -4960,7 +4963,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         match result {
-            Ok(latest) => self.plugins = latest,
+            Ok(latest) => {
+                if latest.wheel_quicker_disabled() != self.plugins.wheel_quicker_disabled() {
+                    self.hide_wheel(cx);
+                }
+                self.plugins = latest;
+                self.wheel_policy_review = None;
+            }
             Err(error) => {
                 self.error = Some(error);
                 cx.notify();
@@ -4991,12 +5000,25 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let prior = (
+            self.plugins.wheel_quicker_disabled(),
+            self.plugin_settings_error.is_some(),
+        );
         match Plugins::load(&settings::path()) {
             Ok(plugins) => {
                 self.plugins = plugins;
                 self.plugin_settings_error = None;
             }
             Err(error) => self.plugin_settings_error = Some(error.to_string()),
+        }
+        self.wheel_policy_review = None;
+        if prior
+            != (
+                self.plugins.wheel_quicker_disabled(),
+                self.plugin_settings_error.is_some(),
+            )
+        {
+            self.hide_wheel(cx);
         }
         self.plugins.refresh();
         self.inspector_status = None;
@@ -6709,14 +6731,22 @@ fn reject_cli_arguments(message: &str) -> ! {
 fn check_eaclip() -> Result<serde_json::Value, String> {
     let config = settings::path();
     let catalog = Plugins::load(&config).map_err(|error| error.to_string())?;
-    let (bindings, wheels) = settings::read_config_pair(&config, || {
+    let (configuration, wheels) = settings::read_config_pair(&config, || {
         let loaded = settings::load_trigger_configuration(&config, true)?;
-        Ok((loaded.bindings, Wheels::load(&config)?))
+        Ok((loaded, Wheels::load(&config)?))
     })?;
+    let bindings = configuration.bindings;
+    let policy = wheel_workspace::local_mode::Summary::new(
+        catalog.wheel_quicker_disabled(),
+        &wheels,
+        &bindings,
+        &configuration.excluded_applications,
+    );
     let routes = eaclip::saved_routes(&catalog, &bindings, &wheels);
     let running_host = eaclip::check_running()?;
     Ok(serde_json::json!({
         "hostReady":true, "enabled":catalog.eaclip_enabled(),
+        "wheelQuickerPolicy":policy,
         "runningHost":running_host,
         "boundSearchBindings":execution::bound_search_count(&bindings, execution::local_programs().as_deref()),
         "installedVersion":catalog.eaclip_version().map(ToString::to_string), "routes":routes,
