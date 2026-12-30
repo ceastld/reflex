@@ -291,8 +291,8 @@ fn first_ready(items: &[PanelItem], visible: &[usize]) -> Option<usize> {
 }
 
 /// 首项需要用户明确选择时，不越过它执行后面的其他动作。
-fn automatic_choice(items: &[PanelItem], visible: &[usize]) -> Option<usize> {
-    first_ready(items, visible).filter(|&slot| !items[visible[slot]].requires_choice(items))
+fn automatic_choice(items: &[PanelItem], visible: &[usize], query: &str) -> Option<usize> {
+    first_ready(items, visible).filter(|&slot| !items[visible[slot]].requires_choice(items, query))
 }
 
 fn ready_at(items: &[PanelItem], visible: &[usize], slot: usize) -> Option<u64> {
@@ -311,7 +311,7 @@ fn enter_target(
     match selected {
         Some(slot) => ready_at(items, visible, slot),
         None if !query.trim().is_empty() => {
-            ready_at(items, visible, automatic_choice(items, visible)?)
+            ready_at(items, visible, automatic_choice(items, visible, query)?)
         }
         None => None,
     }
@@ -401,7 +401,7 @@ pub struct TriggerPanel {
     direct_press: Option<(PanelDirect, u64)>,
     tools_open: bool,
     tool_selection: Option<usize>,
-    tool_press: Option<(PanelTool, u64)>,
+    tool_press: Option<(PanelDirect, u64)>,
     scroll: ScrollHandle,
     smooth_scroll: crate::smooth_scroll::ScrollRegions,
     visible: bool,
@@ -683,7 +683,8 @@ impl TriggerPanel {
         self.selected = selected.filter(|_| same_opening).and_then(|binding| {
             self.visible_items.iter().position(|&index| {
                 let item = &items[index];
-                &item.binding == binding && (self.selected_by_key || !item.requires_choice(&items))
+                &item.binding == binding
+                    && (self.selected_by_key || !item.requires_choice(&items, &self.query))
             })
         });
         self.selected_by_key &= self.selected.is_some();
@@ -723,7 +724,7 @@ impl TriggerPanel {
         self.tile_press = None;
         self.direct_press = None;
         self.tool_press = None;
-        self.tool_selection = None;
+        self.tool_selection = self.exact_tool().map(|_| 0);
         self.selection_lost = false;
         self.visible_items = filter_items(&self.items, self.group, &self.query);
         // 精确直连留给顶部按钮，旧调用不抢占默认回车，卡片编号与顺序不变。
@@ -732,7 +733,7 @@ impl TriggerPanel {
             if self.tools_open || self.query.trim().is_empty() || self.exact_direct().is_some() {
                 None
             } else {
-                automatic_choice(&self.items, &self.visible_items)
+                automatic_choice(&self.items, &self.visible_items, &self.query)
             };
         self.smooth_scroll.cancel("panel-items");
         self.scroll.set_offset(point(px(0.), px(0.)));

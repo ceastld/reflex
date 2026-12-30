@@ -3,7 +3,7 @@ use super::*;
 use crate::eaclip::Verb;
 use omnitrigger_core::WindowRole;
 
-/// 允许从面板直接发起的九项动作。所有项固定占位，禁用某一项不会让后续数字键移位。
+/// 顶部菜单之外的直连动作。前九项保留原编号，禁用某一项不会让后续数字键移位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PanelTool {
     SearchToggle,
@@ -15,10 +15,12 @@ pub(crate) enum PanelTool {
     CollectSelection,
     SavePageLink,
     SaveSelectedFiles,
+    SaveSelectedLink,
+    SaveTypedLink,
 }
 
 impl PanelTool {
-    pub(crate) const ALL: [Self; SLOT_KEYS] = [
+    pub(crate) const ALL: [Self; SLOT_KEYS + 2] = [
         Self::SearchToggle,
         Self::Bookmarks,
         Self::ReopenList,
@@ -28,6 +30,8 @@ impl PanelTool {
         Self::CollectSelection,
         Self::SavePageLink,
         Self::SaveSelectedFiles,
+        Self::SaveSelectedLink,
+        Self::SaveTypedLink,
     ];
 
     pub(crate) fn verb(self) -> Verb {
@@ -41,6 +45,8 @@ impl PanelTool {
             Self::CollectSelection => Verb::CollectSelection,
             Self::SavePageLink => Verb::SavePageLink,
             Self::SaveSelectedFiles => Verb::SaveSelectedFiles,
+            Self::SaveSelectedLink => Verb::SaveSelectedLink,
+            Self::SaveTypedLink => Verb::SaveTypedLink,
         }
     }
 
@@ -59,6 +65,8 @@ impl PanelTool {
             Self::CollectSelection => "xzsc",
             Self::SavePageLink => "wysc",
             Self::SaveSelectedFiles => "wjsc",
+            Self::SaveSelectedLink => "xzlj",
+            Self::SaveTypedLink => "sdscwz",
         }
     }
 
@@ -73,6 +81,10 @@ impl PanelTool {
             Self::CollectSelection => "仅读取原窗口选中文字，在 EaClip 确认保存。不发送 Ctrl+C",
             Self::SavePageLink => "读取 Chrome 当前页的标题和完整网址，核对后再保存",
             Self::SaveSelectedFiles => "核对后只收藏资源管理器或桌面的选中路径，不复制文件内容",
+            Self::SaveSelectedLink => {
+                "仅读取原窗口中选中的一个 HTTP(S) 网址，核对后保存，不改剪贴板"
+            }
+            Self::SaveTypedLink => "手动输入 HTTP(S) 网址，核对后保存，不读剪贴板和选区",
         }
     }
 
@@ -94,21 +106,42 @@ impl PanelTool {
             _ => None,
         }
     }
+}
 
-    fn matches(self, query: &str) -> bool {
+impl PanelDirect {
+    pub(crate) fn tools() -> impl Iterator<Item = Self> {
+        let (numbered, more) = PanelTool::ALL.split_at(SLOT_KEYS);
+        numbered
+            .iter()
+            .copied()
+            .map(Self::Tool)
+            .chain(Self::MENUS)
+            .chain(more.iter().copied().map(Self::Tool))
+    }
+
+    pub(super) fn tool_for(query: &str) -> Option<Self> {
+        let verb = Verb::exact_query(query)?;
+        Self::tools().find(|action| action.verb() == verb)
+    }
+
+    fn matches_tool(self, query: &str) -> bool {
         self.label().contains(query)
             || self.alias().contains(query)
+            || self.verb().wheel_label().contains(query)
             || matches!(
                 (self, query),
-                (Self::SavePageLink, "网页收藏" | "网址")
-                    | (Self::CollectSelection, "文字" | "选中文字")
-                    | (Self::SaveSelectedFiles, "路径" | "文件收藏")
+                (Self::Tool(PanelTool::SavePageLink), "网页收藏" | "网址")
+                    | (Self::Tool(PanelTool::CollectSelection), "文字" | "选中文字")
+                    | (
+                        Self::Tool(PanelTool::SaveSelectedFiles),
+                        "路径" | "文件收藏"
+                    )
             )
     }
 }
 
 impl PanelContext {
-    fn tool_issue(&self, tool: PanelTool) -> Option<&'static str> {
+    fn tool_issue(&self, tool: PanelDirect) -> Option<&'static str> {
         let Some(buttons) = self
             .direct
             .filter(|buttons| self.direct_queries && buttons.generation == self.generation)
@@ -119,13 +152,16 @@ impl PanelContext {
             if buttons.review_busy {
                 return Some("请先完成上次核对");
             }
-            if tool == PanelTool::SavePageLink && !buttons.connector {
+            if tool.verb().needs_page_connector() && !buttons.connector {
                 return Some("需要浏览器连接器");
             }
         } else if buttons.busy {
             return Some("EaClip 正忙");
         }
-        tool.target_issue(&self.target.foreground)
+        match tool {
+            PanelDirect::Tool(tool) => tool.target_issue(&self.target.foreground),
+            _ => None,
+        }
     }
 }
 
@@ -173,21 +209,39 @@ impl TriggerPanel {
             return;
         }
         self.tools_open = !self.tools_open;
-        self.search.update(cx, |input, cx| input.set_text("", cx));
-        self.query.clear();
+        // 先输入再切入 EaClip 时也能直接确认，取输入框实时值以处理晚到的通知。
+        let input = self.search.read(cx).text_ref();
+        if self.tools_open && PanelDirect::tool_for(input).is_some() {
+            self.query = input.to_owned();
+        } else {
+            self.search.update(cx, |input, cx| input.set_text("", cx));
+            self.query.clear();
+        }
         self.reset_results();
         cx.notify();
     }
 
-    pub(super) fn tool_results(&self) -> Vec<PanelTool> {
+    // 只在用户已切入工具页时预选。空查询和模糊匹配必须明确点选或按编号。
+    pub(super) fn exact_tool(&self) -> Option<PanelDirect> {
+        if !self.tools_open {
+            return None;
+        }
+        PanelDirect::tool_for(&self.query)
+    }
+
+    pub(super) fn tool_results(&self) -> Vec<PanelDirect> {
         let query = self.query.trim().to_ascii_lowercase();
-        PanelTool::ALL
+        let exact = self.exact_tool();
+        exact
             .into_iter()
-            .filter(|tool| tool.matches(&query))
+            .chain(
+                PanelDirect::tools()
+                    .filter(|&tool| Some(tool) != exact && tool.matches_tool(&query)),
+            )
             .collect()
     }
 
-    pub(super) fn tool_issue(&self, tool: PanelTool) -> Option<&'static str> {
+    pub(super) fn tool_issue(&self, tool: PanelDirect) -> Option<&'static str> {
         self.context.tool_issue(tool)
     }
 
@@ -219,32 +273,27 @@ impl TriggerPanel {
         }
     }
 
-    fn can_run_tool(&self, tool: PanelTool, generation: u64) -> bool {
+    fn can_run_tool(&self, tool: PanelDirect, generation: u64) -> bool {
         self.visible
             && !self.closing
             && self.tools_open
             && self.context.generation == generation
             && self.tool_issue(tool).is_none()
-            && tool.matches(&self.query.trim().to_ascii_lowercase())
+            && self.tool_results().contains(&tool)
     }
 
-    fn tool_request(&self, tool: PanelTool, generation: u64) -> Option<PanelRequest> {
-        self.can_run_tool(tool, generation).then(|| {
-            PanelRequest::Direct(
-                PanelDirect::Tool(tool),
-                self.context.target.clone(),
-                generation,
-            )
-        })
+    fn tool_request(&self, tool: PanelDirect, generation: u64) -> Option<PanelRequest> {
+        self.can_run_tool(tool, generation)
+            .then(|| PanelRequest::Direct(tool, self.context.target.clone(), generation))
     }
 
-    pub(super) fn press_tool(&mut self, tool: PanelTool, generation: u64) {
+    pub(super) fn press_tool(&mut self, tool: PanelDirect, generation: u64) {
         self.tool_press = self
             .can_run_tool(tool, generation)
             .then_some((tool, generation));
     }
 
-    pub(super) fn take_tool(&mut self, tool: PanelTool, generation: u64) -> Option<PanelRequest> {
+    pub(super) fn take_tool(&mut self, tool: PanelDirect, generation: u64) -> Option<PanelRequest> {
         if self.tool_press.take()? != (tool, generation) {
             return None;
         }
@@ -279,7 +328,7 @@ impl TriggerPanel {
                 return;
             }
             PanelKey::Run => self.tool_selection,
-            PanelKey::Slot(slot) => Some(slot),
+            PanelKey::Slot(slot) => (slot < SLOT_KEYS).then_some(slot),
         };
         let Some(&tool) = slot.and_then(|index| results.get(index)) else {
             return;

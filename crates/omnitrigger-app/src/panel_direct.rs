@@ -61,17 +61,9 @@ impl Workspace {
             && !self.mode.history_only()
             && !self.recording
             && !self.legacy_close_requested
-            && [
-                Verb::FileMenu,
-                Verb::ClipToggle,
-                Verb::ClipShow,
-                Verb::ClipboardMenu,
-                Verb::WindowMenu,
-                Verb::TextMenu,
-                Verb::SearchClipboard,
-            ]
-            .into_iter()
-            .all(|verb| self.panel_verb_ready(verb))
+            && PanelDirect::MENUS
+                .into_iter()
+                .all(|action| self.panel_verb_ready(action.verb()))
     }
 
     fn panel_review_busy(&self) -> bool {
@@ -203,18 +195,7 @@ mod tests {
             assert_eq!(context.generation, self.panel_show_generation);
             assert!(context.direct_queries);
             assert!(self.panel_direct_buttons(&PanelTarget::default()).is_none());
-            for action in [
-                PanelDirect::Clipboard,
-                PanelDirect::FileMenu,
-                PanelDirect::ClipShow,
-                PanelDirect::ClipboardMenu,
-                PanelDirect::WindowMenu,
-                PanelDirect::TextMenu,
-                PanelDirect::SearchClipboard,
-            ]
-            .into_iter()
-            .chain(PanelTool::ALL.map(PanelDirect::Tool))
-            {
+            for action in PanelDirect::tools() {
                 assert_eq!(
                     self.submit_panel_direct(action, &PanelTarget::default()),
                     Err(if action.verb() == Verb::SavePageLink {
@@ -315,8 +296,14 @@ mod tests {
     fn tool_reviews_never_replace_a_window_receipt_or_report_cancellation_as_success() {
         let mut pending = crate::direct_feedback::Pending::default();
         pending.panel_accepted(1, 2, PanelDirect::Clipboard);
-        for tool in [PanelTool::SavePageLink, PanelTool::SaveSelectedFiles] {
+        for (tool, verb) in [
+            (PanelTool::SavePageLink, Verb::SavePageLink),
+            (PanelTool::SaveSelectedFiles, Verb::SaveSelectedFiles),
+            (PanelTool::SaveSelectedLink, Verb::SaveSelectedLink),
+            (PanelTool::SaveTypedLink, Verb::SaveTypedLink),
+        ] {
             let action = PanelDirect::Tool(tool);
+            assert_eq!(action.verb(), verb);
             assert!(action.verb().reviews_favorite());
             pending.panel_accepted(3, 4, action);
             let mut route = crate::hit_route::Route::panel(action.verb());

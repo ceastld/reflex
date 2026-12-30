@@ -14,9 +14,21 @@ impl PanelItem {
         Verb::exact_query(&self.title)
     }
 
+    // 多参数等形式不足以认定具体旧动作；同名精确查询也不能自动运行启动器。
+    fn guarded_alias(&self, query: &str) -> Option<Verb> {
+        if let Some(verb) = self.legacy_alias() {
+            return Some(verb);
+        }
+        if !crate::legacy_wheel::opens_quicker(&self.binding.action) {
+            return None;
+        }
+        let verb = Verb::exact_query(query)?;
+        (Verb::exact_query(&self.title) == Some(verb)).then_some(verb)
+    }
+
     /// items 已按呼出时的应用和指针窗口匹配。不能再按分组、筛选词或就绪状态缩小范围。
-    pub(super) fn requires_choice(&self, items: &[Self]) -> bool {
-        self.legacy_alias().is_some()
+    pub(super) fn requires_choice(&self, items: &[Self], query: &str) -> bool {
+        self.guarded_alias(query).is_some()
             || (crate::legacy_wheel::opens_quicker(&self.binding.action)
                 && items
                     .iter()
@@ -77,20 +89,22 @@ pub(super) fn source_badge(label: &'static str) -> Div {
 }
 
 impl PanelDirect {
+    // 顶部直连和工具页用同一批动作。这里的顺序也是工具页原九项之后的顺序。
+    pub(crate) const MENUS: [Self; 7] = [
+        Self::FileMenu,
+        Self::Clipboard,
+        Self::ClipShow,
+        Self::ClipboardMenu,
+        Self::SearchClipboard,
+        Self::WindowMenu,
+        Self::TextMenu,
+    ];
+
     fn from_verb(verb: Verb) -> Option<Self> {
-        match verb {
-            Verb::FileMenu => Some(PanelDirect::FileMenu),
-            Verb::WindowMenu => Some(PanelDirect::WindowMenu),
-            Verb::TextMenu => Some(PanelDirect::TextMenu),
-            Verb::ClipToggle => Some(PanelDirect::Clipboard),
-            Verb::ClipShow => Some(PanelDirect::ClipShow),
-            Verb::ClipboardMenu => Some(PanelDirect::ClipboardMenu),
-            Verb::SearchClipboard => Some(PanelDirect::SearchClipboard),
-            _ => None,
-        }
+        Self::MENUS.into_iter().find(|action| action.verb() == verb)
     }
 
-    fn alias(self) -> &'static str {
+    pub(super) fn alias(self) -> &'static str {
         match self {
             Self::FileMenu => "wjcd",
             Self::WindowMenu => "ckcd",
@@ -136,7 +150,7 @@ impl TriggerPanel {
         item: &PanelItem,
         direct: Option<PanelDirect>,
     ) -> Option<&'static str> {
-        if item.requires_choice(&self.items) {
+        if item.requires_choice(&self.items, &self.query) {
             Some("Quicker")
         } else {
             item.source_label(direct)
@@ -153,16 +167,22 @@ impl TriggerPanel {
         }
         let first = first_ready(&self.items, &self.visible_items)?;
         let item = &self.items[self.visible_items[first]];
-        item.requires_choice(&self.items).then_some(item)
+        item.requires_choice(&self.items, &self.query)
+            .then_some(item)
     }
 
     pub(super) fn manual_footer(&self, base: Div, item: &PanelItem) -> Div {
-        let message = match item.legacy_alias() {
+        let message = match item.guarded_alias(&self.query) {
             Some(verb) if self.context.direct_queries => match PanelDirect::from_verb(verb) {
                 Some(action) => format!(
                     "旧卡会调用 Quicker，输入 {} 可查找 EaClip 直连",
                     action.alias()
                 ),
+                None if self.tools_available()
+                    && PanelDirect::tool_for(&self.query).is_some_and(|a| a.verb() == verb) =>
+                {
+                    "旧卡会调用 Quicker，点「EaClip」可直接选中同名工具".to_owned()
+                }
                 None => format!(
                     "旧卡会调用 Quicker，在快搜输入 ea:{} 可查找直连",
                     verb.wheel_label()

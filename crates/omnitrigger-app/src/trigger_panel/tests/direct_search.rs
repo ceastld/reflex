@@ -258,27 +258,27 @@ fn enabled_scoped_action_blocks_only_the_matching_implicit_quicker_fallback() {
         let visible = filter_items(&cards, group, query);
         let old = visible.iter().position(|&index| index == 1).unwrap();
         assert_eq!(first_ready(&cards, &visible), Some(old));
-        assert_eq!(automatic_choice(&cards, &visible), None);
+        assert_eq!(automatic_choice(&cards, &visible, ""), None);
         assert_eq!(enter_target(&cards, &visible, None, query), None);
         assert_eq!(enter_target(&cards, &visible, Some(old), query), Some(71));
         assert_eq!(ready_at(&cards, &visible, old), Some(71));
     }
     // 不匹配呼出目标时，专属项不会进入原始列表。同名普通动作也不受影响。
-    assert_eq!(automatic_choice(&cards[1..], &[0, 1]), Some(0));
-    assert_eq!(automatic_choice(&cards, &[2, 1]), Some(0));
+    assert_eq!(automatic_choice(&cards[1..], &[0, 1], ""), Some(0));
+    assert_eq!(automatic_choice(&cards, &[2, 1], ""), Some(0));
     for state in [PanelState::Running, PanelState::Ready] {
         cards[0].state = state;
-        assert_eq!(automatic_choice(&cards, &[1]), None);
+        assert_eq!(automatic_choice(&cards, &[1], ""), None);
         assert_eq!(enter_target(&cards, &[1], None, "旧"), None);
     }
-    assert_eq!(automatic_choice(&cards, &[0, 1]), Some(0));
+    assert_eq!(automatic_choice(&cards, &[0, 1], ""), Some(0));
     cards[0].state = PanelState::Disabled;
     cards[0].binding.enabled = false;
-    assert_eq!(automatic_choice(&cards, &[1]), Some(0));
+    assert_eq!(automatic_choice(&cards, &[1], ""), Some(0));
     cards[0].state = PanelState::Unavailable;
     cards[0].binding.enabled = true;
     cards[0].binding.spec.activation = cards[2].binding.spec.activation;
-    assert_eq!(automatic_choice(&cards, &[1]), Some(0));
+    assert_eq!(automatic_choice(&cards, &[1], ""), Some(0));
 }
 
 #[test]
@@ -333,7 +333,7 @@ fn old_file_and_clipboard_cards_are_never_implicit_targets_or_skipped_over() {
         let mut cards = old_pair(title);
         assert!(cards[0].legacy_alias().is_some());
         assert_eq!(first_ready(&cards, &[0, 1]), Some(0));
-        assert_eq!(automatic_choice(&cards, &[0, 1]), None);
+        assert_eq!(automatic_choice(&cards, &[0, 1], ""), None);
         assert_eq!(enter_target(&cards, &[0, 1], None, title), None);
         assert_eq!(enter_target(&cards, &[0, 1], Some(0), title), Some(71));
         assert_eq!(enter_target(&cards, &[1, 0], None, title), Some(72));
@@ -374,15 +374,15 @@ fn quick_search_only_aliases_protect_old_cards_without_running_tools_or_copying(
         let cards = old_pair(title);
         assert!(context.exact(title).is_none(), "{title}");
         assert!(cards[0].legacy_alias().is_some(), "{title}");
-        assert_eq!(automatic_choice(&cards, &[0, 1]), None, "{title}");
+        assert_eq!(automatic_choice(&cards, &[0, 1], ""), None, "{title}");
         assert_eq!(enter_target(&cards, &[0, 1], None, title), None, "{title}");
         assert_eq!(enter_target(&cards, &[0, 1], Some(0), title), Some(71));
-        assert_eq!(automatic_choice(&cards, &[1, 0]), Some(0));
+        assert_eq!(automatic_choice(&cards, &[1, 0], ""), Some(0));
     }
     for title in ["文件菜", "剪贴", "聚合", "收藏", "fzsc 1", "剪贴板设置"] {
         let cards = old_pair(title);
         assert!(cards[0].legacy_alias().is_none(), "{title}");
-        assert_eq!(automatic_choice(&cards, &[0, 1]), Some(0));
+        assert_eq!(automatic_choice(&cards, &[0, 1], ""), Some(0));
     }
 }
 
@@ -439,6 +439,29 @@ fn set_program_card(card: &mut PanelItem, args: &[&str]) {
 }
 
 #[test]
+fn exact_tool_names_do_not_auto_run_unrecognized_starter_arguments() {
+    for title in [
+        "收藏选中网址",
+        "xzlj",
+        "新建笔记",
+        "书签菜单",
+        "打开剪贴板历史",
+    ] {
+        let mut cards = old_pair(title);
+        set_program_card(&mut cards[0], &[PARAMETERIZED_ACTION, "extra"]);
+        assert!(cards[0].legacy_alias().is_none());
+        assert_eq!(enter_target(&cards, &[0, 1], None, title), None);
+        assert_eq!(enter_target(&cards, &[0, 1], Some(0), title), Some(71));
+        assert_eq!(enter_target(&cards, &[1, 0], None, title), Some(72));
+        let ActionSpec::Command(command) = &mut cards[0].binding.action else {
+            panic!()
+        };
+        command.program = "other.exe".into();
+        assert_eq!(enter_target(&cards, &[0, 1], None, title), Some(71));
+    }
+}
+
+#[test]
 fn parameterized_starter_shows_only_the_source_and_requires_a_deliberate_choice() {
     let mut cards = old_pair("剪贴板");
     set_program_card(&mut cards[0], &[PARAMETERIZED_ACTION]);
@@ -466,7 +489,7 @@ fn scoped_eaclip_blocks_implicit_starter_choices_even_for_unrecognized_arguments
         // 旧卡已经改名，切到全局组还会把同输入的 EaClip 专属卡隐藏。
         let visible = filter_items(&cards, Group::Global, "旧");
         assert_eq!(visible, [1, 2]);
-        assert_eq!(automatic_choice(&cards, &visible), None);
+        assert_eq!(automatic_choice(&cards, &visible, ""), None);
         assert_eq!(enter_target(&cards, &visible, None, "旧"), None);
         assert_eq!(enter_target(&cards, &visible, Some(0), "旧"), Some(71));
         assert_eq!(ready_at(&cards, &visible, 0), Some(71));
@@ -683,6 +706,22 @@ fn isolated_direct_search() {
         handle.update(cx, |panel, window, cx| {
             check_legacy_choices(panel, &rx, window, cx);
             check_group_switches(panel, &rx, window, cx);
+            let mut old = old_pair("收藏选中网址");
+            set_program_card(&mut old[0], &[PARAMETERIZED_ACTION, "extra"]);
+            panel.update_items(old.clone(), direct_context(), None, cx);
+            panel.present(window, cx);
+            type_query(panel, "收藏选中网址", cx);
+            assert!(panel.selected.is_none());
+            assert_eq!(panel.card_source(panel.manual_choice().unwrap(), None), Some("Quicker"));
+            drop(panel.footer(true));
+            press(panel, "enter", false, window, cx);
+            assert!(panel.is_visible() && rx.try_recv().is_err());
+            panel.toggle_tools(cx);
+            press(panel, "enter", false, window, cx);
+            assert!(matches!(rx.try_recv(), Ok(PanelRequest::Direct(
+                PanelDirect::Tool(PanelTool::SaveSelectedLink), _, 7
+            ))));
+            assert!(rx.try_recv().is_err());
             for parameterized in [false, true] {
                 check_scoped_refresh(panel, &rx, window, cx, parameterized);
             }
