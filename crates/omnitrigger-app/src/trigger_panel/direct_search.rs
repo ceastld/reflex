@@ -77,10 +77,12 @@ pub(super) fn source_badge(label: &'static str) -> Div {
 
 impl PanelDirect {
     fn from_query(query: &str) -> Option<Self> {
-        match Verb::panel_query(query)? {
+        match Verb::panel_query(query).or_else(|| Verb::menu_query(query))? {
             Verb::FileMenu => Some(PanelDirect::FileMenu),
+            Verb::WindowMenu => Some(PanelDirect::WindowMenu),
             Verb::ClipToggle => Some(PanelDirect::Clipboard),
             Verb::ClipShow => Some(PanelDirect::ClipShow),
+            Verb::ClipboardMenu => Some(PanelDirect::ClipboardMenu),
             _ => None,
         }
     }
@@ -88,8 +90,10 @@ impl PanelDirect {
     fn alias(self) -> &'static str {
         match self {
             Self::FileMenu => "wjcd",
+            Self::WindowMenu => "ckcd",
             Self::Clipboard => "jtb",
             Self::ClipShow => "dkjtb",
+            Self::ClipboardMenu => "jtbcd",
             Self::Tool(tool) => tool.alias(),
         }
     }
@@ -241,8 +245,10 @@ impl TriggerPanel {
     // 直连并不要求有同名绑定，只有直连结果时避免显示“没有匹配的动作”。
     pub(super) fn direct_result(&self, action: PanelDirect) -> Div {
         let glyph = match action {
-            PanelDirect::Clipboard | PanelDirect::ClipShow => Icon::Clipboard,
-            PanelDirect::FileMenu | PanelDirect::Tool(_) => Icon::Grid,
+            PanelDirect::Clipboard | PanelDirect::ClipShow | PanelDirect::ClipboardMenu => {
+                Icon::Clipboard
+            }
+            PanelDirect::FileMenu | PanelDirect::WindowMenu | PanelDirect::Tool(_) => Icon::Grid,
         };
         div()
             .flex_1()

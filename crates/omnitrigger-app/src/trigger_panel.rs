@@ -50,8 +50,10 @@ pub enum PanelRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PanelDirect {
     FileMenu,
+    WindowMenu,
     Clipboard,
     ClipShow,
+    ClipboardMenu,
     Tool(PanelTool),
 }
 
@@ -59,8 +61,10 @@ impl PanelDirect {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::FileMenu => "文件菜单",
+            Self::WindowMenu => "窗口菜单",
             Self::Clipboard => "剪贴板",
             Self::ClipShow => "打开剪贴板历史",
+            Self::ClipboardMenu => "剪贴板菜单",
             Self::Tool(tool) => tool.label(),
         }
     }
@@ -68,7 +72,9 @@ impl PanelDirect {
     fn hint(self) -> &'static str {
         match self {
             Self::FileMenu => "直连 EaClip 文件菜单。在资源管理器和桌面会读取选中路径。",
+            Self::WindowMenu => "打开 EaClip 窗口菜单，选择窗口后可切换或管理。",
             Self::Clipboard => "直连 EaClip，打开或收起剪贴板历史。",
+            Self::ClipboardMenu => "打开 EaClip 剪贴板菜单，在双栏中浏览历史和预览。",
             Self::ClipShow => {
                 "请求 EaClip 显示历史，已打开时保持显示。需要 0.34.13 或更新的 GPUI 版。"
             }
@@ -79,8 +85,10 @@ impl PanelDirect {
     fn button(self) -> (&'static str, &'static str) {
         match self {
             Self::FileMenu => ("panel-file-menu", self.label()),
+            Self::WindowMenu => ("panel-window-menu", self.label()),
             Self::Clipboard => ("panel-clipboard", self.label()),
             Self::ClipShow => ("panel-clip-show", "打开历史"),
+            Self::ClipboardMenu => ("panel-clipboard-menu", self.label()),
             Self::Tool(tool) => (tool.alias(), tool.label()),
         }
     }
@@ -860,12 +868,23 @@ impl TriggerPanel {
             })
     }
 
-    fn clipboard_button(&self) -> PanelDirect {
-        if self.exact_direct() == Some(PanelDirect::ClipShow) {
-            PanelDirect::ClipShow
-        } else {
-            PanelDirect::Clipboard
+    fn header_actions(&self) -> [PanelDirect; 2] {
+        use PanelDirect::{ClipShow, Clipboard, ClipboardMenu, FileMenu, WindowMenu};
+        match self.exact_direct() {
+            Some(WindowMenu) => [WindowMenu, Clipboard],
+            Some(ClipShow) => [FileMenu, ClipShow],
+            Some(ClipboardMenu) => [FileMenu, ClipboardMenu],
+            _ => [FileMenu, Clipboard],
         }
+    }
+
+    fn press_direct(&mut self, action: PanelDirect, generation: u64, cx: &Context<Self>) {
+        self.direct_press = (self.visible
+            && !self.closing
+            && self.context.direct_ready(generation)
+            && self.search.read(cx).text_ref() == self.query
+            && self.header_actions().contains(&action))
+        .then_some((action, generation));
     }
 
     fn release_direct(
@@ -874,9 +893,8 @@ impl TriggerPanel {
         generation: u64,
         cx: &Context<Self>,
     ) -> Option<PanelRequest> {
-        // 搜索框通知可能晚于松手，不能在同一位置误用旧的剪贴板按钮。
-        if action != PanelDirect::FileMenu
-            && (self.search.read(cx).text_ref() != self.query || self.clipboard_button() != action)
+        // 搜索框通知可能晚于松手。左右两格都可能已切换到不同动作。
+        if self.search.read(cx).text_ref() != self.query || !self.header_actions().contains(&action)
         {
             self.direct_press = None;
             return None;
@@ -885,10 +903,22 @@ impl TriggerPanel {
             .take_direct(&mut self.direct_press, action, generation)
     }
 
+    fn finish_direct_click(
+        &mut self,
+        action: PanelDirect,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(request) = self.release_direct(action, generation, cx) {
+            self.request(request, window, cx);
+        }
+    }
+
     fn direct_buttons(&self, buttons: DirectButtons, cx: &mut Context<Self>) -> Div {
         let generation = buttons.generation;
         let mut row = div().flex_none().flex().items_center().gap(px(5.));
-        for action in [PanelDirect::FileMenu, self.clipboard_button()] {
+        for action in self.header_actions() {
             let (id, label) = action.button();
             let press = (action, generation);
             let hint = if buttons.busy {
@@ -911,11 +941,8 @@ impl TriggerPanel {
                 .when(!buttons.busy, |el| {
                     el.on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, _| {
-                            this.direct_press = (this.visible
-                                && !this.closing
-                                && this.context.direct_ready(generation))
-                            .then_some(press);
+                        cx.listener(move |this, _, _, cx| {
+                            this.press_direct(action, generation, cx);
                         }),
                     )
                     .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, _| {
@@ -926,9 +953,7 @@ impl TriggerPanel {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
-                            if let Some(request) = this.release_direct(action, generation, cx) {
-                                this.request(request, window, cx);
-                            }
+                            this.finish_direct_click(action, generation, window, cx);
                         }),
                     )
                     .on_mouse_up_out(
@@ -1820,11 +1845,15 @@ mod tests {
             Ok("files") => (PanelDirect::FileMenu, false),
             Ok("clips") => (PanelDirect::Clipboard, false),
             Ok("show") => (PanelDirect::ClipShow, false),
+            Ok("window-menu") => (PanelDirect::WindowMenu, false),
+            Ok("clipboard-menu") => (PanelDirect::ClipboardMenu, false),
             Ok("files-card") => (PanelDirect::FileMenu, true),
             Ok("clips-card") => (PanelDirect::Clipboard, true),
             Ok("show-card") => (PanelDirect::ClipShow, true),
+            Ok("window-menu-card") => (PanelDirect::WindowMenu, true),
+            Ok("clipboard-menu-card") => (PanelDirect::ClipboardMenu, true),
             _ => {
-                panic!("请指定 files、clips 或 show 并点击页眉按钮，或追加 -card 并点击第一张同名卡片。")
+                panic!("请指定 files、clips、show、window-menu 或 clipboard-menu 并点击页眉按钮，或追加 -card 并点击第一张同名卡片。")
             }
         };
         let (done, result) = mpsc::channel();
@@ -1875,7 +1904,7 @@ mod tests {
                 handle
                     .update(cx, |panel, window, cx| {
                         panel.present(window, cx);
-                        if card || expected == PanelDirect::ClipShow {
+                        if card || !panel.header_actions().contains(&expected) {
                             panel
                                 .search
                                 .update(cx, |input, cx| input.set_text(expected.label(), cx));
@@ -1924,8 +1953,10 @@ mod tests {
         let context = direct_context();
         for (action, label) in [
             (PanelDirect::FileMenu, "文件菜单"),
+            (PanelDirect::WindowMenu, "窗口菜单"),
             (PanelDirect::Clipboard, "剪贴板"),
             (PanelDirect::ClipShow, "打开剪贴板历史"),
+            (PanelDirect::ClipboardMenu, "剪贴板菜单"),
         ] {
             assert_eq!(action.label(), label);
             assert!(action.hint().contains("EaClip"));

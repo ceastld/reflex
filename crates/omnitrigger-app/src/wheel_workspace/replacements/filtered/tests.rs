@@ -1207,6 +1207,48 @@ fn link_and_draft_presets_follow_each_chrome_cell_without_spreading_to_other_lay
 }
 
 #[test]
+fn clipboard_and_window_menus_require_manual_choice_even_with_matching_saved_actions() {
+    for verb in [Verb::ClipboardMenu, Verb::WindowMenu] {
+        let (mut wheels, mut bindings) = fixture();
+        let name = verb.wheel_label();
+        let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+        let slots = &mut wheels.wheels[0].slots;
+        slots[0].label = name.into();
+        slots[1].label = name.into();
+        slots[2].label = "同名别称".into();
+        slots[4].label = name.into();
+        slots[4].action = action.clone();
+        bindings[0].message = "同名别称".into();
+        bindings[0].action = action.clone();
+        let catalog = Catalog::new(&wheels, &bindings);
+        let scope = ReplacementScope::Current(None);
+        let mut draft = Draft::new(&wheels, 0, scope, &bindings).unwrap();
+        let scenes = CompiledScenes::default();
+        let kind = PresetKind::EaClip;
+        assert!(draft.eaclip_matches(&scenes).is_empty());
+        assert!(!catalog.has_choice_for_label("同名别称"));
+        assert_eq!(
+            draft
+                .pending_presets(kind, &catalog, &scenes, |_| true)
+                .ready,
+            0
+        );
+        assert_eq!(
+            draft.preselect(kind, &catalog, &scenes, |_| true).unwrap(),
+            0
+        );
+        assert!(draft.rows.iter().all(|row| matches!(row.pick, Pick::Keep)));
+        draft.open_choices(0, &catalog).unwrap();
+        draft.choose(0);
+        let copy = build(&draft, &wheels, &bindings).unwrap();
+        assert_eq!(copy.slots[0].action, action);
+        assert_eq!(copy.slots[1].action, action);
+        assert_eq!(copy.slots[2..], wheels.wheels[0].slots[2..]);
+        assert_eq!(copy.app_overrides, wheels.wheels[0].app_overrides);
+    }
+}
+
+#[test]
 fn manual_favorites_are_never_inferred_from_an_old_name_or_a_saved_action() {
     for verb in [Verb::SaveSelectedFiles, Verb::SaveTypedLink] {
         check_manual_favorite(verb);

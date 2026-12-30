@@ -47,6 +47,8 @@ fn test_profile_accepts_local_search_and_history_only_and_rejects_invalid_refere
     }
     for verb in [
         Verb::FileMenu,
+        Verb::ClipboardMenu,
+        Verb::WindowMenu,
         Verb::SavePageLink,
         Verb::ClipShow,
         Verb::SaveSelectedFiles,
@@ -90,6 +92,8 @@ fn daily_plan_checks_installation_once_and_only_requires_connector_for_page_acti
     };
     check(request).unwrap();
     check(proposal(&path, Verb::ClipShow)).unwrap();
+    check(proposal(&path, Verb::ClipboardMenu)).unwrap();
+    check(proposal(&path, Verb::WindowMenu)).unwrap();
     check(proposal(&path, Verb::SaveSelectedFiles)).unwrap();
     check(proposal(&path, Verb::SaveTypedLink)).unwrap();
     for verb in [Verb::SavePageLink, Verb::CollectPage] {
@@ -97,7 +101,7 @@ fn daily_plan_checks_installation_once_and_only_requires_connector_for_page_acti
         assert_eq!(err.code, "action_unavailable");
         assert!(err.reason.contains("连接器"));
     }
-    assert_eq!(loads, 6);
+    assert_eq!(loads, 8);
 }
 
 #[test]

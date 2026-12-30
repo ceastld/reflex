@@ -865,6 +865,8 @@ mod tests {
         let executor = CommandExecutor::new();
         for verb in [
             Verb::FileMenu,
+            Verb::ClipboardMenu,
+            Verb::WindowMenu,
             Verb::CollectSelection,
             Verb::CollectPage,
             Verb::SavePageLink,
@@ -885,7 +887,13 @@ mod tests {
             HitSource::Wheel,
             HitSource::Input,
         ] {
-            for verb in [Verb::FileMenu, Verb::ClipToggle, Verb::ClipShow] {
+            for verb in [
+                Verb::FileMenu,
+                Verb::ClipToggle,
+                Verb::ClipShow,
+                Verb::ClipboardMenu,
+                Verb::WindowMenu,
+            ] {
                 let error = executor
                     .submit_eaclip(42, verb, None, source)
                     .err()

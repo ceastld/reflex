@@ -7,7 +7,10 @@ use crate::{
 pub(super) fn legacy_card(id: u64, action: PanelDirect) -> PanelItem {
     let mut tile = item(id, action.label(), "", PanelState::Ready);
     tile.binding.action = match action {
-        PanelDirect::FileMenu | PanelDirect::Tool(_) => ActionSpec::External(ExternalAction {
+        PanelDirect::FileMenu
+        | PanelDirect::WindowMenu
+        | PanelDirect::ClipboardMenu
+        | PanelDirect::Tool(_) => ActionSpec::External(ExternalAction {
             provider: "Quicker".into(),
             command: CommandAction {
                 program: if cfg!(windows) {
@@ -84,6 +87,10 @@ fn daily_aliases_select_the_header_independently_of_card_filters() {
     for (term, expected) in [
         ("文件菜单", PanelDirect::FileMenu),
         ("  WjcD ", PanelDirect::FileMenu),
+        ("窗口菜单", PanelDirect::WindowMenu),
+        ("  CkCd ", PanelDirect::WindowMenu),
+        ("剪贴板菜单", PanelDirect::ClipboardMenu),
+        ("  JtBcD ", PanelDirect::ClipboardMenu),
         ("剪贴板", PanelDirect::Clipboard),
         ("剪贴板历史", PanelDirect::Clipboard),
         ("切换剪贴板历史", PanelDirect::Clipboard),
@@ -112,6 +119,10 @@ fn daily_aliases_select_the_header_independently_of_card_filters() {
         "动作 wjcd",
         "jtb1",
         "dkjtb1",
+        "jtbcd1",
+        "ckcd 设置",
+        "剪贴板菜",
+        "窗口菜单设置",
         "打开历史",
     ] {
         assert!(direct_context().exact(other).is_none());
@@ -127,6 +138,8 @@ fn check_group_switches(
     for group in [Group::Scoped, Group::Global] {
         for (term, action) in [
             ("文件菜单", PanelDirect::FileMenu),
+            ("窗口菜单", PanelDirect::WindowMenu),
+            ("剪贴板菜单", PanelDirect::ClipboardMenu),
             ("剪贴板", PanelDirect::Clipboard),
             ("打开剪贴板历史", PanelDirect::ClipShow),
         ] {
@@ -146,11 +159,13 @@ fn check_group_switches(
             let badge = cards[index].source_label(panel.exact_direct());
             assert_eq!(
                 badge,
-                Some(if action == PanelDirect::FileMenu {
-                    "Quicker"
-                } else {
-                    "旧动作包"
-                })
+                Some(
+                    if matches!(action, PanelDirect::Clipboard | PanelDirect::ClipShow) {
+                        "旧动作包"
+                    } else {
+                        "Quicker"
+                    }
+                )
             );
             panel.hovered = Some(cards[index].id);
             drop(panel.body(cx));
@@ -265,6 +280,10 @@ fn matching_gesture_uses_the_same_scoped_guard_for_a_renamed_card() {
 fn old_file_and_clipboard_cards_are_never_implicit_targets_or_skipped_over() {
     for title in [
         "文件菜单",
+        "窗口菜单",
+        "剪贴板菜单",
+        " CkCd ",
+        "JTBCD",
         "剪贴板",
         "打开剪贴板历史",
         "打开剪贴板",
@@ -343,6 +362,8 @@ fn check_legacy_choices(
 ) {
     for (title, partial, expected) in [
         ("文件菜单", "文件菜", PanelDirect::FileMenu),
+        ("窗口菜单", "窗口菜", PanelDirect::WindowMenu),
+        ("剪贴板菜单", "剪贴板菜", PanelDirect::ClipboardMenu),
         ("剪贴板", "剪贴", PanelDirect::Clipboard),
         ("打开剪贴板历史", "打开剪", PanelDirect::ClipShow),
     ] {
@@ -500,6 +521,7 @@ fn press(
 #[ignore = "独立隐藏面板，只检查发往测试通道的请求，不连接宿主或模拟输入"]
 fn isolated_direct_search() {
     use gpui::{Application, EntityInputHandler, WindowOptions};
+    use PanelDirect::{ClipShow, Clipboard, ClipboardMenu, FileMenu, WindowMenu};
     let (done, verified) = std::sync::mpsc::channel();
     Application::new().with_assets(crate::Assets).run(move |cx| {
         crate::message_input::init(cx);
@@ -532,6 +554,10 @@ fn isolated_direct_search() {
             assert!(rx.try_recv().is_err() && panel.is_visible());
             for (term, verb) in [
                 ("文件菜单", PanelDirect::FileMenu),
+                ("窗口菜单", WindowMenu),
+                (" CkCd ", WindowMenu),
+                ("剪贴板菜单", ClipboardMenu),
+                (" JtBcD ", ClipboardMenu),
                 (" JTB ", PanelDirect::Clipboard),
                 ("剪贴板", PanelDirect::Clipboard),
                 ("打开剪贴板", PanelDirect::ClipShow),
@@ -539,12 +565,16 @@ fn isolated_direct_search() {
                 ("dkjtb", PanelDirect::ClipShow),
             ] {
                 panel.present(window, cx);
-                assert_eq!(panel.clipboard_button(), PanelDirect::Clipboard);
+                assert_eq!(panel.header_actions(), [FileMenu, Clipboard]);
                 type_query(panel, term, cx);
-                if verb == PanelDirect::ClipShow {
-                    assert_eq!(panel.clipboard_button().button(), ("panel-clip-show", "打开历史"));
-                } else {
-                    assert_eq!(panel.clipboard_button().button(), ("panel-clipboard", "剪贴板"));
+                let expected = match verb {
+                    WindowMenu => [WindowMenu, Clipboard],
+                    ClipboardMenu | ClipShow => [FileMenu, verb],
+                    _ => [FileMenu, Clipboard],
+                };
+                assert_eq!(panel.header_actions(), expected);
+                if verb == ClipShow {
+                    assert_eq!(expected[1].button(), ("panel-clip-show", "打开历史"));
                 }
                 // 悬停旧卡只提示点击来源，不能把默认回车从直连切到旧绑定。
                 panel.hovered = panel.visible_items.first().map(|&i| panel.items[i].id);
@@ -568,6 +598,36 @@ fn isolated_direct_search() {
                 assert!(!panel.is_visible());
                 assert!(matches!(rx.try_recv(),Ok(PanelRequest::Direct(sent, target, 7))
                     if sent == verb && target.foreground == direct_context().target.foreground));
+                assert!(rx.try_recv().is_err());
+            }
+            // 输入框观察通知尚未送达时，两种菜单都不能提交前一个按钮。
+            for (slot, previous, term, menu) in [
+                (0, FileMenu, "ckcd", WindowMenu),
+                (1, Clipboard, "jtbcd", ClipboardMenu),
+            ] {
+                panel.present(window,cx);
+                panel.direct_press = Some((previous, 7));
+                panel.search.update(cx, |input, cx| input.set_text(term, cx));
+                assert!(panel.release_direct(previous, 7, cx).is_none());
+                panel.set_query(term.into());
+                assert_eq!(panel.header_actions()[slot], menu);
+                panel.direct_press = Some((menu, 7));
+                assert!(matches!(panel.release_direct(menu, 7, cx),
+                    Some(PanelRequest::Direct(sent, _, 7)) if sent == menu));
+                assert!(panel.release_direct(menu, 7, cx).is_none());
+                panel.direct_press = Some((menu, 7));
+                panel.search.update(cx, |input, cx| input.set_text("", cx));
+                assert!(panel.release_direct(menu, 7, cx).is_none());
+                panel.press_direct(menu, 7, cx);
+                assert!(panel.direct_press.is_none());
+                panel.set_query(String::new());
+                type_query(panel, term, cx);
+                panel.press_direct(menu, 7, cx);
+                panel.finish_direct_click(menu, 7, window, cx);
+                panel.finish_direct_click(menu, 7, window, cx);
+                assert!(!panel.is_visible());
+                assert!(matches!(rx.try_recv(), Ok(PanelRequest::Direct(sent, target, 7))
+                    if sent == menu && target.foreground == direct_context().target.foreground));
                 assert!(rx.try_recv().is_err());
             }
             // 同一位置从切换变为打开时，不沿用按下旧按钮的动作。

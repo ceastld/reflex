@@ -21,6 +21,7 @@ impl Verb {
         }
         match self {
             Self::FileMenu => Some("打开文件菜单"),
+            Self::ClipboardMenu | Self::WindowMenu => Some("打开菜单"),
             Self::ClipShow => Some("打开历史"),
             _ if self.needs_target() => None,
             _ => Some("运行"),
@@ -168,7 +169,9 @@ impl Workspace {
         let Some(id) = self.draft_id(None) else {
             return;
         };
-        if self.test_data || !(verb.is_clipboard() || verb == Verb::FileMenu) {
+        if self.test_data
+            || !(verb.is_clipboard() || verb == Verb::FileMenu || verb.is_category_menu())
+        {
             self.dispatch_action(id, ActionSpec::Plugin(reference), cx);
             return;
         }
@@ -633,7 +636,9 @@ fn workspace_buttons_open_history_and_a_plain_menu_without_exposing_selection_ac
     assert_eq!(Verb::ClipShow.workspace_button(false), Some("打开历史"));
     for verb in super::WHEEL_VERBS {
         assert_eq!(verb.workspace_button(true), None);
-        if verb.needs_target() && verb != Verb::FileMenu {
+        if verb.is_category_menu() {
+            assert_eq!(verb.workspace_button(false), Some("打开菜单"));
+        } else if verb.needs_target() && verb != Verb::FileMenu {
             assert_eq!(verb.workspace_button(false), None);
         }
     }
@@ -903,7 +908,13 @@ fn isolated_extension_ui() {
                     let draft = v.pending.clone();
                     assert!(v.can_run_eaclip());
                     assert!(v.workspace_target(w).is_err());
-                    for verb in [Verb::FileMenu, Verb::ClipShow, Verb::ClipToggle] {
+                    for verb in [
+                        Verb::FileMenu,
+                        Verb::ClipShow,
+                        Verb::ClipToggle,
+                        Verb::ClipboardMenu,
+                        Verb::WindowMenu,
+                    ] {
                         v.action_error = None;
                         v.run_eaclip(PluginActionRef::eaclip(verb), w, cx);
                         assert_eq!(

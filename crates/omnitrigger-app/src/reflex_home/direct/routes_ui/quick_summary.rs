@@ -24,6 +24,8 @@ fn purpose(route: Route) -> (&'static str, &'static str) {
                 Verb::Bookmarks => "需浏览器连接器和书签权限",
                 Verb::Reopen => "按 EaClip 偏好重开或显示列表",
                 Verb::ReopenList => "只显示最近关闭的文件夹列表",
+                Verb::ClipboardMenu => "打开 EaClip 双栏剪贴板菜单",
+                Verb::WindowMenu => "打开 EaClip 窗口列表，手动选择操作",
             };
             (verb.wheel_label(), effect)
         }

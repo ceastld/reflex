@@ -25,6 +25,8 @@ pub(crate) const COLLECT_COPY_HINT: &str =
 
 pub(crate) fn eaclip_hint(verb: Verb) -> Option<&'static str> {
     match verb {
+        Verb::ClipboardMenu => Some("在原窗口打开 EaClip 双栏剪贴板菜单，浏览历史并预览内容，不读取选区。"),
+        Verb::WindowMenu => Some("从原窗口打开 EaClip 窗口菜单，选择要切换或管理的窗口，不读取选区。"),
         Verb::Bookmarks => Some(BOOKMARK_HINT),
         Verb::Reopen => Some("按 EaClip 偏好处理。点击式轮盘按住左 Ctrl 选中可直接显示重开列表。"),
         Verb::ReopenList => Some("显示最近关闭的文件夹列表，选择后再打开。"),
@@ -240,6 +242,32 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::plugins::PluginActionRef;
+
+    #[test]
+    fn eaclip_menus_are_available_across_layouts_without_a_connector_or_selection() {
+        for verb in [Verb::ClipboardMenu, Verb::WindowMenu] {
+            let reference = PluginActionRef::eaclip(verb);
+            assert_eq!(Verb::from_wheel_action(&reference), Some(verb));
+            assert!(verb.needs_target());
+            let action = ActionSpec::Plugin(reference);
+            assert!(!uses_connector(&action));
+            assert!(!needs_chrome_page(&action));
+            assert!(!needs_file_selection(&action));
+            let hint = eaclip_hint(verb).unwrap();
+            assert!(hint.contains("原窗口") && hint.contains("不读取选区"));
+            for scope in [
+                None,
+                Some(WheelScope::App("@desktop".into())),
+                Some(WheelScope::App("code.exe".into())),
+                Some(WheelScope::App("chrome.exe".into())),
+            ] {
+                assert_eq!(
+                    scope_mismatch(scope.as_ref(), &CompiledScenes::default(), &action),
+                    None
+                );
+            }
+        }
+    }
 
     #[test]
     fn typed_links_are_explicit_choices_without_a_browser_or_file_selection() {

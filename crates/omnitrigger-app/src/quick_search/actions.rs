@@ -14,6 +14,8 @@ pub(super) struct EaClipShortcuts {
     unavailable_reason: Option<&'static str>,
     clipboard: bool,
     clipboard_show: bool,
+    clipboard_menu: bool,
+    window_menu: bool,
     search_toggle: bool,
     files: bool,
     page_link: bool,
@@ -59,6 +61,8 @@ impl EaClipShortcuts {
             unavailable_reason: Some("EaClip 暂不可用，请在扩展页检查。"),
             clipboard: available(Verb::ClipToggle),
             clipboard_show: available(Verb::ClipShow),
+            clipboard_menu: available(Verb::ClipboardMenu),
+            window_menu: available(Verb::WindowMenu),
             search_toggle: available(Verb::SearchToggle),
             files: available(Verb::FileMenu),
             page_link: available(Verb::SavePageLink),
@@ -87,7 +91,9 @@ impl EaClipShortcuts {
     }
 
     pub(super) fn direct_query(query: &str) -> Option<Verb> {
-        Verb::panel_query(query).or_else(|| Verb::collection_query(query))
+        Verb::panel_query(query)
+            .or_else(|| Verb::menu_query(query))
+            .or_else(|| Verb::collection_query(query))
     }
 
     pub(super) fn protected_query(&self, query: &str) -> Option<Verb> {
@@ -143,6 +149,8 @@ impl EaClipShortcuts {
                 Verb::FileMenu => self.files,
                 Verb::ClipToggle => self.clipboard,
                 Verb::ClipShow => self.clipboard_show,
+                Verb::ClipboardMenu => self.clipboard_menu,
+                Verb::WindowMenu => self.window_menu,
                 Verb::SaveTypedLink => self.typed_link,
                 Verb::SaveSelectedFiles => self.selected_files,
                 Verb::CollectSelection => self.text_draft,
@@ -689,6 +697,43 @@ mod tests {
     }
 
     #[test]
+    fn menu_shortcuts_require_their_own_reference_and_never_promote_a_namesake() {
+        for (verb, title, alias, other) in [
+            (Verb::ClipboardMenu, "剪贴板菜单", "JtBcD", "ckcd"),
+            (Verb::WindowMenu, "窗口菜单", "CkCd", "jtbcd"),
+        ] {
+            let mut index = shortcut_index(&Plugins::default(), false);
+            index.eaclip_shortcuts = EaClipShortcuts::new(true, false, |reference| {
+                Verb::from_reference(reference).filter(|found| *found == verb)
+            });
+            let direct = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
+            let mut legacy = package(&format!("legacy.{}", alias.to_lowercase()), title);
+            legacy.package_name = "EaClip".into();
+            index.actions.insert(0, SearchAction::from_package(&legacy));
+            let old = ActionSpec::Invoke(default_call(&legacy));
+            for query in [title, alias] {
+                assert_eq!(Verb::panel_query(query), None);
+                let items = destinations(&index, query);
+                assert!(
+                    matches!(&items[0], Destination::RunAction { action, .. } if **action == direct)
+                );
+                assert!(items[1..].iter().any(|item| matches!(item,
+                    Destination::RunAction { action, provider, .. }
+                        if **action == old && provider.starts_with("动作包 · legacy."))));
+            }
+            for query in [other, "jtb", "dkjtb", "wjcd"] {
+                assert!(matches!(&destinations(&index, query)[0],
+                    Destination::EaClipUnavailable { verb: missing, .. } if *missing != verb));
+            }
+            index.actions.retain(|entry| entry.action != direct);
+            for query in [title, alias] {
+                assert!(matches!(&destinations(&index, query)[0],
+                    Destination::EaClipUnavailable { verb: missing, .. } if *missing == verb));
+            }
+        }
+    }
+
+    #[test]
     fn open_clipboard_keeps_namesakes_and_never_falls_back_to_toggle() {
         let mut plugins = Plugins::default();
         plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 9)));
@@ -790,6 +835,8 @@ mod tests {
             ("JtB", Verb::ClipToggle),
             ("DKJTB", Verb::ClipShow),
             ("WJCD", Verb::FileMenu),
+            (" JtBcD ", Verb::ClipboardMenu),
+            ("\tCkCd\u{3000}", Verb::WindowMenu),
             (" JhSs ", Verb::SearchToggle),
             ("WySc", Verb::SavePageLink),
             ("XzLj", Verb::SaveSelectedLink),
@@ -814,6 +861,14 @@ mod tests {
             "动作：打开剪贴板历史",
             "应用: dkjtb",
             "wjcd 1",
+            "jtbcdx",
+            "jtbcd 1",
+            "ckc",
+            "ckcd 1",
+            "动作：jtbcd",
+            "应用: ckcd",
+            "动作: 窗口菜单",
+            "动作: 剪贴板菜单",
             "聚合",
             "聚合搜索框",
             "jhss 1",
@@ -885,7 +940,9 @@ mod tests {
                 destinations(index, "剪贴板")[0],
                 Destination::Page(Page::TextHistory)
             );
-            for query in ["jtb", "wjcd", "dkjtb", "xzsc", "fzsc", "wjsc", "sdscwz"] {
+            for query in [
+                "jtb", "wjcd", "dkjtb", "jtbcd", "ckcd", "xzsc", "fzsc", "wjsc", "sdscwz",
+            ] {
                 assert!(matches!(index.results(query), Results::ApplicationsLoading));
             }
         }
@@ -901,7 +958,9 @@ mod tests {
                     ..
                 ]
             ));
-            for query in ["jtb", "wjcd", "dkjtb", "xzsc", "fzsc", "wjsc", "sdscwz"] {
+            for query in [
+                "jtb", "wjcd", "dkjtb", "jtbcd", "ckcd", "xzsc", "fzsc", "wjsc", "sdscwz",
+            ] {
                 assert!(matches!(destinations(index, query).as_slice(),
                     [Destination::EaClipUnavailable { reason, .. }] if reason.contains("扩展页")));
             }
@@ -917,6 +976,8 @@ mod tests {
     fn first_enable_protects_only_exact_direct_queries_before_settings_are_saved() {
         for (term, expected) in [
             (" WjCd ", Verb::FileMenu),
+            (" JtBcD ", Verb::ClipboardMenu),
+            ("CkCd", Verb::WindowMenu),
             ("JtB", Verb::ClipToggle),
             ("DkJtB", Verb::ClipShow),
             ("XzSc", Verb::CollectSelection),
@@ -956,6 +1017,10 @@ mod tests {
         for (query, verb) in [
             ("文件菜单", Verb::FileMenu),
             (" WjCd ", Verb::FileMenu),
+            ("剪贴板菜单", Verb::ClipboardMenu),
+            (" JtBcD ", Verb::ClipboardMenu),
+            ("窗口菜单", Verb::WindowMenu),
+            ("CkCd", Verb::WindowMenu),
             ("剪贴板", Verb::ClipToggle),
             ("剪贴板历史", Verb::ClipToggle),
             ("切换剪贴板历史", Verb::ClipToggle),

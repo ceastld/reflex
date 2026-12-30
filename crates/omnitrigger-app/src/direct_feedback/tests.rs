@@ -62,7 +62,7 @@ fn panel_buttons_consume_only_their_own_terminal_receipt_once() {
 }
 
 #[test]
-fn ordinary_panel_bindings_report_only_file_menu_and_clipboard_failures() {
+fn ordinary_panel_bindings_report_only_direct_menu_and_clipboard_failures() {
     let source = HitSource::Panel;
     for verb in eaclip::WHEEL_VERBS.into_iter().chain(eaclip::HISTORY_VERBS) {
         let mut pending = Pending::default();
@@ -74,7 +74,14 @@ fn ordinary_panel_bindings_report_only_file_menu_and_clipboard_failures() {
         assert!(pending.panel_reply(&event).is_none());
         assert!(pending.search_reply(&event).is_none());
         let notice = pending.host_reply(&event);
-        if matches!(verb, Verb::FileMenu | Verb::ClipToggle | Verb::ClipShow) {
+        if matches!(
+            verb,
+            Verb::FileMenu
+                | Verb::ClipToggle
+                | Verb::ClipShow
+                | Verb::ClipboardMenu
+                | Verb::WindowMenu
+        ) {
             check(rejected.unwrap(), source, verb.wheel_label(), "未提交");
             check(busy.unwrap(), source, verb.wheel_label(), "上次操作");
             check(notice.unwrap(), source, verb.wheel_label(), "EaClip");

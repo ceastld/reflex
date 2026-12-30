@@ -21,6 +21,8 @@ impl PanelDirect {
             Self::FileMenu => Verb::FileMenu,
             Self::Clipboard => Verb::ClipToggle,
             Self::ClipShow => Verb::ClipShow,
+            Self::ClipboardMenu => Verb::ClipboardMenu,
+            Self::WindowMenu => Verb::WindowMenu,
             Self::Tool(tool) => tool.verb(),
         }
     }
@@ -57,9 +59,15 @@ impl Workspace {
             && !self.mode.history_only()
             && !self.recording
             && !self.legacy_close_requested
-            && [Verb::FileMenu, Verb::ClipToggle, Verb::ClipShow]
-                .into_iter()
-                .all(|verb| self.panel_verb_ready(verb))
+            && [
+                Verb::FileMenu,
+                Verb::ClipToggle,
+                Verb::ClipShow,
+                Verb::ClipboardMenu,
+                Verb::WindowMenu,
+            ]
+            .into_iter()
+            .all(|verb| self.panel_verb_ready(verb))
     }
 
     fn panel_review_busy(&self) -> bool {
@@ -195,6 +203,8 @@ mod tests {
                 PanelDirect::Clipboard,
                 PanelDirect::FileMenu,
                 PanelDirect::ClipShow,
+                PanelDirect::ClipboardMenu,
+                PanelDirect::WindowMenu,
             ]
             .into_iter()
             .chain(PanelTool::ALL.map(PanelDirect::Tool))
@@ -274,6 +284,12 @@ mod tests {
             (PanelDirect::FileMenu, Verb::FileMenu, "file-menu"),
             (PanelDirect::Clipboard, Verb::ClipToggle, "clip-toggle"),
             (PanelDirect::ClipShow, Verb::ClipShow, "clip-show"),
+            (
+                PanelDirect::ClipboardMenu,
+                Verb::ClipboardMenu,
+                "clipboard-menu",
+            ),
+            (PanelDirect::WindowMenu, Verb::WindowMenu, "window-menu"),
         ] {
             assert_eq!(action.verb(), verb);
             assert_eq!(action.verb().id(), command);

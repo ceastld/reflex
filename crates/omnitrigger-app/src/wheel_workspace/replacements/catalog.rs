@@ -106,7 +106,11 @@ impl<'a> Catalog<'a> {
         let mut by_label = HashMap::<&str, Vec<Saved<'a>>>::new();
         let mut order = 0;
         let mut index = |title: &'a str, action: &'a ActionSpec, origin: Origin<'a>| {
-            if can_copy(action) {
+            if can_copy(action)
+                && !eaclip_choice(action).is_some_and(|verb| {
+                    verb.is_category_menu() && title.trim() != verb.wheel_label()
+                })
+            {
                 by_label.entry(title.trim()).or_default().push(Saved {
                     order,
                     title,
@@ -292,7 +296,7 @@ fn preset_target(kind: PresetKind, label: &str, site: Option<SearchSite>) -> Opt
                 _ => Some(action),
             }
         }
-        PresetKind::EaClip => unique_action(eaclip_actions(|name| name == label)),
+        PresetKind::EaClip => unique_action(eaclip_actions(|name| name == label, preset_verb)),
     }
 }
 
@@ -330,10 +334,13 @@ fn unique_action(entries: impl Iterator<Item = Builtin>) -> Option<ActionSpec> {
     actions.all(|action| action == first).then_some(first)
 }
 
-fn eaclip_actions(contains: impl Fn(&str) -> bool) -> impl Iterator<Item = Builtin> {
+fn eaclip_actions(
+    contains: impl Fn(&str) -> bool,
+    allowed: fn(Verb) -> bool,
+) -> impl Iterator<Item = Builtin> {
     WHEEL_VERBS
         .into_iter()
-        .filter(move |verb| replacement_verb(*verb) && contains(verb.wheel_label()))
+        .filter(move |verb| allowed(*verb) && contains(verb.wheel_label()))
         .map(|verb| {
             (
                 verb.wheel_label(),
@@ -343,7 +350,7 @@ fn eaclip_actions(contains: impl Fn(&str) -> bool) -> impl Iterator<Item = Built
         })
 }
 
-// 全量列表按预设、EaClip、Chrome 的顺序展示。手选和预选使用相同定义。
+// 全量列表按预设、EaClip、Chrome 的顺序展示。手选额外开放需要用户判断用途的菜单。
 fn builtins(
     labels: &HashSet<String>,
     filtered: bool,
@@ -355,7 +362,7 @@ fn builtins(
             && matches!(&action, ActionSpec::Selection(selection) if SearchSite::of(selection).is_some());
         add(label, action, origin);
     }
-    for (label, action, origin) in eaclip_actions(|name| labels.contains(name)) {
+    for (label, action, origin) in eaclip_actions(|name| labels.contains(name), replacement_verb) {
         add(label, action, origin);
     }
     for (label, action, origin) in

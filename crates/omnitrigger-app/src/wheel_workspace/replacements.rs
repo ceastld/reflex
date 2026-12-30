@@ -410,6 +410,11 @@ fn replacement_verb(verb: Verb) -> bool {
     !matches!(verb, Verb::SaveSelectedFiles | Verb::SaveTypedLink)
 }
 
+// 剪贴板和窗口菜单只在标准名称的候选中手选。旧格的标题不能证明它的用途。
+fn preset_verb(verb: Verb) -> bool {
+    replacement_verb(verb) && !verb.is_category_menu()
+}
+
 fn can_copy(action: &ActionSpec) -> bool {
     matches!(
         action,
@@ -1503,6 +1508,8 @@ mod tests {
             ("收藏选中网址", Verb::SaveSelectedLink),
             ("重开列表", Verb::ReopenList),
             ("打开剪贴板历史", Verb::ClipShow),
+            ("剪贴板菜单", Verb::ClipboardMenu),
+            ("窗口菜单", Verb::WindowMenu),
         ] {
             let mut wheels = plugin_wheel(name);
             let original = wheels.clone();
@@ -1535,6 +1542,8 @@ mod tests {
             "剪贴板",
             "剪贴板历史",
             "切换剪贴板历史",
+            "剪贴板菜单设置",
+            "切换窗口菜单",
         ] {
             let wheels = plugin_wheel(label);
             let group = ReplacementScope::All

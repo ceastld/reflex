@@ -1612,6 +1612,8 @@ mod tests {
             (Verb::SearchFavorites, "search-favorites", "搜索收藏", 71),
             (Verb::OpenFavorites, "open-favorites", "打开收藏", 79),
             (Verb::FileMenu, "file-menu", "文件菜单", 69),
+            (Verb::ClipboardMenu, "clipboard-menu", "剪贴板菜单", 67),
+            (Verb::WindowMenu, "window-menu", "窗口菜单", 84),
             (Verb::Bookmarks, "bookmarks", "书签菜单", 66),
             (Verb::Reopen, "reopen", "重开", 82),
             (Verb::CollectSelection, "collect-selection", "选中收藏", 83),
@@ -1674,6 +1676,20 @@ mod tests {
                 enabled.eaclip_verb(&action, false),
                 Err(PluginError::IncompatibleVersion)
             );
+        }
+    }
+
+    #[test]
+    fn eaclip_menu_buttons_only_declare_their_own_menu_effect() {
+        let plugins = Plugins::default();
+        for (verb, effect) in [
+            (Verb::ClipboardMenu, "clipboard_history"),
+            (Verb::WindowMenu, "window_menu"),
+        ] {
+            let reference = PluginActionRef::eaclip(verb);
+            let (_, definition) = plugins.definition(&reference).unwrap();
+            assert_eq!(definition.effects, [effect]);
+            assert!(definition.parameters.is_empty());
         }
     }
 

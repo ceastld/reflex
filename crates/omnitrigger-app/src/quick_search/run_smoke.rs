@@ -92,6 +92,8 @@ fn check_late_search_events(
     let origin = search.origin_ticket.clone();
     for (term, expected) in [
         ("wjcd", Verb::FileMenu),
+        ("JtBcD", Verb::ClipboardMenu),
+        ("窗口菜单", Verb::WindowMenu),
         ("JtB", Verb::ClipToggle),
         ("打开剪贴板历史", Verb::ClipShow),
     ] {
@@ -149,7 +151,7 @@ fn check_eaclip_cache(
         v.test_data = false;
         v.eaclip_changing = false;
         let broken = SearchIndex::from_workspace(v);
-        for query in ["JtB", "wjcd", "DKJTB", "xzsc"] {
+        for query in ["JtB", "wjcd", "DKJTB", "jtbcd", "ckcd", "xzsc"] {
             assert!(matches!(broken.results(query), Results::Destinations(items)
                 if matches!(items.first(), Some(Destination::EaClipUnavailable { reason, .. })
                     if reason.contains("插件设置") && !reason.contains("private"))));
@@ -178,6 +180,13 @@ fn check_eaclip_cache(
     assert!(matches!(&search.results, Results::Destinations(items)
         if matches!(items.first(), Some(Destination::EaClipUnavailable { reason, .. })
             if reason.contains("未启用"))));
+    for (term, expected) in [("jtbcd", Verb::ClipboardMenu), ("ckcd", Verb::WindowMenu)] {
+        assert!(
+            matches!(search.index.results(term), Results::Destinations(items)
+            if matches!(items.first(), Some(Destination::EaClipUnavailable { verb, reason })
+                if *verb == expected && reason.contains("未启用")))
+        );
+    }
     workspace.update(cx, |v, _| v.test_data = true);
 }
 
@@ -249,10 +258,11 @@ fn isolated_eaclip_search() {
                 let original_plugins = v.plugins.clone();
                 v.test_data = false;
                 v.plugins.simulate_eaclip_install(Err(r"D:\private\example.exe".into()));
-                let missing = ["WjCd", "DKJTB", "XzSc", "FzSc", "WjSc", "SdScWz"]
+                let missing = ["WjCd", "DKJTB", "JtBcD", "CkCd", "XzSc", "FzSc", "WjSc", "SdScWz"]
                     .map(|term| (SearchIndex::from_workspace(v), term, "扩展页"));
                 for verb in [
                     Verb::FileMenu, Verb::ClipToggle, Verb::ClipShow, Verb::SearchToggle, Verb::NewNote,
+                    Verb::ClipboardMenu, Verb::WindowMenu,
                     Verb::OpenFavorites, Verb::SearchFavorites, Verb::SaveSelectedLink, Verb::SaveTypedLink,
                     Verb::CollectSelection, Verb::CollectCopy, Verb::SaveSelectedFiles,
                 ] {
@@ -284,6 +294,10 @@ fn isolated_eaclip_search() {
                 ("DkJtB", Verb::ClipShow),
                 ("文件菜单", Verb::FileMenu),
                 ("wjcd", Verb::FileMenu),
+                ("剪贴板菜单", Verb::ClipboardMenu),
+                ("JtBcD", Verb::ClipboardMenu),
+                ("窗口菜单", Verb::WindowMenu),
+                ("CkCd", Verb::WindowMenu),
                 ("聚合搜索", Verb::SearchToggle),
                 ("切换聚合搜索", Verb::SearchToggle),
                 ("JhSs", Verb::SearchToggle),
