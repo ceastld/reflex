@@ -8,6 +8,7 @@ pub(crate) use direct::routes;
 pub(crate) use direct::WheelTrial;
 mod effects;
 mod gestures;
+mod notices;
 mod paste;
 mod search_switch;
 #[cfg(test)]
@@ -41,7 +42,8 @@ pub(super) struct Home {
     include_packages: bool,
     pub trial: Option<Trial>,
     practice: Option<Box<crate::gesture_editor::GestureDraft>>,
-    // 试画并未使用首页已填写的需求，保存或撤销时保留输入。
+    notice_review: Option<notices::Review>,
+    // 试画和整理提示均不使用首页已填写的需求，保存或撤销时保留输入。
     preserve_input: bool,
     expanded: bool,
     limit: usize,
@@ -82,6 +84,7 @@ impl Home {
             include_packages: true,
             trial: None,
             practice: None,
+            notice_review: None,
             preserve_input: false,
             expanded: false,
             limit: 12,
@@ -139,6 +142,7 @@ impl Workspace {
             || self.home.edit.is_some()
             || self.home.job.is_some()
             || self.home.trial.is_some()
+            || self.home.notice_review.is_some()
             || self.home.settings_cleanup.is_some()
             || self.reviewing_home_wheel()
     }
@@ -153,6 +157,7 @@ impl Workspace {
             && self.home.job.is_none()
             && self.home.edit.is_none()
             && self.home.trial.is_none()
+            && self.home.notice_review.is_none()
             && self.home.draft.is_none()
             && self.home.wheel_batch.is_none()
             && self.home.invalid.is_none()
@@ -236,7 +241,9 @@ impl Workspace {
             self.package_unavailable_reason(call)
         }) {
             Ok(preview) => {
-                self.home.preserve_input = self.home.practice.is_some();
+                self.home.preserve_input =
+                    self.home.practice.is_some() || self.home.notice_review.is_some();
+                self.home.notice_review = None;
                 self.home.practice = None;
                 self.home.draft = Some(preview);
                 self.home.invalid = None;
@@ -355,6 +362,7 @@ impl Workspace {
 
     pub(super) fn finish_trial(&mut self) {
         self.home.practice = None;
+        self.home.notice_review = None;
         if self.home.trial.take().is_some() {
             self.sync_bindings();
         }
@@ -499,6 +507,10 @@ impl Workspace {
         let trial = self.home.trial.is_some();
         let details = self.home.expanded;
         let gestures = gestures::has_gestures(preview);
+        let disabling = preview.ids.iter().all(|&id| {
+            self.binding(id).is_some_and(|old| old.enabled)
+                && preview.after(id).is_some_and(|item| !item.enabled)
+        });
         let matches = self.practice_matches();
         let mut rows = div().flex().flex_col().gap(px(10.));
         for &id in &preview.ids {
@@ -508,6 +520,8 @@ impl Workspace {
             let label = match (old, new) {
                 (_, None) => "移除",
                 (None, _) => "新增",
+                (Some(before), Some(after)) if before.enabled && !after.enabled => "停用",
+                (Some(before), Some(after)) if !before.enabled && after.enabled => "启用",
                 _ => "修改",
             };
             let mut row = div()
@@ -652,7 +666,7 @@ impl Workspace {
                 })),
             )
             .child(div().flex_1());
-        if !undo && !gestures && self.listener() == Listener::Listening {
+        if !undo && !gestures && !disabling && self.listener() == Listener::Listening {
             controls = controls.child(
                 button(
                     "home-try",
@@ -738,6 +752,8 @@ impl Workspace {
                     "现在去目标窗口按下组合，只显示匹配提示，命中一次或 15 秒后恢复。"
                 } else if undo {
                     "只回退上次保存的操作配置，已经发生的外部操作不会撤回。"
+                } else if disabling {
+                    "确认保存后停止监听以上组合，仍可在触发器中重新启用。"
                 } else if gestures {
                     "从圆点画到箭头。保存后按住对应鼠标键绘制，松开触发。"
                 } else {
@@ -894,6 +910,7 @@ impl Workspace {
     pub(super) fn render_home(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let busy = self.home.job.is_some();
         let free = !busy
+            && self.home.notice_review.is_none()
             && self.home.draft.is_none()
             && self.home.invalid.is_none()
             && self.home.wheel_batch.is_none();
@@ -955,7 +972,9 @@ impl Workspace {
             body = body.children(self.undo_retirement_entry(cx));
             body = body.children(self.local_route_entries(cx));
         }
-        if let Some(batch) = &self.home.wheel_batch {
+        if let Some(review) = &self.home.notice_review {
+            body = body.child(self.notice_choices(review, cx));
+        } else if let Some(batch) = &self.home.wheel_batch {
             body = body.child(match batch {
                 direct::Review::Local(local) => self.local_review(local, cx),
                 direct::Review::Chrome(choice) => self.chrome_review(choice, cx),
@@ -1038,6 +1057,7 @@ impl Workspace {
         }
         if !busy
             && !practice
+            && self.home.notice_review.is_none()
             && self.home.edit.is_none()
             && self.home.invalid.is_none()
             && self.home.wheel_batch.is_none()
@@ -1077,6 +1097,7 @@ impl Workspace {
                                 format!("已保存的操作 · {count}")
                             }),
                     )
+                    .children(self.notice_entry(cx))
                     .when(!practice, |row| {
                         row.child(
                             button("home-manual", "手动录制", Tone::Secondary, true).on_click(

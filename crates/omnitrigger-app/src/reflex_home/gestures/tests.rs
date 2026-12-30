@@ -233,6 +233,38 @@ fn isolated_gesture_review() {
                     v.confirm_home(cx).unwrap();
                     assert_eq!(v.triggers.bindings(), preview.next);
                     assert_eq!(v.home.input.read(cx).text_ref(), "未提交的需求");
+                    // 保留这批手势，使用同一窗口核对仅提示的出厂组合。
+                    assert!(v.notice_entry(cx).is_some());
+                    v.open_notices(cx);
+                    assert!(v.home_changes_pending() && !v.home_idle());
+                    v.toggle_practice(cx);
+                    assert!(v.home.practice.is_none() && !pending.exists());
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |v, _, cx| {
+                    v.stage_notices(cx);
+                    assert!(v.home.notice_review.is_none());
+                    let proposed = v.home.draft.as_ref().unwrap();
+                    assert_eq!(proposed.ids, [1, 2, 3]);
+                    assert_eq!(v.triggers.bindings(), preview.next);
+                    assert!(v.notice_entry(cx).is_none());
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |v, _, cx| {
+                    v.confirm_home(cx).unwrap();
+                    assert!(v.notice_entry(cx).is_none());
+                    assert!(preview
+                        .ids
+                        .iter()
+                        .all(|&id| v.binding(id) == preview.after(id)));
+                    assert_eq!(v.home.input.read(cx).text_ref(), "未提交的需求");
+                    v.home.draft = reflex::pending(&path, true).unwrap();
+                    v.confirm_home(cx).unwrap();
+                    assert_eq!(v.triggers.bindings(), preview.next);
                     assert!(v.hits.is_empty() && v.backend.is_none());
                     assert_eq!(v.manual_run_count, 0);
                     send.send(()).unwrap();
