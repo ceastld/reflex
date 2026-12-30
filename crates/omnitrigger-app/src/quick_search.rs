@@ -7361,7 +7361,7 @@ impl QuickSearch {
                         "没有可用轮盘，请到轮盘页检查配置"
                     }
                     Some((Scope::ChromeWheel, _)) => {
-                        "可输入 Chrome轮盘，或 Chrome轮盘: 文件菜单 剪贴板"
+                        "可输入 Chrome轮盘，或 Chrome轮盘: 文件菜单 剪贴板 新建笔记"
                     }
                     _ => "未找到匹配项",
                 })
@@ -7982,9 +7982,17 @@ impl Render for QuickSearch {
                     (label, hint.to_owned())
                 })
         };
+        let chrome_button = self.eaclip_chrome_button(cx);
+        let header = div();
+        #[cfg(all(test, windows))]
+        let header = header.when(chrome_button.is_some(), |header| {
+            header.on_children_prepainted(|bounds, _, _| {
+                run_smoke::CHROME_BUTTON.set(bounds.get(1).map(|b| b.center()));
+            })
+        });
         Self::frame(cx)
             .child(
-                div()
+                header
                     .flex()
                     .justify_between()
                     .items_center()
@@ -8014,6 +8022,7 @@ impl Render for QuickSearch {
                                     .tooltip(theme::text_tooltip(format!("{hint}\n{path}").into()))
                             }),
                     )
+                    .when_some(chrome_button, |header, button| header.child(button))
                     .when(
                         !naming_bookmark
                             && query.trim().is_empty()

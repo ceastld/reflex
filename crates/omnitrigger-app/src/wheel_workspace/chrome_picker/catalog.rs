@@ -39,6 +39,7 @@ impl Choice {
 }
 
 pub(super) const COMMON: &str = "EaClip 常用";
+pub(super) const FAVORITES: &str = "书签、收藏与笔记";
 
 pub(super) const COMMON_ACTIONS: [(Verb, u8); 8] = [
     (Verb::FileMenu, 3),
@@ -49,6 +50,15 @@ pub(super) const COMMON_ACTIONS: [(Verb, u8); 8] = [
     (Verb::SearchToggle, 0),
     (Verb::WindowMenu, 1),
     (Verb::TextMenu, 2),
+];
+
+pub(super) const FAVORITE_ACTIONS: [Verb; 6] = [
+    Verb::Bookmarks,
+    Verb::OpenFavorites,
+    Verb::SearchFavorites,
+    Verb::NewNote,
+    Verb::SaveSelectedLink,
+    Verb::SaveTypedLink,
 ];
 
 fn common(verb: Verb, sector: u8) -> Choice {
@@ -77,7 +87,7 @@ pub(super) fn history_choices() -> [Choice; 2] {
 }
 
 pub(super) fn choices() -> Vec<Choice> {
-    let mut choices = Vec::with_capacity(20);
+    let mut choices = Vec::with_capacity(20 + FAVORITE_ACTIONS.len());
     // 先为整份目录分配固定方位，取消勾选不会使其余动作换位。
     let mut add = |label: &'static str, action, group: &'static str, hint: &'static str| {
         let index = choices.len() as u8;
@@ -143,6 +153,24 @@ pub(super) fn choices() -> Vec<Choice> {
         );
     }
     choices.extend(COMMON_ACTIONS.map(|(verb, sector)| common(verb, sector)));
+    for (sector, verb) in FAVORITE_ACTIONS.into_iter().enumerate() {
+        let hint = match verb {
+            Verb::OpenFavorites => "打开 EaClip 收藏页，光标定位到搜索框。",
+            Verb::SearchFavorites => "打开 EaClip 聚合搜索，只查找收藏。",
+            Verb::NewNote => {
+                "在 EaClip 新建空白文字草稿，写好后手动保存。需 EaClip GPUI 0.34.13 或更高版本。"
+            }
+            _ => chrome_links::eaclip_hint(verb).expect("书签和链接收藏动作有使用提示"),
+        };
+        choices.push(Choice {
+            label: verb.wheel_label(),
+            action: ActionSpec::Plugin(PluginActionRef::eaclip(verb)),
+            group: FAVORITES,
+            hint,
+            ring: 2,
+            sector: sector as u8,
+        });
+    }
     choices
 }
 
@@ -159,7 +187,7 @@ mod tests {
         let choices = choices();
         let starter = browser_slots();
         assert_eq!(starter.len(), 4);
-        assert_eq!(choices.len(), 20);
+        assert_eq!(choices.len(), 26);
         for (i, choice) in choices.iter().enumerate() {
             assert!(!choice.hint.is_empty());
             assert!(!choices[..i]
@@ -214,7 +242,7 @@ mod tests {
     fn common_choices_keep_home_pair_and_give_each_direct_action_its_own_direction() {
         let choices = choices();
         assert_eq!(&choices[12..14], &history_choices());
-        for (choice, (label, verb, sector)) in choices[12..].iter().zip([
+        for (choice, (label, verb, sector)) in choices[12..20].iter().zip([
             ("文件菜单", Verb::FileMenu, 3),
             ("剪贴板", Verb::ClipToggle, 4),
             ("打开剪贴板", Verb::ClipShow, 5),
@@ -239,5 +267,43 @@ mod tests {
         assert!(choices[14].hint.contains("保持显示"));
         assert!(choices[16].hint.contains("只查找剪贴板历史"));
         assert!(choices[17].hint.contains("收藏"));
+    }
+
+    #[test]
+    fn favorites_append_six_direct_actions_and_only_bookmarks_need_the_connector() {
+        let choices = choices();
+        let favorites = &choices[20..];
+        for (sector, verb) in [
+            Verb::Bookmarks,
+            Verb::OpenFavorites,
+            Verb::SearchFavorites,
+            Verb::NewNote,
+            Verb::SaveSelectedLink,
+            Verb::SaveTypedLink,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let choice = &favorites[sector];
+            assert_eq!(choice.group, "书签、收藏与笔记");
+            assert_eq!(choice.label, verb.wheel_label());
+            assert_eq!((choice.ring, choice.sector), (2, sector as u8));
+            assert_eq!(
+                choice.action,
+                ActionSpec::Plugin(PluginActionRef::eaclip(verb))
+            );
+            assert_eq!(choice.page_collection(), None);
+            assert_eq!(
+                chrome_links::uses_connector(&choice.action),
+                verb == Verb::Bookmarks
+            );
+            assert!(!chrome_links::needs_file_selection(&choice.action));
+        }
+        assert_eq!(favorites[0].hint, chrome_links::BOOKMARK_HINT);
+        assert!(favorites[1].hint.contains("搜索框"));
+        assert!(favorites[2].hint.contains("只查找收藏"));
+        assert!(favorites[3].hint.contains("手动保存"));
+        assert!(favorites[4].hint.contains("选中"));
+        assert_eq!(favorites[5].hint, chrome_links::TYPED_LINK_HINT);
     }
 }

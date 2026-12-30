@@ -1,4 +1,7 @@
-use super::{catalog::COMMON, chrome_links, Choice, Picker, SearchSite, Verb, SCROLL};
+use super::{
+    catalog::{COMMON, FAVORITES},
+    chrome_links, Choice, Picker, SearchSite, Verb, SCROLL,
+};
 use crate::{
     button, caption, icon, small, theme,
     wheel_workspace::{position_slots, view_geometry},
@@ -8,17 +11,20 @@ use gpui::{div, prelude::*, px, FontWeight};
 use std::rc::Rc;
 
 // 只调整显示顺序。勾选、事件和排位仍使用目录中的原始索引。
-pub(super) fn display_groups(choices: &[Choice]) -> Vec<(usize, &[Choice])> {
+pub(super) fn display_groups(picker: &Picker) -> Vec<(usize, &[Choice])> {
     let mut groups = Vec::new();
     let mut start = 0;
-    for group in choices.chunk_by(|a, b| a.group == b.group) {
+    for group in picker.choices().chunk_by(|a, b| a.group == b.group) {
         groups.push((start, group));
         start += group.len();
     }
     groups.sort_by_key(|(_, group)| match group[0].group {
-        "标签与导航" => 0,
-        COMMON => 1,
-        _ => 2,
+        name if Some(name) == picker.first_group => 0,
+        "标签与导航" => 1,
+        COMMON => 2,
+        FAVORITES => 3,
+        "EaClip" => 4,
+        _ => 5,
     });
     groups
 }
@@ -132,7 +138,7 @@ impl Workspace {
 
     fn chrome_picker_choices(&self, picker: &Rc<Picker>, cx: &mut Context<Self>) -> Div {
         let mut list = div().flex().flex_col().gap(px(13.));
-        for (start, choices) in display_groups(picker.choices()) {
+        for (start, choices) in display_groups(picker) {
             let first = &choices[0];
             let group = first.group;
             let setup = if group == COMMON {
@@ -228,6 +234,7 @@ impl Workspace {
                     Some("可先选好，运行前请在扩展页连接 Chrome。")
                 }
                 "Chrome 连接器" => Some("链接会写入剪贴板。无痕打开会重新加载网址。"),
+                FAVORITES => Some(chrome_links::BOOKMARK_HINT),
                 "EaClip" if self.test_data => Some("测试档不连接日常 EaClip。"),
                 "EaClip" if picker.present(first) => {
                     Some("普通格已有此网页收藏动作，切到此类型会取消勾选。")

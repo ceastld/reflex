@@ -1,4 +1,4 @@
-use crate::wheel_workspace::chrome_picker::{common_request, ChromeTarget};
+use crate::wheel_workspace::chrome_picker::{eaclip_request, ChromeTarget};
 use crate::wheels::WheelDefinition;
 
 pub(super) struct SearchWheel {
@@ -31,7 +31,7 @@ impl SearchWheel {
 }
 
 pub(super) fn chrome_destinations(wheels: &[SearchWheel], term: &str) -> Vec<super::Destination> {
-    let Some(requested) = common_request(term) else {
+    let Some(requested) = eaclip_request(term) else {
         return Vec::new();
     };
     let mut targets: Vec<_> = wheels.iter().map(|wheel| &wheel.chrome).collect();
@@ -153,8 +153,19 @@ mod tests {
                 "{query}"
             );
         }
+        assert!(matches!(
+            index.results("Chrome轮盘: sqcd dksc sssc xjbj xzlj sdscwz wysc xzsc 新建笔记"),
+            Results::Destinations(items) if matches!(
+                items.as_slice(), [Destination::ChromeWheel {requested, ..}]
+                if requested == &[Verb::Bookmarks, Verb::OpenFavorites, Verb::SearchFavorites,
+                    Verb::NewNote, Verb::SaveSelectedLink, Verb::SaveTypedLink,
+                    Verb::SavePageLink, Verb::CollectSelection]
+            )
+        ));
         for query in [
             "Chrome轮盘: ,",
+            "Chrome轮盘: xjbj wjsc",
+            "Chrome轮盘: sqcd cklb",
             "Chrome轮盘: wjcd 其他动作",
             "Chrome轮盘: 剪贴",
             "Chrome轮盘: fzsc",

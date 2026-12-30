@@ -7,7 +7,11 @@ use crate::{
 
 const FULL: &str = "空位不足，请少选几个动作或先腾出位置。";
 
-fn vacancies(slots: &[WheelSlot], inner_sectors: u8) -> Result<Vec<WheelPosition>, String> {
+fn vacancies(
+    slots: &[WheelSlot],
+    inner_sectors: u8,
+    needed: usize,
+) -> Result<Vec<WheelPosition>, String> {
     let mut geometry = [None; 3];
     let mut taken = [[false; 16]; 3];
     for slot in slots {
@@ -26,10 +30,28 @@ fn vacancies(slots: &[WheelSlot], inner_sectors: u8) -> Result<Vec<WheelPosition
         }
         taken[ring][usize::from(p.sector)] = true;
     }
-    let mut free = Vec::new();
-    for (ring, shape) in geometry.into_iter().enumerate() {
-        let default = if ring == 0 { inner_sectors } else { 8 };
-        let (sectors, half_step) = shape.unwrap_or((default, false));
+    let mut layout = [
+        geometry[0].unwrap_or((inner_sectors, false)),
+        geometry[1].unwrap_or((8, false)),
+        geometry[2].unwrap_or((8, false)),
+    ];
+    // 同一方位的多个场景只占一个位置。仅当确实放不下时，从外到内扩展空圈。
+    let occupied = taken.iter().flatten().filter(|&&used| used).count();
+    let mut available = layout.iter().map(|&(n, _)| usize::from(n)).sum::<usize>() - occupied;
+    for (ring, (sectors, _)) in layout.iter_mut().enumerate().rev() {
+        if available >= needed {
+            break;
+        }
+        if geometry[ring].is_none() {
+            available += usize::from(16 - *sectors);
+            *sectors = 16;
+        }
+    }
+    if available < needed {
+        return Err(FULL.into());
+    }
+    let mut free = Vec::with_capacity(available);
+    for (ring, (sectors, half_step)) in layout.into_iter().enumerate() {
         for sector in 0..sectors {
             if !taken[ring][usize::from(sector)] {
                 free.push(WheelPosition {
@@ -119,7 +141,7 @@ pub(super) fn arrange(
     } else {
         8
     };
-    let mut free = vacancies(&slots, inner_sectors)?;
+    let mut free = vacancies(&slots, inner_sectors, pending.len())?;
     // 每次取所有待排动作中最合适的一对，避免先遇到的冲突抢走其他动作的原位。
     for _ in 0..pending.len() {
         let (_, item, seat) = pending
@@ -221,7 +243,7 @@ mod tests {
         for (base, ring) in [(0, 0), (4, 1), (12, 2)] {
             let mut selected = vec![false; catalog.len()];
             selected[..base].fill(true);
-            selected[12..].fill(true);
+            selected[12..20].fill(true);
             let all = arrange(&[], &catalog, &selected).unwrap();
             for (i, slot) in all[base..].iter().enumerate() {
                 assert_eq!(
@@ -229,12 +251,73 @@ mod tests {
                     fixed(ring, catalog[12 + i].sector, 8).position
                 );
             }
-            selected[12..].fill(false);
+            selected[12..20].fill(false);
             selected[15] = true;
             selected[16] = true;
             let subset = arrange(&[], &catalog, &selected).unwrap();
             assert_eq!(&subset[..base], &all[..base]);
             assert_eq!(&subset[base..], &all[base + 3..base + 5]);
+        }
+    }
+
+    #[test]
+    fn all_twenty_six_fit_without_rotating_the_first_twenty() {
+        let catalog = choices();
+        let original = arrange(&[], &catalog[..20], &[true; 20]).unwrap();
+        let all = arrange(&[], &catalog, &[true; 26]).unwrap();
+        assert_eq!(all.len(), 26);
+        assert_eq!(&all[..12], &original[..12]);
+        for (slot, previous) in all[12..20].iter().zip(&original[12..]) {
+            let old = previous.position.unwrap();
+            assert_eq!(slot.position, fixed(2, old.sector * 2, 16).position);
+            assert_eq!(slot.action, previous.action);
+        }
+        let only = arrange(&[], &catalog[20..], &[true; 6]).unwrap();
+        for (sector, (slot, added)) in (0..6).zip(only.iter().zip(&all[20..])) {
+            assert_eq!(slot.position, fixed(0, sector, 8).position);
+            assert_eq!(added.position, fixed(2, sector * 2 + 1, 16).position);
+            assert_eq!(added.action, slot.action);
+        }
+        assert_eq!(arrange(&all, &catalog, &[true; 26]).unwrap(), all);
+        // 已经保存的三圈都不能再改分区，不能只补其中几个动作。
+        assert_eq!(arrange(&original, &catalog, &[true; 26]).unwrap_err(), FULL);
+    }
+
+    #[test]
+    fn shared_scene_seats_count_once_and_existing_half_steps_stay_locked() {
+        let catalog = choices();
+        let inner = fixed(0, 2, 4);
+        let mut overlay = inner.clone();
+        overlay.scene = Some("work".into());
+        let mut middle = fixed(1, 5, 8);
+        middle.scene = Some("work".into());
+        middle.position.as_mut().unwrap().half_step = true;
+        let existing = [inner, overlay, middle];
+        for (count, outer) in [(18, 8), (26, 16)] {
+            let slots = arrange(&existing, &catalog[..count], &[true; 26][..count]).unwrap();
+            assert_eq!(slots[..3], existing);
+            let mut used = std::collections::HashSet::from([(0, 2), (1, 5)]);
+            for slot in &slots[3..] {
+                let p = slot.position.unwrap();
+                assert!(used.insert((p.ring, p.sector)));
+                assert_eq!(p.sectors, [4, 8, outer][usize::from(p.ring)]);
+                assert_eq!(p.half_step, p.ring == 1);
+            }
+            assert_eq!(used.len(), count + 2);
+        }
+    }
+
+    #[test]
+    fn occupied_outer_ring_expands_only_as_many_empty_rings_as_needed() {
+        let catalog = choices();
+        let outer = [fixed(2, 0, 3), fixed(2, 1, 3)];
+        for (existing, inner) in [(&outer[..1], 8), (&outer[..], 16)] {
+            let slots = arrange(existing, &catalog, &[true; 26]).unwrap();
+            assert_eq!(&slots[..existing.len()], existing);
+            for slot in slots {
+                let p = slot.position.unwrap();
+                assert_eq!(p.sectors, [inner, 16, 3][usize::from(p.ring)]);
+            }
         }
     }
 

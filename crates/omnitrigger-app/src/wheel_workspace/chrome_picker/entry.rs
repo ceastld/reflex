@@ -84,17 +84,22 @@ impl ChromeTarget {
     }
 }
 
-pub(crate) fn common_request(term: &str) -> Option<Vec<Verb>> {
+pub(crate) fn supports_eaclip(verb: Verb) -> bool {
+    catalog::COMMON_ACTIONS
+        .iter()
+        .any(|&(allowed, _)| allowed == verb)
+        || catalog::FAVORITE_ACTIONS.contains(&verb)
+        || matches!(verb, Verb::SavePageLink | Verb::CollectSelection)
+}
+
+pub(crate) fn eaclip_request(term: &str) -> Option<Vec<Verb>> {
     let mut requested = Vec::new();
     for word in term
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、'))
         .filter(|s| !s.is_empty())
     {
         let verb = Verb::exact_query(word)?;
-        if !catalog::COMMON_ACTIONS
-            .iter()
-            .any(|&(allowed, _)| allowed == verb)
-        {
+        if !supports_eaclip(verb) {
             return None;
         }
         if !requested.contains(&verb) {
@@ -106,7 +111,7 @@ pub(crate) fn common_request(term: &str) -> Option<Vec<Verb>> {
 
 impl Picker {
     /// 指定动作时只勾选请求的项目。已有动作不占第二格，独立新轮盘仍可选择。
-    fn preselect_common(
+    fn preselect_eaclip(
         &mut self,
         requested: &[Verb],
         ready: impl Fn(&super::Choice) -> Result<(), String>,
@@ -122,9 +127,12 @@ impl Picker {
                 .choices()
                 .iter()
                 .enumerate()
-                .find(|(_, c)| c.group == catalog::COMMON && c.action == action)
+                .find(|(_, c)| c.action == action)
                 .ok_or("动作已变化，请重新选择。")?;
+            let group = choice.group;
             ready(choice)?;
+            // 只在首次进入时置顶，手动勾选不会改变列表顺序。
+            self.first_group.get_or_insert(group);
             indices.push(index);
         }
         for i in indices {
@@ -177,7 +185,7 @@ impl Workspace {
         };
         if !requested.is_empty() {
             let selection = Rc::make_mut(&mut picker)
-                .preselect_common(requested, |c| self.can_choose_chrome_action(c));
+                .preselect_eaclip(requested, |c| self.can_choose_chrome_action(c));
             self.error = match selection {
                 Err(reason) => Some(reason),
                 Ok(()) if picker.count() == 0 => {
@@ -199,14 +207,45 @@ mod tests {
 
     #[test]
     fn fast_request_accepts_each_common_action_once_and_keeps_history_separate_from_search() {
-        let requested = common_request(
+        let requested = eaclip_request(
             "文件菜单 jtb 打开剪贴板 剪贴板菜单 jtbss 聚合搜索 窗口菜单 文本菜单 ssjtb",
         )
         .unwrap();
         assert_eq!(requested, catalog::COMMON_ACTIONS.map(|(verb, _)| verb));
-        assert_eq!(common_request(" "), Some(vec![]));
-        assert_eq!(common_request("剪贴板设置"), None);
-        assert_eq!(common_request("wjcd 复制选区收藏"), None);
+        assert_eq!(eaclip_request(" "), Some(vec![]));
+        assert_eq!(eaclip_request("剪贴板设置"), None);
+        assert_eq!(eaclip_request("wjcd 复制选区收藏"), None);
+    }
+
+    #[test]
+    fn every_direct_picker_label_round_trips_through_search() {
+        let wheels = Wheels::default();
+        let mut picker = Picker::new(&wheels.wheels[0], None, String::new(), false);
+        let names = picker
+            .choices()
+            .iter()
+            .filter_map(|choice| match &choice.action {
+                ActionSpec::Plugin(reference) => {
+                    Some(Verb::from_reference(reference).unwrap().wheel_label())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("、");
+        let requested = eaclip_request(&names).unwrap();
+        assert_eq!(requested.len(), 16);
+        picker.preselect_eaclip(&requested, |_| Ok(())).unwrap();
+        for separate in [false, true] {
+            picker.separate = separate;
+            let slots = picker.slots().unwrap();
+            assert_eq!(slots.len(), requested.len());
+            for (slot, &verb) in slots.iter().zip(&requested) {
+                assert_eq!(
+                    slot.action,
+                    ActionSpec::Plugin(PluginActionRef::eaclip(verb))
+                );
+            }
+        }
     }
 
     #[test]
@@ -227,8 +266,8 @@ mod tests {
         crate::wheel_workspace::position_slots(existing);
         let original = existing.clone();
         let mut picker = Picker::new(wheel, None, String::new(), false);
-        let requested = common_request("wjcd jtb").unwrap();
-        picker.preselect_common(&requested, |_| Ok(())).unwrap();
+        let requested = eaclip_request("wjcd jtb").unwrap();
+        picker.preselect_eaclip(&requested, |_| Ok(())).unwrap();
         assert_eq!(picker.count(), 1);
         let (added, id, process) = picker.proposal(&wheels, &[]).unwrap();
         assert_eq!(id, wheels.wheels[0].id);
@@ -251,7 +290,7 @@ mod tests {
         let wheels = Wheels::default();
         let mut picker = Picker::new(&wheels.wheels[0], None, String::new(), false);
         assert_eq!(picker.count(), 4);
-        let result = picker.preselect_common(&[Verb::FileMenu, Verb::ClipToggle], |choice| {
+        let result = picker.preselect_eaclip(&[Verb::FileMenu, Verb::ClipToggle], |choice| {
             if choice.action == ActionSpec::Plugin(PluginActionRef::eaclip(Verb::ClipToggle)) {
                 return Err("未启用".into());
             }

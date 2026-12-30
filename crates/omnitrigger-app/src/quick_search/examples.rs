@@ -7990,6 +7990,11 @@ README"#,
         title: "给 Chrome 轮盘添加剪贴板搜索和文本菜单",
         query: "Chrome轮盘: ssjtb wbcd",
     },
+    Example {
+        icon: Icon::Grid,
+        title: "给 Chrome 轮盘添加书签菜单、搜索收藏和新建笔记",
+        query: "Chrome轮盘: sqcd sssc xjbj",
+    },
 ];
 
 pub(super) fn search_key(text: &str) -> String {
@@ -9179,7 +9184,7 @@ mod tests {
             example_help_query("Chrome 轮盘").as_deref(),
             Some("? Chrome轮盘:")
         );
-        assert_eq!(matching_examples("Chrome轮盘:").len(), 2);
+        assert_eq!(matching_examples("Chrome轮盘:").len(), 3);
 
         let items = matching_examples("ｊｓｏｎ：　取值");
         assert!(EXAMPLES[items[0]].query.starts_with("JSON: 取值 "));

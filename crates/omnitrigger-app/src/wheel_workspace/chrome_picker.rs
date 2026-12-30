@@ -1,7 +1,7 @@
 //! 只用固定的本地定义配置 Chrome。新轮盘不复制源轮盘的动作、应用或触发器。
 mod catalog;
 mod entry;
-pub(crate) use entry::{common_request, ChromeTarget};
+pub(crate) use entry::{eaclip_request, supports_eaclip, ChromeTarget};
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -74,6 +74,7 @@ pub(crate) struct Picker {
     input: String,
     test_data: bool,
     separate: bool,
+    first_group: Option<&'static str>,
     // 两个目标分别保留勾选、搜索站点和网页收藏类型。
     choices: [Rc<[Choice]>; 2],
     selected: [Vec<bool>; 2],
@@ -100,6 +101,7 @@ impl Picker {
             test_data,
             choices: [choices.clone(), choices],
             separate: false,
+            first_group: None,
             selected: [current, defaults],
         }
     }

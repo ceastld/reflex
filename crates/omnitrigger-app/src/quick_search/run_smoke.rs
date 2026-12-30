@@ -212,6 +212,7 @@ fn check_eaclip_cache(
 
 thread_local! {
     pub(super) static FIRST_ROW: std::cell::Cell<Vec<Bounds<gpui::Pixels>>> = const { std::cell::Cell::new(Vec::new()) };
+    pub(super) static CHROME_BUTTON: std::cell::Cell<Option<gpui::Point<gpui::Pixels>>> = const { std::cell::Cell::new(None) };
 }
 
 // 只把合成事件交给隐藏的 GPUI 窗口，不移动系统指针或安装 Hook。
@@ -324,6 +325,41 @@ fn check_record_button_clicks(search: WindowHandle<QuickSearch>, cx: &mut gpui::
             .unwrap();
         handle.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
     }
+    // 顶栏按钮只改写查询。换掉选中项之后，旧鼠标按下不能给新动作配轮盘。
+    search.update(cx, |v, _, _| v.selected = 0).unwrap();
+    CHROME_BUTTON.take();
+    handle.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
+    let point = CHROME_BUTTON.take().expect("文件菜单可以配 Chrome 轮盘");
+    send(point, WM_LBUTTONDOWN);
+    search.update(cx, |v, _, _| v.selected = 1).unwrap();
+    handle.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
+    send(point, WM_LBUTTONUP);
+    search
+        .update(cx, |v, w, cx| {
+            assert_eq!(v.input.read(cx).text_ref(), "ea:");
+            v.fill_query("wjcd", w, cx);
+            v.sync_input(w, cx);
+        })
+        .unwrap();
+    CHROME_BUTTON.take();
+    handle.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
+    let point = CHROME_BUTTON.take().expect("简写也可以配 Chrome 轮盘");
+    send(point, WM_LBUTTONDOWN);
+    send(point, WM_LBUTTONUP);
+    search
+        .update(cx, |v, w, cx| {
+            assert_eq!(v.input.read(cx).text_ref(), "Chrome轮盘: 文件菜单");
+            assert!(matches!(&v.results, Results::Destinations(items)
+            if matches!(items.first(), Some(Destination::ChromeWheel { requested, .. })
+                if requested == &[crate::eaclip::Verb::FileMenu])));
+            assert!(v.eaclip_chrome_button(cx).is_none());
+            v.fill_query("ea: fzsc", w, cx);
+            v.sync_input(w, cx);
+            assert!(v.eaclip_chrome_button(cx).is_none());
+            v.fill_query("ea:", w, cx);
+            v.sync_input(w, cx);
+        })
+        .unwrap();
 }
 
 fn check_eaclip_recording_search(
@@ -381,6 +417,8 @@ fn check_eaclip_recording_search(
             v.record_notice = None;
             // 在观察通知之前点击上次的行，不应选到本次的动作。
             v.fill_query("wjcd", w, cx);
+            v.request_eaclip_chrome(shown, &origin, 1, Verb::ClipToggle, w, cx);
+            assert_eq!(v.input.read(cx).text_ref(), "wjcd");
             v.request_eaclip_record(shown, &origin, 0, Verb::FileMenu, w, cx);
             assert!(v.record_notice.is_none());
             assert_eq!(v.selected, 1);

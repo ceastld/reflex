@@ -1,10 +1,12 @@
-//! 从快搜配置触发器。单独处理配置请求，不走动作执行、前台还原和使用记录。
+//! 从快搜配置触发器或轮盘。单独处理配置请求，不走动作执行、前台还原和使用记录。
 use super::{
-    eaclip_bindings::BindingHints, origin::Ticket, search_hwnd, Destination, QuickSearch, Results,
+    eaclip_bindings::BindingHints, origin::Ticket, scoped_query, search_hwnd, Destination,
+    QuickSearch, Results, Scope,
 };
 use crate::{
     eaclip::{shortcuts, Verb},
     theme::{self, button, Tone},
+    wheel_workspace::chrome_picker,
 };
 use gpui::{prelude::*, px, AnyWindowHandle, Context, Div, Stateful, Window};
 use std::cell::OnceCell;
@@ -109,6 +111,77 @@ impl QuickSearch {
         self.index
             .eaclip_shortcuts
             .recordable(&self.index.actions, item)
+    }
+
+    fn chrome_verb(&self, cx: &Context<Self>) -> Option<Verb> {
+        let Results::Destinations(items) = &self.results else {
+            return None;
+        };
+        if self.index.wheels.is_empty()
+            || self.file_operation_in_progress()
+            || self.record_notice.is_some()
+            || self.bookmark_name_edit.is_some()
+        {
+            return None;
+        }
+        let verb = self.recordable_verb(items.get(self.selected)?)?;
+        let query = self.input.read(cx).text_ref();
+        (chrome_picker::supports_eaclip(verb)
+            && (matches!(scoped_query(query), Some((Scope::EaClip, _)))
+                || self.index.eaclip_shortcuts.protected_query(query) == Some(verb)))
+        .then_some(verb)
+    }
+
+    pub(super) fn eaclip_chrome_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let verb = self.chrome_verb(cx)?;
+        let shown = self.input_revision;
+        let origin = self.origin_ticket.clone();
+        let index = self.selected;
+        let id = self.eaclip_element_id("chrome", index, verb);
+        let control = button(id, "配 Chrome 轮盘", Tone::Ghost, true)
+            .h(px(24.))
+            .px(px(6.))
+            .flex_none()
+            .block_mouse_except_scroll()
+            .tooltip(theme::text_tooltip(
+                format!(
+                    "预选「{}」，选择轮盘后可继续勾选其他动作",
+                    verb.wheel_label()
+                )
+                .into(),
+            ))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.request_eaclip_chrome(shown, &origin, index, verb, window, cx);
+            }));
+        Some(control)
+    }
+
+    // 只改写快搜输入，仍由用户选择轮盘、预览并确认保存。
+    pub(super) fn request_eaclip_chrome(
+        &mut self,
+        shown: u64,
+        origin: &Ticket,
+        index: usize,
+        verb: Verb,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !origin.current()
+            || !self.current_result(shown, cx)
+            || self.selected != index
+            || self.chrome_verb(cx) != Some(verb)
+        {
+            return;
+        }
+        if self.refresh_eaclip_shortcuts(cx) {
+            let query = self.input.read(cx).text();
+            self.refresh_results(&query, window, cx);
+            self.selected = 0;
+            return;
+        }
+        self.fill_query(format!("Chrome轮盘: {}", verb.wheel_label()), window, cx);
+        self.sync_input(window, cx);
     }
 
     pub(super) fn eaclip_record_button(

@@ -79,7 +79,7 @@ impl Workspace {
         let mut replaced = source.clone();
         replaced.wheels[1].app_overrides[0].slots[0].action = ActionSpec::Notification;
         self.replace_wheels(replaced, cx);
-        let requested = common_request("wjcd、jtb").unwrap();
+        let requested = eaclip_request("wjcd、jtb").unwrap();
         assert!(self.open_chrome_wheel(&stale, &requested, cx).is_err());
         assert!(self.chrome_picker.is_none());
         self.replace_wheels(source.clone(), cx);
@@ -143,10 +143,22 @@ impl Workspace {
         let opened = self.chrome_picker.clone().unwrap();
         assert!(!opened.has_layout());
         assert_choices(&opened, &opened.slots().unwrap(), &[12, 13]);
+        assert_eq!(ui::display_groups(&opened)[0].0, 12);
         drop(self.render_chrome_picker(&opened, 340., cx));
         self.open_page(Page::Actions, cx);
         self.save_chrome_picker(&opened, cx);
         assert!(self.chrome_picker.is_none());
+        let favorites = eaclip_request("sqcd dksc sssc xjbj xzlj sdscwz wjcd xzsc").unwrap();
+        self.open_chrome_wheel(&fresh, &favorites, cx).unwrap();
+        let opened = self.chrome_picker.clone().unwrap();
+        assert_eq!(ui::display_groups(&opened)[0].0, 20);
+        assert_choices(
+            &opened,
+            &opened.slots().unwrap(),
+            &[11, 12, 20, 21, 22, 23, 24, 25],
+        );
+        drop(self.render_chrome_picker(&opened, 340., cx));
+        self.open_page(Page::Actions, cx);
         assert_eq!(self.wheels, source);
         assert_eq!(Wheels::load(&path).unwrap(), before);
         assert_eq!(self.triggers.bindings(), bindings.as_slice());
@@ -253,14 +265,17 @@ fn first_layout_defaults_to_navigation_and_preserves_the_legacy_process_name() {
 fn common_actions_display_after_navigation_and_keep_the_original_picker_indices() {
     let wheels = Wheels::default();
     let mut picker = Picker::new(&wheels.wheels[0], None, CHROME.into(), false);
-    let groups = ui::display_groups(picker.choices());
+    let groups = ui::display_groups(&picker);
     let order: Vec<_> = groups
         .iter()
         .flat_map(|(start, items)| *start..*start + items.len())
         .collect();
     assert_eq!(
         order,
-        [0, 1, 2, 3, 12, 13, 14, 15, 16, 17, 18, 19, 4, 5, 6, 7, 8, 9, 10, 11]
+        [
+            0, 1, 2, 3, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 10, 11, 4, 5, 6, 7,
+            8, 9
+        ]
     );
     let (start, common) = groups[1];
     assert_eq!(common.len(), 8);
@@ -292,25 +307,22 @@ fn common_actions_display_after_navigation_and_keep_the_original_picker_indices(
 }
 
 #[test]
-fn all_twenty_actions_round_trip_in_the_preview_positions_and_reject_duplicates() {
+fn original_twenty_and_full_catalog_round_trip_in_preview_positions_and_reject_duplicates() {
     let wheels = Wheels::default();
-    for separate in [false, true] {
+    for (separate, count) in [(false, 20), (true, 20), (false, 26), (true, 26)] {
         let mut picker = Picker::new(&wheels.wheels[0], None, CHROME.into(), false);
         picker.separate = separate;
         assert_eq!(picker.count(), 4);
-        for index in 4..20 {
+        for index in 4..count {
             picker.toggle(index);
         }
         let preview = picker.slots().unwrap();
-        assert_eq!(preview.len(), 20);
-        for (slot, choice) in preview.iter().zip(picker.choices()) {
-            assert_eq!(
-                (&slot.action, slot.label.as_str()),
-                (&choice.action, choice.label)
-            );
+        assert_choices(&picker, &preview, &(0..count).collect::<Vec<_>>());
+        for (slot, choice) in preview.iter().zip(picker.choices()).take(20) {
             let pos = slot.position.unwrap();
-            assert_eq!((pos.ring, pos.sector), (choice.ring, choice.sector));
-            assert_eq!(pos.sectors, if pos.ring == 0 { 4 } else { 8 });
+            let scale = if count > 20 && choice.ring == 2 { 2 } else { 1 };
+            assert_eq!((pos.ring, pos.sector), (choice.ring, choice.sector * scale));
+            assert_eq!(pos.sectors, if pos.ring == 0 { 4 } else { 8 * scale });
         }
         let (proposal, id, process) = picker.proposal(&wheels, &[]).unwrap();
         assert_eq!(process, CHROME);
@@ -326,7 +338,7 @@ fn all_twenty_actions_round_trip_in_the_preview_positions_and_reject_duplicates(
         );
         assert!(history_additions(wheel).is_empty());
         let mut again = Picker::new(wheel, None, CHROME.into(), false);
-        for index in 0..20 {
+        for index in 0..count {
             again.toggle(index);
         }
         assert_eq!(again.count(), 0);
@@ -492,7 +504,7 @@ fn search_site_follows_each_target_without_checking_or_repositioning_a_slot() {
     assert_eq!(shown.choices()[4].search_site(), Some(SearchSite::Google));
     let picker = Rc::make_mut(&mut picker);
     assert_eq!(picker.count(), 0);
-    assert_eq!(picker.choices().len(), 20);
+    assert_eq!(picker.choices().len(), 26);
     let choice = &picker.choices()[4];
     assert_eq!(choice.search_site(), Some(SearchSite::GoogleHk));
     assert_eq!((choice.ring, choice.sector), (1, 0));
