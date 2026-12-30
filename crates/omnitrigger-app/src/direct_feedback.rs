@@ -43,8 +43,7 @@ fn direct(source: HitSource) -> bool {
 
 fn host_notice(verb: Verb, source: HitSource) -> bool {
     direct(source)
-        || (source == HitSource::Panel
-            && (verb == Verb::FileMenu || verb.is_clipboard() || verb.is_category_menu()))
+        || (source == HitSource::Panel && (verb == Verb::FileMenu || verb.is_window_entry()))
 }
 
 pub(crate) enum Issue {
@@ -333,6 +332,7 @@ fn host_hint(verb: Verb, error: &str) -> &'static str {
         eaclip::ACCESS_DENIED => "请检查 EaClip 的本机访问权限。",
         eaclip::INCOMPATIBLE => "请检查 EaClip 版本是否支持这个动作。",
         _ if verb.is_category_menu() => "未能打开菜单，请检查原窗口和 EaClip。",
+        _ if verb == Verb::SearchClipboard => "未能搜索剪贴板，请检查原窗口和 EaClip。",
         _ if verb.needs_target() => "未能执行，请检查原窗口、选区和 EaClip。",
         _ => "未能执行，请检查 EaClip 是否就绪。",
     }

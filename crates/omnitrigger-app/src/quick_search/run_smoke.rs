@@ -94,6 +94,9 @@ fn check_late_search_events(
         ("wjcd", Verb::FileMenu),
         ("JtBcD", Verb::ClipboardMenu),
         ("窗口菜单", Verb::WindowMenu),
+        ("WbCd", Verb::TextMenu),
+        ("SsJtB", Verb::SearchClipboard),
+        ("ea:剪贴板搜索", Verb::SearchClipboard),
         ("JtB", Verb::ClipToggle),
         ("打开剪贴板历史", Verb::ClipShow),
     ] {
@@ -157,6 +160,8 @@ fn check_eaclip_cache(
             "DKJTB",
             "jtbcd",
             "ckcd",
+            "wbcd",
+            "jtbss",
             "xzsc",
             "jhss",
             "ea:",
@@ -190,7 +195,12 @@ fn check_eaclip_cache(
     assert!(matches!(&search.results, Results::Destinations(items)
         if matches!(items.first(), Some(Destination::EaClipUnavailable { reason, .. })
             if reason.contains("未启用"))));
-    for (term, expected) in [("jtbcd", Verb::ClipboardMenu), ("ckcd", Verb::WindowMenu)] {
+    for (term, expected) in [
+        ("jtbcd", Verb::ClipboardMenu),
+        ("ckcd", Verb::WindowMenu),
+        ("wbcd", Verb::TextMenu),
+        ("ssjtb", Verb::SearchClipboard),
+    ] {
         assert!(
             matches!(search.index.results(term), Results::Destinations(items)
             if matches!(items.first(), Some(Destination::EaClipUnavailable { verb, reason })
@@ -268,11 +278,11 @@ fn isolated_eaclip_search() {
                 let original_plugins = v.plugins.clone();
                 v.test_data = false;
                 v.plugins.simulate_eaclip_install(Err(r"D:\private\example.exe".into()));
-                let missing = ["WjCd", "DKJTB", "JtBcD", "CkCd", "XzSc", "FzSc", "WjSc", "SdScWz"]
+                let missing = ["WjCd", "DKJTB", "JtBcD", "CkCd", "WbCd", "SsJtB", "XzSc", "FzSc", "WjSc", "SdScWz"]
                     .map(|term| (SearchIndex::from_workspace(v), term, "扩展页"));
                 for verb in [
                     Verb::FileMenu, Verb::ClipToggle, Verb::ClipShow, Verb::SearchToggle, Verb::NewNote,
-                    Verb::ClipboardMenu, Verb::WindowMenu,
+                    Verb::ClipboardMenu, Verb::WindowMenu, Verb::TextMenu, Verb::SearchClipboard,
                     Verb::OpenFavorites, Verb::SearchFavorites, Verb::SaveSelectedLink, Verb::SaveTypedLink,
                     Verb::CollectSelection, Verb::CollectCopy, Verb::SaveSelectedFiles,
                 ] {
@@ -308,6 +318,13 @@ fn isolated_eaclip_search() {
                 ("JtBcD", Verb::ClipboardMenu),
                 ("窗口菜单", Verb::WindowMenu),
                 ("CkCd", Verb::WindowMenu),
+                ("文本菜单", Verb::TextMenu),
+                ("WbCd", Verb::TextMenu),
+                ("搜索剪贴板", Verb::SearchClipboard),
+                ("剪贴板搜索", Verb::SearchClipboard),
+                ("搜索剪贴板历史", Verb::SearchClipboard),
+                ("SsJtB", Verb::SearchClipboard),
+                ("JtBsS", Verb::SearchClipboard),
                 ("聚合搜索", Verb::SearchToggle),
                 ("切换聚合搜索", Verb::SearchToggle),
                 ("JhSs", Verb::SearchToggle),
@@ -336,6 +353,8 @@ fn isolated_eaclip_search() {
                 ("ea:", Verb::FileMenu),
                 ("EaClip：剪贴板", Verb::ClipToggle),
                 ("ea:菜单 文件", Verb::FileMenu),
+                ("ea:搜索 剪贴板", Verb::SearchClipboard),
+                ("ea:wbcd", Verb::TextMenu),
             ] {
                 search.update(cx, |v, w, cx| v.fill_query(term.to_owned(), w, cx)).unwrap();
                 search.update(cx, |v, _, _| {
@@ -349,8 +368,11 @@ fn isolated_eaclip_search() {
             search.update(cx, |v, w, cx| v.fill_query("ea:", w, cx)).unwrap();
             search.update(cx, |v, w, cx| {
                 let Results::Destinations(items) = &v.results else { panic!("ea:") };
-                assert_eq!(items.len(), 19);
-                for (item, verb) in items.iter().zip([Verb::FileMenu, Verb::ClipToggle, Verb::ClipboardMenu, Verb::SearchToggle]) {
+                assert_eq!(items.len(), 21);
+                for (item, verb) in items.iter().zip([
+                    Verb::FileMenu, Verb::ClipToggle, Verb::ClipboardMenu, Verb::SearchToggle,
+                    Verb::SearchClipboard, Verb::TextMenu,
+                ]) {
                     assert!(matches!(item, Destination::RunAction { action, .. }
                         if **action == ActionSpec::Plugin(PluginActionRef::eaclip(verb))));
                 }

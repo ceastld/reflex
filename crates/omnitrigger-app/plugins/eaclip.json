@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "hostApiVersion": 1,
   "id": "eaclip",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "name": "EaClip",
   "description": "在本机使用 EaClip 的剪贴板、搜索、菜单和收藏，支持选区、网页链接和文件路径。",
   "settings": [],
@@ -272,6 +272,34 @@
       "runner": { "kind": "eaclip", "verb": "window-menu" },
       "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
       "effects": ["window_menu"]
+    },
+    {
+      "id": "search-clipboard",
+      "version": 1,
+      "title": "搜索剪贴板",
+      "description": "打开 EaClip 搜索并只查剪贴板历史。输入关键词后选择记录，确认后才会粘贴。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 88 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "search-clipboard" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["search", "clipboard_history"]
+    },
+    {
+      "id": "text-menu",
+      "version": 1,
+      "title": "文本菜单",
+      "description": "打开 EaClip 文本菜单，选择要使用的文本处理规则。仅打开菜单不会复制或改写选区。",
+      "parameters": [],
+      "defaultTrigger": {
+        "held": [ { "kind": "key", "value": 20 } ],
+        "activation": { "kind": "press", "value": { "kind": "key", "value": 90 } }
+      },
+      "runner": { "kind": "eaclip", "verb": "text-menu" },
+      "concurrency": { "group": "window", "maxRunning": 1, "onBusy": "reject" },
+      "effects": ["text_menu"]
     }
   ]
 }

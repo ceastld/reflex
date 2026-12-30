@@ -15,6 +15,8 @@ const EACLIP_ACTIONS: &[Verb] = &[
     Verb::ClipToggle,
     Verb::ClipboardMenu,
     Verb::SearchToggle,
+    Verb::SearchClipboard,
+    Verb::TextMenu,
     Verb::ClipShow,
     Verb::WindowMenu,
     Verb::Bookmarks,
@@ -689,6 +691,11 @@ mod tests {
             (" 打开剪贴板", Verb::ClipShow),
             ("打开剪贴板历史 ", Verb::ClipShow),
             ("\tDkJtB\u{3000}", Verb::ClipShow),
+            ("搜索剪贴板", Verb::SearchClipboard),
+            ("剪贴板搜索", Verb::SearchClipboard),
+            ("搜索剪贴板历史", Verb::SearchClipboard),
+            (" SsJtB ", Verb::SearchClipboard),
+            ("JtBsS", Verb::SearchClipboard),
         ] {
             assert_eq!(Verb::panel_query(query), Some(verb));
             assert!(matches!(&destinations(&index, query)[0],
@@ -725,6 +732,8 @@ mod tests {
             (Verb::FileMenu, "wjcd", "jtb"),
             (Verb::ClipShow, "dkjtb", "jtb"),
             (Verb::ClipToggle, "jtb", "dkjtb"),
+            (Verb::SearchClipboard, "ssjtb", "jhss"),
+            (Verb::SearchToggle, "jhss", "jtbss"),
         ] {
             let shortcuts = EaClipShortcuts::new(true, false, |reference| {
                 Verb::from_reference(reference).filter(|verb| *verb == allowed)
@@ -739,6 +748,7 @@ mod tests {
         for (verb, title, alias, other) in [
             (Verb::ClipboardMenu, "剪贴板菜单", "JtBcD", "ckcd"),
             (Verb::WindowMenu, "窗口菜单", "CkCd", "jtbcd"),
+            (Verb::TextMenu, "文本菜单", "WbCd", "jtbcd"),
         ] {
             let mut index = shortcut_index(&Plugins::default(), false);
             index.eaclip_shortcuts = EaClipShortcuts::new(true, false, |reference| {
@@ -768,6 +778,39 @@ mod tests {
                 assert!(matches!(&destinations(&index, query)[0],
                     Destination::EaClipUnavailable { verb: missing, .. } if *missing == verb));
             }
+        }
+    }
+
+    #[test]
+    fn clipboard_search_never_falls_back_to_aggregate_search_or_a_package() {
+        let mut plugins = Plugins::default();
+        plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 13)));
+        let mut index = shortcut_index(&plugins, false);
+        let direct = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SearchClipboard));
+        let legacy = package("legacy", "搜索剪贴板");
+        index.actions.insert(0, SearchAction::from_package(&legacy));
+        let items = destinations(&index, "搜索剪贴板");
+        assert!(matches!(&items[0], Destination::RunAction { action, .. } if **action == direct));
+        assert!(items[1..].iter().any(|item| matches!(item,
+            Destination::RunAction { action, .. } if **action == ActionSpec::Invoke(default_call(&legacy)))));
+        assert_eq!(
+            scoped_verbs(&index, "ea:搜索剪贴板"),
+            [Verb::SearchClipboard]
+        );
+
+        index.actions.retain(|entry| entry.action != direct);
+        assert!(index
+            .eaclip_shortcuts
+            .find(&index.actions, "jhss")
+            .is_some());
+        for query in ["搜索剪贴板", "ssjtb", "jtbss", "ea:搜索剪贴板"] {
+            assert!(matches!(
+                &destinations(&index, query)[0],
+                Destination::EaClipUnavailable {
+                    verb: Verb::SearchClipboard,
+                    ..
+                }
+            ));
         }
     }
 
@@ -875,6 +918,9 @@ mod tests {
             ("WJCD", Verb::FileMenu),
             (" JtBcD ", Verb::ClipboardMenu),
             ("\tCkCd\u{3000}", Verb::WindowMenu),
+            (" SsJtB ", Verb::SearchClipboard),
+            ("JtBsS", Verb::SearchClipboard),
+            (" WbCd ", Verb::TextMenu),
             (" JhSs ", Verb::SearchToggle),
             ("WySc", Verb::SavePageLink),
             ("XzLj", Verb::SaveSelectedLink),
@@ -913,6 +959,15 @@ mod tests {
             "jtbcd 1",
             "ckc",
             "ckcd 1",
+            "ssjt",
+            "ssjtb 1",
+            "jtbssx",
+            "搜索剪贴板设置",
+            "动作：ssjtb",
+            "应用: jtbss",
+            "wbc",
+            "wbcd 1",
+            "动作：文本菜单",
             "动作：jtbcd",
             "应用: ckcd",
             "动作: 窗口菜单",
@@ -1028,8 +1083,18 @@ mod tests {
         old.package_name = "EaClip".into();
         index.actions.insert(0, SearchAction::from_package(&old));
         let all = scoped_verbs(&index, "ea:");
-        assert_eq!(all.len(), 19);
-        assert_eq!(all[..2], [Verb::FileMenu, Verb::ClipToggle]);
+        assert_eq!(all.len(), 21);
+        assert_eq!(
+            all[..6],
+            [
+                Verb::FileMenu,
+                Verb::ClipToggle,
+                Verb::ClipboardMenu,
+                Verb::SearchToggle,
+                Verb::SearchClipboard,
+                Verb::TextMenu,
+            ]
+        );
         for verb in crate::eaclip::HISTORY_VERBS
             .into_iter()
             .chain(crate::eaclip::WHEEL_VERBS)
@@ -1042,6 +1107,12 @@ mod tests {
             ("eaclip: jtb", Verb::ClipToggle),
             ("ea: sqcd", Verb::Bookmarks),
             ("ea: cklb", Verb::ReopenList),
+            ("ea: ssjtb", Verb::SearchClipboard),
+            ("EaClip：JtBsS", Verb::SearchClipboard),
+            ("ea: search-clipboard", Verb::SearchClipboard),
+            ("ea: 菜单 文本", Verb::TextMenu),
+            ("ea: wbcd", Verb::TextMenu),
+            ("ea: text-menu", Verb::TextMenu),
             ("ea: collect-page", Verb::CollectPage),
             ("ea: file-menu", Verb::FileMenu),
         ] {
@@ -1050,6 +1121,7 @@ mod tests {
         let clipboard = scoped_verbs(&index, "ea: 剪贴板");
         assert_eq!(clipboard.first(), Some(&Verb::ClipToggle));
         assert!(clipboard.contains(&Verb::ClipboardMenu));
+        assert!(clipboard.contains(&Verb::SearchClipboard));
         assert!(scoped_verbs(&index, "ea: 文件").contains(&Verb::FileMenu));
         let menus = scoped_verbs(&index, "ea: 菜单 文件");
         assert!(menus.contains(&Verb::FileMenu));
@@ -1082,17 +1154,22 @@ mod tests {
         for entry in &mut index.actions {
             if let ActionSpec::Plugin(reference) = &mut entry.action {
                 match Verb::from_reference(reference) {
-                    Some(Verb::FileMenu) => {
+                    Some(Verb::FileMenu | Verb::SearchClipboard) => {
                         reference
                             .parameters
                             .insert("extra".into(), serde_json::json!(true));
                     }
-                    Some(Verb::ClipToggle) => reference.action_version += 1,
+                    Some(Verb::ClipToggle | Verb::TextMenu) => reference.action_version += 1,
                     _ => {}
                 }
             }
         }
-        for (query, expected) in [("ea: wjcd", Verb::FileMenu), ("ea: jtb", Verb::ClipToggle)] {
+        for (query, expected) in [
+            ("ea: wjcd", Verb::FileMenu),
+            ("ea: jtb", Verb::ClipToggle),
+            ("ea: ssjtb", Verb::SearchClipboard),
+            ("ea: wbcd", Verb::TextMenu),
+        ] {
             assert!(
                 matches!(destinations(&index, query).as_slice(),
                 [Destination::EaClipUnavailable { verb, .. }] if *verb == expected),
@@ -1139,7 +1216,7 @@ mod tests {
         wrong.eaclip_shortcuts = EaClipShortcuts::new(true, false, |_| Some(Verb::Reopen));
         let aliases = [
             "jtb", "wjcd", "dkjtb", "jtbcd", "ckcd", "xzsc", "fzsc", "wjsc", "sdscwz", "jhss",
-            "wysc", "xzlj", "xjbj", "sssc", "dksc", "sqcd", "cklb",
+            "wysc", "xzlj", "xjbj", "sssc", "dksc", "sqcd", "cklb", "ssjtb", "jtbss", "wbcd",
         ];
         for index in [&disabled, &test_profile] {
             assert_eq!(
@@ -1175,6 +1252,9 @@ mod tests {
             (" WjCd ", Verb::FileMenu),
             (" JtBcD ", Verb::ClipboardMenu),
             ("CkCd", Verb::WindowMenu),
+            ("WbCd", Verb::TextMenu),
+            ("SsJtB", Verb::SearchClipboard),
+            ("JtBsS", Verb::SearchClipboard),
             ("JtB", Verb::ClipToggle),
             ("DkJtB", Verb::ClipShow),
             ("XzSc", Verb::CollectSelection),
@@ -1226,6 +1306,13 @@ mod tests {
             (" JtBcD ", Verb::ClipboardMenu),
             ("窗口菜单", Verb::WindowMenu),
             ("CkCd", Verb::WindowMenu),
+            ("文本菜单", Verb::TextMenu),
+            ("WbCd", Verb::TextMenu),
+            ("搜索剪贴板", Verb::SearchClipboard),
+            ("剪贴板搜索", Verb::SearchClipboard),
+            ("搜索剪贴板历史", Verb::SearchClipboard),
+            ("SsJtB", Verb::SearchClipboard),
+            ("JtBsS", Verb::SearchClipboard),
             ("剪贴板", Verb::ClipToggle),
             ("剪贴板历史", Verb::ClipToggle),
             ("切换剪贴板历史", Verb::ClipToggle),

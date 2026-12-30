@@ -867,6 +867,8 @@ mod tests {
             Verb::FileMenu,
             Verb::ClipboardMenu,
             Verb::WindowMenu,
+            Verb::TextMenu,
+            Verb::SearchClipboard,
             Verb::CollectSelection,
             Verb::CollectPage,
             Verb::SavePageLink,
@@ -893,6 +895,8 @@ mod tests {
                 Verb::ClipShow,
                 Verb::ClipboardMenu,
                 Verb::WindowMenu,
+                Verb::TextMenu,
+                Verb::SearchClipboard,
             ] {
                 let error = executor
                     .submit_eaclip(42, verb, None, source)

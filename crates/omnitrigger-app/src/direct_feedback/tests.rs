@@ -81,6 +81,8 @@ fn ordinary_panel_bindings_report_only_direct_menu_and_clipboard_failures() {
                 | Verb::ClipShow
                 | Verb::ClipboardMenu
                 | Verb::WindowMenu
+                | Verb::TextMenu
+                | Verb::SearchClipboard
         ) {
             check(rejected.unwrap(), source, verb.wheel_label(), "未提交");
             check(busy.unwrap(), source, verb.wheel_label(), "上次操作");

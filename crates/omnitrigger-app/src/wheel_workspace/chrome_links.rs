@@ -27,6 +27,8 @@ pub(crate) fn eaclip_hint(verb: Verb) -> Option<&'static str> {
     match verb {
         Verb::ClipboardMenu => Some("在原窗口打开 EaClip 双栏剪贴板菜单，浏览历史并预览内容，不读取选区。"),
         Verb::WindowMenu => Some("从原窗口打开 EaClip 窗口菜单，选择要切换或管理的窗口，不读取选区。"),
+        Verb::TextMenu => Some("从原窗口打开 EaClip 文本菜单，手动选择处理规则。打开菜单时不读取选区。"),
+        Verb::SearchClipboard => Some("打开 EaClip 聚合搜索，只查找剪贴板历史。"),
         Verb::Bookmarks => Some(BOOKMARK_HINT),
         Verb::Reopen => Some("按 EaClip 偏好处理。点击式轮盘按住左 Ctrl 选中可直接显示重开列表。"),
         Verb::ReopenList => Some("显示最近关闭的文件夹列表，选择后再打开。"),
@@ -245,7 +247,7 @@ mod tests {
 
     #[test]
     fn eaclip_menus_are_available_across_layouts_without_a_connector_or_selection() {
-        for verb in [Verb::ClipboardMenu, Verb::WindowMenu] {
+        for verb in [Verb::ClipboardMenu, Verb::WindowMenu, Verb::TextMenu] {
             let reference = PluginActionRef::eaclip(verb);
             assert_eq!(Verb::from_wheel_action(&reference), Some(verb));
             assert!(verb.needs_target());
@@ -366,6 +368,7 @@ mod tests {
             Verb::CollectCopy,
             Verb::FileMenu,
             Verb::SearchFavorites,
+            Verb::SearchClipboard,
         ] {
             assert!(!uses_connector(&plugin(verb)) && !needs_chrome_page(&plugin(verb)));
         }

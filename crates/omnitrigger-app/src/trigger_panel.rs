@@ -51,9 +51,11 @@ pub enum PanelRequest {
 pub(crate) enum PanelDirect {
     FileMenu,
     WindowMenu,
+    TextMenu,
     Clipboard,
     ClipShow,
     ClipboardMenu,
+    SearchClipboard,
     Tool(PanelTool),
 }
 
@@ -62,9 +64,11 @@ impl PanelDirect {
         match self {
             Self::FileMenu => "文件菜单",
             Self::WindowMenu => "窗口菜单",
+            Self::TextMenu => "文本菜单",
             Self::Clipboard => "剪贴板",
             Self::ClipShow => "打开剪贴板历史",
             Self::ClipboardMenu => "剪贴板菜单",
+            Self::SearchClipboard => "搜索剪贴板",
             Self::Tool(tool) => tool.label(),
         }
     }
@@ -73,8 +77,10 @@ impl PanelDirect {
         match self {
             Self::FileMenu => "直连 EaClip 文件菜单。在资源管理器和桌面会读取选中路径。",
             Self::WindowMenu => "打开 EaClip 窗口菜单，选择窗口后可切换或管理。",
+            Self::TextMenu => "打开 EaClip 文本菜单，选择规则后处理文字。",
             Self::Clipboard => "直连 EaClip，打开或收起剪贴板历史。",
             Self::ClipboardMenu => "打开 EaClip 剪贴板菜单，在双栏中浏览历史和预览。",
+            Self::SearchClipboard => "在 EaClip 中只搜索剪贴板历史。",
             Self::ClipShow => {
                 "请求 EaClip 显示历史，已打开时保持显示。需要 0.34.13 或更新的 GPUI 版。"
             }
@@ -86,9 +92,11 @@ impl PanelDirect {
         match self {
             Self::FileMenu => ("panel-file-menu", self.label()),
             Self::WindowMenu => ("panel-window-menu", self.label()),
+            Self::TextMenu => ("panel-text-menu", self.label()),
             Self::Clipboard => ("panel-clipboard", self.label()),
             Self::ClipShow => ("panel-clip-show", "打开历史"),
             Self::ClipboardMenu => ("panel-clipboard-menu", self.label()),
+            Self::SearchClipboard => ("panel-search-clipboard", self.label()),
             Self::Tool(tool) => (tool.alias(), tool.label()),
         }
     }
@@ -869,11 +877,12 @@ impl TriggerPanel {
     }
 
     fn header_actions(&self) -> [PanelDirect; 2] {
-        use PanelDirect::{ClipShow, Clipboard, ClipboardMenu, FileMenu, WindowMenu};
+        use PanelDirect::{
+            ClipShow, Clipboard, ClipboardMenu, FileMenu, SearchClipboard, TextMenu, WindowMenu,
+        };
         match self.exact_direct() {
-            Some(WindowMenu) => [WindowMenu, Clipboard],
-            Some(ClipShow) => [FileMenu, ClipShow],
-            Some(ClipboardMenu) => [FileMenu, ClipboardMenu],
+            Some(action @ (WindowMenu | TextMenu)) => [action, Clipboard],
+            Some(action @ (ClipShow | ClipboardMenu | SearchClipboard)) => [FileMenu, action],
             _ => [FileMenu, Clipboard],
         }
     }
@@ -1847,13 +1856,17 @@ mod tests {
             Ok("show") => (PanelDirect::ClipShow, false),
             Ok("window-menu") => (PanelDirect::WindowMenu, false),
             Ok("clipboard-menu") => (PanelDirect::ClipboardMenu, false),
+            Ok("text-menu") => (PanelDirect::TextMenu, false),
+            Ok("search-clipboard") => (PanelDirect::SearchClipboard, false),
             Ok("files-card") => (PanelDirect::FileMenu, true),
             Ok("clips-card") => (PanelDirect::Clipboard, true),
             Ok("show-card") => (PanelDirect::ClipShow, true),
             Ok("window-menu-card") => (PanelDirect::WindowMenu, true),
             Ok("clipboard-menu-card") => (PanelDirect::ClipboardMenu, true),
+            Ok("text-menu-card") => (PanelDirect::TextMenu, true),
+            Ok("search-clipboard-card") => (PanelDirect::SearchClipboard, true),
             _ => {
-                panic!("请指定 files、clips、show、window-menu 或 clipboard-menu 并点击页眉按钮，或追加 -card 并点击第一张同名卡片。")
+                panic!("请指定 files、clips、show、window-menu、clipboard-menu、text-menu 或 search-clipboard 并点击页眉按钮，或追加 -card 并点击第一张同名卡片。")
             }
         };
         let (done, result) = mpsc::channel();
@@ -1954,9 +1967,11 @@ mod tests {
         for (action, label) in [
             (PanelDirect::FileMenu, "文件菜单"),
             (PanelDirect::WindowMenu, "窗口菜单"),
+            (PanelDirect::TextMenu, "文本菜单"),
             (PanelDirect::Clipboard, "剪贴板"),
             (PanelDirect::ClipShow, "打开剪贴板历史"),
             (PanelDirect::ClipboardMenu, "剪贴板菜单"),
+            (PanelDirect::SearchClipboard, "搜索剪贴板"),
         ] {
             assert_eq!(action.label(), label);
             assert!(action.hint().contains("EaClip"));

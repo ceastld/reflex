@@ -108,7 +108,7 @@ impl<'a> Catalog<'a> {
         let mut index = |title: &'a str, action: &'a ActionSpec, origin: Origin<'a>| {
             if can_copy(action)
                 && !eaclip_choice(action).is_some_and(|verb| {
-                    verb.is_category_menu() && title.trim() != verb.wheel_label()
+                    manual_choice_only(verb) && title.trim() != verb.wheel_label()
                 })
             {
                 by_label.entry(title.trim()).or_default().push(Saved {
@@ -350,7 +350,7 @@ fn eaclip_actions(
         })
 }
 
-// 全量列表按预设、EaClip、Chrome 的顺序展示。手选额外开放需要用户判断用途的菜单。
+// 全量列表按预设、EaClip、Chrome 的顺序展示。手选额外开放需要用户判断用途的动作。
 fn builtins(
     labels: &HashSet<String>,
     filtered: bool,

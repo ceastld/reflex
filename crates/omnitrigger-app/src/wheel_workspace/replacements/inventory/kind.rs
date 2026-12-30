@@ -210,6 +210,8 @@ mod tests {
             Verb::CollectSelection,
             Verb::ClipToggle,
             Verb::SearchToggle,
+            Verb::SearchClipboard,
+            Verb::TextMenu,
             Verb::SaveSelectedLink,
             Verb::SaveTypedLink,
             Verb::SaveSelectedFiles,

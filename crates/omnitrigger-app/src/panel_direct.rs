@@ -23,6 +23,8 @@ impl PanelDirect {
             Self::ClipShow => Verb::ClipShow,
             Self::ClipboardMenu => Verb::ClipboardMenu,
             Self::WindowMenu => Verb::WindowMenu,
+            Self::TextMenu => Verb::TextMenu,
+            Self::SearchClipboard => Verb::SearchClipboard,
             Self::Tool(tool) => tool.verb(),
         }
     }
@@ -65,6 +67,8 @@ impl Workspace {
                 Verb::ClipShow,
                 Verb::ClipboardMenu,
                 Verb::WindowMenu,
+                Verb::TextMenu,
+                Verb::SearchClipboard,
             ]
             .into_iter()
             .all(|verb| self.panel_verb_ready(verb))
@@ -205,6 +209,8 @@ mod tests {
                 PanelDirect::ClipShow,
                 PanelDirect::ClipboardMenu,
                 PanelDirect::WindowMenu,
+                PanelDirect::TextMenu,
+                PanelDirect::SearchClipboard,
             ]
             .into_iter()
             .chain(PanelTool::ALL.map(PanelDirect::Tool))
@@ -290,6 +296,12 @@ mod tests {
                 "clipboard-menu",
             ),
             (PanelDirect::WindowMenu, Verb::WindowMenu, "window-menu"),
+            (PanelDirect::TextMenu, Verb::TextMenu, "text-menu"),
+            (
+                PanelDirect::SearchClipboard,
+                Verb::SearchClipboard,
+                "search-clipboard",
+            ),
         ] {
             assert_eq!(action.verb(), verb);
             assert_eq!(action.verb().id(), command);

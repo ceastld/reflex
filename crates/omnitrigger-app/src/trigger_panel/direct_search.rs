@@ -80,9 +80,11 @@ impl PanelDirect {
         match Verb::panel_query(query).or_else(|| Verb::menu_query(query))? {
             Verb::FileMenu => Some(PanelDirect::FileMenu),
             Verb::WindowMenu => Some(PanelDirect::WindowMenu),
+            Verb::TextMenu => Some(PanelDirect::TextMenu),
             Verb::ClipToggle => Some(PanelDirect::Clipboard),
             Verb::ClipShow => Some(PanelDirect::ClipShow),
             Verb::ClipboardMenu => Some(PanelDirect::ClipboardMenu),
+            Verb::SearchClipboard => Some(PanelDirect::SearchClipboard),
             _ => None,
         }
     }
@@ -91,9 +93,11 @@ impl PanelDirect {
         match self {
             Self::FileMenu => "wjcd",
             Self::WindowMenu => "ckcd",
+            Self::TextMenu => "wbcd",
             Self::Clipboard => "jtb",
             Self::ClipShow => "dkjtb",
             Self::ClipboardMenu => "jtbcd",
+            Self::SearchClipboard => "ssjtb",
             Self::Tool(tool) => tool.alias(),
         }
     }
@@ -248,7 +252,11 @@ impl TriggerPanel {
             PanelDirect::Clipboard | PanelDirect::ClipShow | PanelDirect::ClipboardMenu => {
                 Icon::Clipboard
             }
-            PanelDirect::FileMenu | PanelDirect::WindowMenu | PanelDirect::Tool(_) => Icon::Grid,
+            PanelDirect::SearchClipboard => Icon::Search,
+            PanelDirect::FileMenu
+            | PanelDirect::WindowMenu
+            | PanelDirect::TextMenu
+            | PanelDirect::Tool(_) => Icon::Grid,
         };
         div()
             .flex_1()

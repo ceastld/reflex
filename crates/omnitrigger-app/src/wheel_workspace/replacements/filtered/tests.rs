@@ -1207,8 +1207,13 @@ fn link_and_draft_presets_follow_each_chrome_cell_without_spreading_to_other_lay
 }
 
 #[test]
-fn clipboard_and_window_menus_require_manual_choice_even_with_matching_saved_actions() {
-    for verb in [Verb::ClipboardMenu, Verb::WindowMenu] {
+fn category_menus_and_clipboard_search_require_manual_choice_even_with_matching_saved_actions() {
+    for verb in [
+        Verb::ClipboardMenu,
+        Verb::WindowMenu,
+        Verb::SearchClipboard,
+        Verb::TextMenu,
+    ] {
         let (mut wheels, mut bindings) = fixture();
         let name = verb.wheel_label();
         let action = ActionSpec::Plugin(PluginActionRef::eaclip(verb));

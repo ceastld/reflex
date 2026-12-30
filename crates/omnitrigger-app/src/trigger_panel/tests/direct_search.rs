@@ -10,6 +10,8 @@ pub(super) fn legacy_card(id: u64, action: PanelDirect) -> PanelItem {
         PanelDirect::FileMenu
         | PanelDirect::WindowMenu
         | PanelDirect::ClipboardMenu
+        | PanelDirect::TextMenu
+        | PanelDirect::SearchClipboard
         | PanelDirect::Tool(_) => ActionSpec::External(ExternalAction {
             provider: "Quicker".into(),
             command: CommandAction {
@@ -89,8 +91,15 @@ fn daily_aliases_select_the_header_independently_of_card_filters() {
         ("  WjcD ", PanelDirect::FileMenu),
         ("窗口菜单", PanelDirect::WindowMenu),
         ("  CkCd ", PanelDirect::WindowMenu),
+        ("文本菜单", PanelDirect::TextMenu),
+        ("  WbCd ", PanelDirect::TextMenu),
         ("剪贴板菜单", PanelDirect::ClipboardMenu),
         ("  JtBcD ", PanelDirect::ClipboardMenu),
+        ("搜索剪贴板", PanelDirect::SearchClipboard),
+        ("剪贴板搜索", PanelDirect::SearchClipboard),
+        ("搜索剪贴板历史", PanelDirect::SearchClipboard),
+        ("  SsJtB ", PanelDirect::SearchClipboard),
+        (" JtBsS ", PanelDirect::SearchClipboard),
         ("剪贴板", PanelDirect::Clipboard),
         ("剪贴板历史", PanelDirect::Clipboard),
         ("切换剪贴板历史", PanelDirect::Clipboard),
@@ -120,6 +129,12 @@ fn daily_aliases_select_the_header_independently_of_card_filters() {
         "jtb1",
         "dkjtb1",
         "jtbcd1",
+        "wbcd1",
+        "ssjtb 设置",
+        "jtbss1",
+        "文本菜单设置",
+        "剪贴板搜",
+        "搜索剪贴板设置",
         "ckcd 设置",
         "剪贴板菜",
         "窗口菜单设置",
@@ -139,7 +154,9 @@ fn check_group_switches(
         for (term, action) in [
             ("文件菜单", PanelDirect::FileMenu),
             ("窗口菜单", PanelDirect::WindowMenu),
+            ("文本菜单", PanelDirect::TextMenu),
             ("剪贴板菜单", PanelDirect::ClipboardMenu),
+            ("搜索剪贴板", PanelDirect::SearchClipboard),
             ("剪贴板", PanelDirect::Clipboard),
             ("打开剪贴板历史", PanelDirect::ClipShow),
         ] {
@@ -281,7 +298,14 @@ fn old_file_and_clipboard_cards_are_never_implicit_targets_or_skipped_over() {
     for title in [
         "文件菜单",
         "窗口菜单",
+        "文本菜单",
         "剪贴板菜单",
+        "搜索剪贴板",
+        "剪贴板搜索",
+        "搜索剪贴板历史",
+        " WBcD ",
+        "SSjtb",
+        "jtbSS",
         " CkCd ",
         "JTBCD",
         "剪贴板",
@@ -363,7 +387,9 @@ fn check_legacy_choices(
     for (title, partial, expected) in [
         ("文件菜单", "文件菜", PanelDirect::FileMenu),
         ("窗口菜单", "窗口菜", PanelDirect::WindowMenu),
+        ("文本菜单", "文本菜", PanelDirect::TextMenu),
         ("剪贴板菜单", "剪贴板菜", PanelDirect::ClipboardMenu),
+        ("搜索剪贴板", "搜索剪贴", PanelDirect::SearchClipboard),
         ("剪贴板", "剪贴", PanelDirect::Clipboard),
         ("打开剪贴板历史", "打开剪", PanelDirect::ClipShow),
     ] {
@@ -521,7 +547,9 @@ fn press(
 #[ignore = "独立隐藏面板，只检查发往测试通道的请求，不连接宿主或模拟输入"]
 fn isolated_direct_search() {
     use gpui::{Application, EntityInputHandler, WindowOptions};
-    use PanelDirect::{ClipShow, Clipboard, ClipboardMenu, FileMenu, WindowMenu};
+    use PanelDirect::{
+        ClipShow, Clipboard, ClipboardMenu, FileMenu, SearchClipboard, TextMenu, WindowMenu,
+    };
     let (done, verified) = std::sync::mpsc::channel();
     Application::new().with_assets(crate::Assets).run(move |cx| {
         crate::message_input::init(cx);
@@ -556,8 +584,15 @@ fn isolated_direct_search() {
                 ("文件菜单", PanelDirect::FileMenu),
                 ("窗口菜单", WindowMenu),
                 (" CkCd ", WindowMenu),
+                ("文本菜单", TextMenu),
+                (" WbCd ", TextMenu),
                 ("剪贴板菜单", ClipboardMenu),
                 (" JtBcD ", ClipboardMenu),
+                ("搜索剪贴板", SearchClipboard),
+                ("剪贴板搜索", SearchClipboard),
+                ("搜索剪贴板历史", SearchClipboard),
+                (" SsJtB ", SearchClipboard),
+                (" JtBsS ", SearchClipboard),
                 (" JTB ", PanelDirect::Clipboard),
                 ("剪贴板", PanelDirect::Clipboard),
                 ("打开剪贴板", PanelDirect::ClipShow),
@@ -568,8 +603,8 @@ fn isolated_direct_search() {
                 assert_eq!(panel.header_actions(), [FileMenu, Clipboard]);
                 type_query(panel, term, cx);
                 let expected = match verb {
-                    WindowMenu => [WindowMenu, Clipboard],
-                    ClipboardMenu | ClipShow => [FileMenu, verb],
+                    WindowMenu | TextMenu => [verb, Clipboard],
+                    ClipboardMenu | ClipShow | SearchClipboard => [FileMenu, verb],
                     _ => [FileMenu, Clipboard],
                 };
                 assert_eq!(panel.header_actions(), expected);
@@ -600,10 +635,13 @@ fn isolated_direct_search() {
                     if sent == verb && target.foreground == direct_context().target.foreground));
                 assert!(rx.try_recv().is_err());
             }
-            // 输入框观察通知尚未送达时，两种菜单都不能提交前一个按钮。
+            // 输入框观察通知尚未送达时，替换页眉动作不能提交前一个按钮。
             for (slot, previous, term, menu) in [
                 (0, FileMenu, "ckcd", WindowMenu),
                 (1, Clipboard, "jtbcd", ClipboardMenu),
+                (0, FileMenu, "wbcd", TextMenu),
+                (1, Clipboard, "ssjtb", SearchClipboard),
+                (1, Clipboard, "jtbss", SearchClipboard),
             ] {
                 panel.present(window,cx);
                 panel.direct_press = Some((previous, 7));

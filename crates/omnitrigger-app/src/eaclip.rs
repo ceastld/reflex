@@ -62,11 +62,13 @@ pub(crate) enum Verb {
     ReopenList,
     ClipboardMenu,
     WindowMenu,
+    SearchClipboard,
+    TextMenu,
 }
 
 pub(crate) const HISTORY_VERBS: [Verb; 2] = [Verb::ClipToggle, Verb::SearchToggle];
 
-pub(crate) const WHEEL_VERBS: [Verb; 17] = [
+pub(crate) const WHEEL_VERBS: [Verb; 19] = [
     Verb::NewNote,
     Verb::SearchFavorites,
     Verb::OpenFavorites,
@@ -84,6 +86,8 @@ pub(crate) const WHEEL_VERBS: [Verb; 17] = [
     Verb::SaveTypedLink,
     Verb::ClipboardMenu,
     Verb::WindowMenu,
+    Verb::SearchClipboard,
+    Verb::TextMenu,
 ];
 
 impl Verb {
@@ -93,13 +97,23 @@ impl Verb {
             Some(Self::ClipboardMenu)
         } else if query == "窗口菜单" || query.eq_ignore_ascii_case("ckcd") {
             Some(Self::WindowMenu)
+        } else if query == "文本菜单" || query.eq_ignore_ascii_case("wbcd") {
+            Some(Self::TextMenu)
         } else {
             None
         }
     }
 
     pub(crate) fn is_category_menu(self) -> bool {
-        matches!(self, Self::ClipboardMenu | Self::WindowMenu)
+        matches!(
+            self,
+            Self::ClipboardMenu | Self::WindowMenu | Self::TextMenu
+        )
+    }
+
+    /// 这些入口只把经过核对的窗口传给 EaClip，不在 Reflex 中读取内容。
+    pub(crate) fn is_window_entry(self) -> bool {
+        self.is_clipboard() || self.is_category_menu() || self == Self::SearchClipboard
     }
 
     /// 触发面板与普通快搜共用的精确别名。是否可用由各入口按当前配置核对。
@@ -115,6 +129,11 @@ impl Verb {
             || query.eq_ignore_ascii_case("dkjtb")
         {
             Some(Self::ClipShow)
+        } else if matches!(query, "搜索剪贴板" | "剪贴板搜索" | "搜索剪贴板历史")
+            || query.eq_ignore_ascii_case("ssjtb")
+            || query.eq_ignore_ascii_case("jtbss")
+        {
+            Some(Self::SearchClipboard)
         } else {
             None
         }
@@ -145,6 +164,8 @@ impl Verb {
                 Self::FileMenu
                     | Self::ClipboardMenu
                     | Self::WindowMenu
+                    | Self::TextMenu
+                    | Self::SearchClipboard
                     | Self::ClipToggle
                     | Self::ClipShow
                     | Self::SearchToggle
@@ -196,6 +217,8 @@ impl Verb {
             Self::ReopenList => "reopen-list",
             Self::ClipboardMenu => "clipboard-menu",
             Self::WindowMenu => "window-menu",
+            Self::SearchClipboard => "search-clipboard",
+            Self::TextMenu => "text-menu",
         }
     }
 
@@ -220,6 +243,8 @@ impl Verb {
             Self::ReopenList => "重开列表",
             Self::ClipboardMenu => "剪贴板菜单",
             Self::WindowMenu => "窗口菜单",
+            Self::SearchClipboard => "搜索剪贴板",
+            Self::TextMenu => "文本菜单",
         }
     }
 
@@ -267,6 +292,8 @@ impl Verb {
                 | Self::FileMenu
                 | Self::ClipboardMenu
                 | Self::WindowMenu
+                | Self::SearchClipboard
+                | Self::TextMenu
                 | Self::SavePageLink
                 | Self::SaveSelectedLink
                 | Self::SaveSelectedFiles
@@ -278,6 +305,9 @@ impl Verb {
         if origin_pid == host_pid && self.is_category_menu() {
             return Err("请从 EaClip 以外的窗口打开菜单。".into());
         }
+        if origin_pid == host_pid && self == Self::SearchClipboard {
+            return Err("请从需要粘贴的窗口搜索剪贴板。".into());
+        }
         // 部分宿主版本会用新导航替换编辑框。避免从框内再次触发这两个入口。
         if origin_pid == host_pid && matches!(self, Self::NewNote | Self::OpenFavorites) {
             return Err(EDIT_PENDING.into());
@@ -287,11 +317,7 @@ impl Verb {
 
     fn request_handle(self, hwnd: usize, origin_pid: u32, host_pid: u32) -> usize {
         // 菜单和剪贴板可能把选择结果送回原窗口。传 0 会让宿主重新选取当时的前台。
-        if origin_pid == host_pid
-            || (origin_pid == std::process::id()
-                && !self.is_clipboard()
-                && !self.is_category_menu())
-        {
+        if origin_pid == host_pid || (origin_pid == std::process::id() && !self.is_window_entry()) {
             0
         } else {
             hwnd
@@ -308,11 +334,14 @@ impl Verb {
             // 不使用默认的剪贴板来源。空白草稿必须明确指定 text 且不传正文。
             (Self::NewNote, None) => "collect text".into(),
             (Self::SearchFavorites, None) => "search favor".into(),
+            (Self::SearchClipboard, None) if hwnd != 0 => "search clip".into(),
+            (Self::SearchClipboard, _) => return Err("无法核对剪贴板搜索的原窗口或参数。".into()),
             (Self::OpenFavorites, None) => "favor show --focus-search".into(),
             (Self::FileMenu, None) => "menu file".into(),
             (Self::ClipboardMenu, None) if hwnd != 0 => "menu clipboard".into(),
             (Self::WindowMenu, None) if hwnd != 0 => "menu window".into(),
-            (Self::ClipboardMenu | Self::WindowMenu, _) => {
+            (Self::TextMenu, None) if hwnd != 0 => "menu text".into(),
+            (Self::ClipboardMenu | Self::WindowMenu | Self::TextMenu, _) => {
                 return Err("无法核对菜单的原窗口或参数。".into())
             }
             (Self::Bookmarks, None) => "menu bookmarks".into(),
@@ -728,7 +757,7 @@ impl InvocationSource {
         check().map_err(|error| {
             if self == Self::PanelButton {
                 crate::panel_direct::TARGET_CHANGED.to_owned()
-            } else if verb.is_clipboard() || verb.is_category_menu() {
+            } else if verb.is_window_entry() {
                 crate::selection_actions::MENU_TARGET_CHANGED.to_owned()
             } else {
                 error
@@ -905,6 +934,7 @@ mod tests {
         for (verb, query, alias) in [
             (Verb::ClipboardMenu, "剪贴板菜单", " JtBcD "),
             (Verb::WindowMenu, "窗口菜单", " CKcd "),
+            (Verb::TextMenu, "文本菜单", " WbCd "),
         ] {
             assert!(verb.needs_target());
             assert!(!verb.needs_page_connector());
@@ -929,7 +959,16 @@ mod tests {
                 );
             }
         }
-        for query in ["剪贴板", "文件菜单", "jtb", "jtbcd x", "窗口", "ckcd2"] {
+        for query in [
+            "剪贴板",
+            "文件菜单",
+            "jtb",
+            "jtbcd x",
+            "窗口",
+            "ckcd2",
+            "文本",
+            "wbcd 2",
+        ] {
             assert_eq!(Verb::menu_query(query), None);
         }
         for verb in [Verb::ClipToggle, Verb::ClipShow] {
@@ -937,6 +976,47 @@ mod tests {
             assert_eq!(verb.request_handle(42, host, host), 0);
         }
         assert_eq!(Verb::NewNote.request_handle(42, app, host), 0);
+    }
+
+    #[test]
+    fn search_clipboard_only_opens_the_history_source_for_the_verified_receiver() {
+        let verb = Verb::SearchClipboard;
+        assert!(verb.needs_target() && verb.is_window_entry());
+        assert!(!verb.is_clipboard() && !verb.is_category_menu() && !verb.needs_page_connector());
+        assert!(Verb::is_local_shortcut(
+            &crate::plugins::PluginActionRef::eaclip(verb)
+        ));
+        for term in [
+            "搜索剪贴板",
+            "剪贴板搜索",
+            "搜索剪贴板历史",
+            " SsjTB ",
+            "JtBsS",
+        ] {
+            assert_eq!(Verb::panel_query(term), Some(verb));
+        }
+        for term in ["搜索剪贴", "ssjtb x", "jtbss1", "剪贴板:搜索"] {
+            assert_eq!(Verb::panel_query(term), None);
+        }
+        assert!(verb.check_origin(7, 7).is_err());
+        assert!(verb.check_origin(42, 7).is_ok());
+        assert_eq!(
+            verb.request_handle(64, std::process::id(), std::process::id().wrapping_add(1)),
+            64
+        );
+        assert!(verb.request(0, None).is_err());
+        assert!(verb.request(7, Some("other")).is_err());
+        assert_eq!(
+            verb.request(12, None).unwrap(),
+            json!({"line":"search clip","context":{"targetWindowHandle":12,"isAutomaticRun":false,"triggerType":0}})
+        );
+        for source in [
+            InvocationSource::Action,
+            InvocationSource::QuickSearch,
+            InvocationSource::PanelButton,
+        ] {
+            assert!(source.check_target(verb, || Err("changed".into())).is_err());
+        }
     }
 
     #[test]
@@ -953,6 +1033,8 @@ mod tests {
             (Verb::FileMenu, "menu file"),
             (Verb::ClipboardMenu, "menu clipboard"),
             (Verb::WindowMenu, "menu window"),
+            (Verb::TextMenu, "menu text"),
+            (Verb::SearchClipboard, "search clip"),
             (Verb::ClipShow, "clip show --tab clip"),
             (Verb::Bookmarks, "menu bookmarks"),
             (Verb::Reopen, "menu reopen"),
@@ -1079,6 +1161,8 @@ mod tests {
             (Verb::NewNote, "collect text", 200, accepted, true),
             (Verb::ClipboardMenu, "menu clipboard", 200, accepted, true),
             (Verb::WindowMenu, "menu window", 200, accepted, true),
+            (Verb::TextMenu, "menu text", 200, accepted, true),
+            (Verb::SearchClipboard, "search clip", 200, accepted, true),
             (Verb::ClipShow, "clip show --tab clip", 200, accepted, true),
             (Verb::ClipShow, "clip show --tab clip", 307, "{}", false),
             (Verb::SearchFavorites, "search favor", 200, accepted, true),

@@ -21,7 +21,8 @@ impl Verb {
         }
         match self {
             Self::FileMenu => Some("打开文件菜单"),
-            Self::ClipboardMenu | Self::WindowMenu => Some("打开菜单"),
+            Self::ClipboardMenu | Self::WindowMenu | Self::TextMenu => Some("打开菜单"),
+            Self::SearchClipboard => Some("搜索剪贴板"),
             Self::ClipShow => Some("打开历史"),
             _ if self.needs_target() => None,
             _ => Some("运行"),
@@ -169,9 +170,7 @@ impl Workspace {
         let Some(id) = self.draft_id(None) else {
             return;
         };
-        if self.test_data
-            || !(verb.is_clipboard() || verb == Verb::FileMenu || verb.is_category_menu())
-        {
+        if self.test_data || !(verb.is_window_entry() || verb == Verb::FileMenu) {
             self.dispatch_action(id, ActionSpec::Plugin(reference), cx);
             return;
         }
@@ -638,6 +637,8 @@ fn workspace_buttons_open_history_and_a_plain_menu_without_exposing_selection_ac
         assert_eq!(verb.workspace_button(true), None);
         if verb.is_category_menu() {
             assert_eq!(verb.workspace_button(false), Some("打开菜单"));
+        } else if verb == Verb::SearchClipboard {
+            assert_eq!(verb.workspace_button(false), Some("搜索剪贴板"));
         } else if verb.needs_target() && verb != Verb::FileMenu {
             assert_eq!(verb.workspace_button(false), None);
         }
@@ -914,6 +915,8 @@ fn isolated_extension_ui() {
                         Verb::ClipToggle,
                         Verb::ClipboardMenu,
                         Verb::WindowMenu,
+                        Verb::TextMenu,
+                        Verb::SearchClipboard,
                     ] {
                         v.action_error = None;
                         v.run_eaclip(PluginActionRef::eaclip(verb), w, cx);

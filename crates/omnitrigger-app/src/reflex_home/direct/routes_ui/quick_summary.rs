@@ -21,11 +21,13 @@ fn purpose(route: Route) -> (&'static str, &'static str) {
                 Verb::ClipToggle => "切换 EaClip 历史，不沿用旧参数",
                 Verb::ClipShow => "打开历史，已显示时保持打开",
                 Verb::SearchToggle => "显示或隐藏 EaClip 搜索",
+                Verb::SearchClipboard => "只搜索 EaClip 剪贴板历史",
                 Verb::Bookmarks => "需浏览器连接器和书签权限",
                 Verb::Reopen => "按 EaClip 偏好重开或显示列表",
                 Verb::ReopenList => "只显示最近关闭的文件夹列表",
                 Verb::ClipboardMenu => "打开 EaClip 双栏剪贴板菜单",
                 Verb::WindowMenu => "打开 EaClip 窗口列表，手动选择操作",
+                Verb::TextMenu => "打开 EaClip 文本菜单，手动选择处理规则",
             };
             (verb.wheel_label(), effect)
         }
