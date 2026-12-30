@@ -2,6 +2,10 @@
 use super::{Engine, PRIMARY, PressState};
 use crate::{Activation, Button, Decision, InputKind};
 
+#[cfg(test)]
+#[path = "retained/gesture_resolution.rs"]
+mod gesture_resolution;
+
 #[derive(Clone, Copy)]
 pub(super) struct RetainedSession {
     key: Button,
@@ -37,6 +41,23 @@ impl Engine {
         name: Option<&str>,
         role: crate::WindowRole,
     ) -> Result<Decision, crate::ProcessScopeError> {
+        // 同一窗口的进程名可能在鼠标已划出一段后才返回。仅续接已认领的纯全局手势，
+        // 保留原按下时的候选和轨迹。真实切窗仍由 switch_foreground 无条件取消。
+        if self.process_name.is_none()
+            && self.window_role == crate::WindowRole::Unknown
+            && name.is_some()
+            && role == crate::WindowRole::Application
+            && let Some(gesture) = self.take_global_gesture()
+        {
+            let result = self.set_foreground_context(name, role);
+            // 名称校验失败时核心还未取消按压，仍须归还原会话。
+            if result.is_ok() {
+                self.pressed.insert(gesture.button, PressState::Consumed);
+                self.terminal_presses.insert(gesture.button);
+            }
+            self.gesture = Some(gesture);
+            return result;
+        }
         let fresh_prefix = self.retained.filter(|session| {
             self.process_name.is_none()
                 && self.window_role == crate::WindowRole::Unknown
@@ -57,6 +78,41 @@ impl Engine {
             self.retained = Some(session);
         }
         Ok(decision)
+    }
+
+    fn take_global_gesture(&mut self) -> Option<super::GestureSession> {
+        let gesture = self.gesture.as_ref()?;
+        let button = gesture.button;
+        if !gesture.started
+            || gesture.blocked.is_active()
+            || self.retained.is_some()
+            || self.held_retained_prefix.is_some()
+            || self.pressed.len() != 1
+            || self.pressed.get(&button) != Some(&PressState::Consumed)
+            || !self.terminal_presses.contains(&button)
+            || !self.excluded_applications.names().is_empty()
+        {
+            return None;
+        }
+        // 检查全部配置，含身份未知时未启用的专属项、同键前缀和旧调用保护。
+        let related = |spec: &crate::TriggerSpec| {
+            spec.held.contains(&button)
+                || super::same_activation_family(spec.activation, Activation::Press(button))
+        };
+        if self.guards.specs().any(related)
+            || self.bindings.iter().enumerate().any(|(index, spec)| {
+                related(spec)
+                    && (!gesture.candidates.contains(index)
+                        || !spec.held.is_empty()
+                        || !spec.conditions.is_empty()
+                        || !spec.process_scope.is_global()
+                        || !spec.pointer_scope.is_global()
+                        || spec.keyboard != crate::KeyboardPolicy::default())
+            })
+        {
+            return None;
+        }
+        self.gesture.take()
     }
 
     fn retained_starter(&self, button: Button) -> Option<usize> {

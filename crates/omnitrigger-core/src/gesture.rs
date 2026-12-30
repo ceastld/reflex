@@ -2,7 +2,7 @@
 //!
 //! 一个手势是一条带方向的轨迹：沿路径等距取 [`GESTURE_SHAPE_POINTS`] 个点，平移到外包框中心并
 //! 等比缩放到固定大小，得到与位置、大小无关的形状模板（不做旋转归一化，方向不同就是不同的
-//! 手势）。松开时把所画轨迹化为同样的形状，与每个候选模板逐点比较距离得到 0–1000 的相似度，
+//! 手势）。松开时把所画轨迹化为同样的形状，逐点比较距离，对有转弯的手势再比较局部轨迹，
 //! 由引擎取最高分；分数接近的候选交给界面让用户选择。
 //!
 //! 全部运算为整数，结果只取决于输入坐标；轨迹缓冲为固定容量，移动时只做有界工作量，
@@ -194,6 +194,34 @@ impl GestureShape {
         (EXTENT as u64).saturating_sub(average) as u16
     }
 
+    /// 对一次实际绘制的评分。注册、同形覆盖和旧调用保护仍比较原始模板，
+    /// 不把宽高比例不同的已有配置合并为一个手势。
+    pub fn match_score(&self, drawn: &Self) -> u16 {
+        let direct = self.similarity(drawn);
+        // 分差恰好等于候选间距也会询问。补偿不能干扰达到判重线的直接命中。
+        const LIMIT: u16 = GESTURE_DUPLICATE - GESTURE_CLOSE_MARGIN - 1;
+        if !(100..LIMIT).contains(&direct) {
+            return direct;
+        }
+        let (Some(a), Some(b)) = (Bend::new(self), Bend::new(drawn)) else {
+            return direct;
+        };
+        // 即使多数采样点贴近，末段明显折返的弧线也不能触发横穿整幅的折线。
+        if a.opposite_endings(&b) {
+            return 0;
+        }
+        let area_diff = (a.area - b.area).unsigned_abs();
+        if a.area.signum() != b.area.signum() || area_diff > 250 || !a.same_travel(&b) {
+            return direct;
+        }
+        // 双向比较避免某段被单方面略过。面积差限制圆弧与尖角互相借分，
+        // 同时保留一份原始比例得分，使更接近原模板的轨迹优先。
+        let distance = (a.distance(&b) + b.distance(&a)) / 2 + area_diff / 3;
+        let adjusted = 1000u32.saturating_sub(distance);
+        let score = ((5 * adjusted + u32::from(direct)) / 6) as u16;
+        direct.max(score.min(LIMIT))
+    }
+
     fn normalize(points: &[(i64, i64); GESTURE_SHAPE_POINTS]) -> Result<Self, GestureShapeError> {
         let (mut left, mut top, mut right, mut bottom) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
         for &(x, y) in points {
@@ -219,6 +247,90 @@ impl GestureShape {
         Ok(Self {
             points: points.map(|(x, y)| (scale(x, left, right), scale(y, top, bottom))),
         })
+    }
+}
+
+/// 仅用于有明显转弯的手写轨迹。沿用采样顺序和坐标轴，不做旋转、镜像或倒序。
+struct Bend {
+    points: [(i16, i16); GESTURE_SHAPE_POINTS],
+    // 拉伸前各轴的首尾位移和未跨过的长度，保留主轴与小幅抖动的区别。
+    travel: [(i32, i32); 2],
+    // 首尾连线封闭后，有向面积占外包框面积的千分比。
+    area: i32,
+}
+
+impl Bend {
+    fn new(shape: &GestureShape) -> Option<Self> {
+        let (mut width, mut height) = (0i32, 0i32);
+        let mut twice_area = 0i64;
+        let mut previous = shape.points[GESTURE_SHAPE_POINTS - 1];
+        for &(x, y) in &shape.points {
+            width = width.max(i32::from(x).abs());
+            height = height.max(i32::from(y).abs());
+            twice_area +=
+                i64::from(previous.0) * i64::from(y) - i64::from(previous.1) * i64::from(x);
+            previous = (x, y);
+        }
+        // 近直线、很薄的轨迹和正反拐弯互相抵消的形状沿用原评分。
+        // 坐标已居中，半宽和半高不超过 1000，短轴最多放大四倍。
+        if twice_area.abs() < 500_000 || width.min(height) < 150 {
+            return None;
+        }
+        let scale = |v: i16, half: i32| (i32::from(v) * 1000 / half.max(250)) as i16;
+        let (x, y) = shape.points[0];
+        let (u, v) = shape.points[GESTURE_SHAPE_POINTS - 1];
+        let dx = i32::from((x - u).abs());
+        let dy = i32::from((y - v).abs());
+        Some(Self {
+            travel: [(dx, 2 * width - dx), (dy, 2 * height - dy)],
+            points: shape
+                .points
+                .map(|(x, y)| (scale(x, width), scale(y, height))),
+            area: (twice_area * 1000 / (8 * i64::from(width) * i64::from(height))) as i32,
+        })
+    }
+
+    fn opposite_endings(&self, other: &Self) -> bool {
+        // 以长边为基准。一条跨过九成以上，另一条在同一轴上折回超过三成。
+        self.travel
+            .into_iter()
+            .zip(other.travel)
+            .any(|((a, back_a), (b, back_b))| {
+                (a > 1800 && back_b > 600) || (b > 1800 && back_a > 600)
+            })
+    }
+
+    fn same_travel(&self, other: &Self) -> bool {
+        // 一条轨迹几乎横穿或纵穿整幅，另一条却明显折返时，不允许靠拉伸命中。
+        // 在两条界线之间留有余量，避免末端小幅回拉影响判断。
+        let travel = |path: &Self| {
+            let (x, y) = path.points[0];
+            let (u, v) = path.points[GESTURE_SHAPE_POINTS - 1];
+            [(x - u).abs(), (y - v).abs()]
+        };
+        travel(self)
+            .into_iter()
+            .zip(travel(other))
+            .all(|(a, b)| a.max(b) <= 1600 || a.min(b) >= 1300)
+    }
+
+    fn distance(&self, other: &Self) -> u32 {
+        // 转角可能比模板提早或推迟。每个点只在相邻五个采样位置内寻找最近点。
+        // 坐标差不超过 2000，32 项平方距离总和最多为 256_000_000。
+        const RADIUS: usize = 5;
+        let mut sum = 0u32;
+        for (i, &(x, y)) in self.points.iter().enumerate() {
+            let start = i.saturating_sub(RADIUS);
+            let end = (i + RADIUS + 1).min(GESTURE_SHAPE_POINTS);
+            let mut best = u32::MAX;
+            for &(u, v) in &other.points[start..end] {
+                let dx = i32::from(x - u);
+                let dy = i32::from(y - v);
+                best = best.min((dx * dx + dy * dy) as u32);
+            }
+            sum += best;
+        }
+        (sum / GESTURE_SHAPE_POINTS as u32).isqrt()
     }
 }
 

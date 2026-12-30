@@ -1,0 +1,166 @@
+use super::*;
+
+const COPY: &[(i32, i32)] = &[
+    (70, 8),
+    (48, 0),
+    (20, 6),
+    (4, 27),
+    (0, 50),
+    (5, 77),
+    (22, 95),
+    (50, 100),
+    (70, 92),
+];
+const PASTE: &[(i32, i32)] = &[(0, 0), (50, 100), (100, 0)];
+const BACKSPACE: &[(i32, i32)] = &[(200, 100), (0, 100), (0, 0)];
+
+// 用两种采样间距核对形状得分和引擎分派。三个手势共享中键，松开时只能命中预期项。
+fn check(points: &[(i32, i32)], expected: &[u64]) {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    let sample = drawn(points);
+    let scores = templates.map(|template| template.match_score(&sample));
+    if let [id] = expected {
+        assert!(
+            scores[*id as usize - 1] >= GESTURE_ACCEPT,
+            "{points:?} {scores:?}"
+        );
+    } else {
+        assert!(
+            scores.iter().all(|&s| s < GESTURE_ACCEPT),
+            "{points:?} {scores:?}"
+        );
+    }
+    let bindings = (1..).zip(templates).map(|(id, shape)| {
+        let activation = Activation::Gesture {
+            button: MIDDLE,
+            shape,
+        };
+        spec(id, &[], activation)
+    });
+    let mut engine = Engine::new(bindings.collect()).unwrap();
+    engine.pointer_moved(points[0], 0);
+    assert!(input(&mut engine, InputKind::Down(MIDDLE), 0).consume);
+    for (i, pair) in points.windows(2).enumerate() {
+        assert_eq!(
+            stroke(&mut engine, pair[0], pair[1], (i as u64 + 1) * 20),
+            Decision::default()
+        );
+    }
+    let up = input(&mut engine, InputKind::Up(MIDDLE), 300);
+    assert!(up.consume && up.replay.is_empty());
+    assert_eq!(up.triggered, expected, "{points:?} {scores:?}");
+    assert_eq!(engine.take_gesture_choice(), None);
+}
+
+#[test]
+fn narrow_and_wide_letters_and_left_then_up_dispatch_on_release() {
+    for width in [50, 80, 120] {
+        check(
+            &[
+                (width, 10),
+                (width * 2 / 3, 0),
+                (width / 4, 8),
+                (3, 27),
+                (0, 53),
+                (5, 80),
+                (width / 3, 96),
+                (width * 2 / 3, 100),
+                (width, 90),
+            ],
+            &[1],
+        );
+    }
+    for width in [60, 100, 160] {
+        check(&[(0, 0), (width / 2, 100), (width, 0)], &[2]);
+    }
+    for width in [100, 200, 400] {
+        check(&[(width, 100), (0, 100), (0, 0)], &[3]);
+    }
+}
+
+#[test]
+fn slight_wobbles_at_both_ends_keep_the_intended_action() {
+    let mut copy = COPY.to_vec();
+    copy.insert(0, (68, 7));
+    copy.push((68, 94));
+    check(&copy, &[1]);
+    check(&[(2, 2), (0, 0), (48, 100), (100, 0), (99, 3)], &[2]);
+    check(
+        &[(198, 99), (200, 100), (4, 99), (0, 94), (1, 0), (3, 2)],
+        &[3],
+    );
+}
+
+#[test]
+fn similar_turns_with_distinct_proportions_stay_independently_addressable() {
+    let wide = GestureShape::from_polyline(BACKSPACE).unwrap();
+    let equal = shape(&[Left, Up]);
+    assert!(wide.similarity(&equal) < GESTURE_ACCEPT);
+    let adjusted = wide.match_score(&equal);
+    assert!(adjusted >= GESTURE_ACCEPT);
+    assert!(adjusted + GESTURE_CLOSE_MARGIN < GESTURE_DUPLICATE);
+    assert_eq!(adjusted, equal.match_score(&wide));
+    let binding = |id, shape| {
+        spec(
+            id,
+            &[],
+            Activation::Gesture {
+                button: MIDDLE,
+                shape,
+            },
+        )
+    };
+    let mut engine = Engine::new(vec![binding(1, wide), binding(2, equal)]).unwrap();
+    for (i, width) in [200, 100, 140].into_iter().enumerate() {
+        let now = i as u64 * 100;
+        engine.pointer_moved((width, 100), now);
+        assert!(input(&mut engine, InputKind::Down(MIDDLE), now).consume);
+        stroke(&mut engine, (width, 100), (0, 100), now + 20);
+        stroke(&mut engine, (0, 100), (0, 0), now + 40);
+        let up = input(&mut engine, InputKind::Up(MIDDLE), now + 60);
+        assert!(up.consume && up.replay.is_empty());
+        if width == 140 {
+            assert!(up.triggered.is_empty());
+            let choice = engine.take_gesture_choice().unwrap();
+            let mut ids: Vec<_> = choice.candidates().map(|(id, _)| id).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, [1, 2]);
+        } else {
+            assert_eq!(up.triggered, [i as u64 + 1]);
+            assert_eq!(engine.take_gesture_choice(), None);
+        }
+    }
+}
+
+#[test]
+fn a_returning_arc_must_not_become_a_left_then_up_corner() {
+    let arc = [
+        (200, 90),
+        (150, 100),
+        (80, 100),
+        (34, 88),
+        (5, 70),
+        (0, 48),
+        (18, 27),
+        (75, 0),
+    ];
+    let corner = GestureShape::from_polyline(BACKSPACE).unwrap();
+    let curve = GestureShape::from_polyline(&arc).unwrap();
+    assert!(corner.similarity(&curve) >= GESTURE_ACCEPT);
+    assert!(corner.match_score(&curve) < GESTURE_ACCEPT);
+    assert_eq!(corner.match_score(&curve), curve.match_score(&corner));
+    check(&arc, &[]);
+}
+
+#[test]
+fn reversed_strokes_straight_lines_and_wrong_turns_stay_unmatched() {
+    for original in [COPY, PASTE, BACKSPACE] {
+        check(&original.iter().rev().copied().collect::<Vec<_>>(), &[]);
+    }
+    for end in [(0, 100), (200, 100), (100, 0), (100, 200), (0, 0)] {
+        check(&[(100, 100), end], &[]);
+    }
+    check(&[(0, 100), (50, 0), (100, 100)], &[]);
+    check(&[(0, 100), (200, 100), (200, 0)], &[]);
+    check(&[(0, 0), (100, 100), (0, 100), (100, 0)], &[]);
+}

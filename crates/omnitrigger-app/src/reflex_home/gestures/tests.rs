@@ -238,6 +238,16 @@ fn drawing_compares_direction_across_buttons_and_scopes_in_preview_order() {
 }
 
 #[test]
+fn practice_uses_the_runtime_score_for_a_shorter_first_leg() {
+    let template = GestureShape::from_polyline(&[(200, 100), (0, 100), (0, 0)]).unwrap();
+    let drawn = GestureShape::from_polyline(&[(100, 100), (0, 100), (0, 0)]).unwrap();
+    assert!(template.similarity(&drawn) < GESTURE_ACCEPT);
+    let score = template.match_score(&drawn);
+    assert!(score >= GESTURE_ACCEPT);
+    assert_eq!(rank([(1, template)].into_iter(), &drawn), [(1, score)]);
+}
+
+#[test]
 fn acceptance_and_distance_from_the_best_are_both_inclusive() {
     for (best, close, outside) in [(759, 700, 699), (1000, 940, 939)] {
         let preview = draft(vec![

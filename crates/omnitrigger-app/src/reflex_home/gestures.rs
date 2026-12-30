@@ -105,7 +105,7 @@ fn rank(
     drawn: &GestureShape,
 ) -> Vec<(u64, u16)> {
     let mut results: Vec<_> = templates
-        .map(|(id, template)| (id, template.similarity(drawn)))
+        .map(|(id, template)| (id, template.match_score(drawn)))
         .filter(|(_, score)| *score >= GESTURE_ACCEPT)
         .collect();
     results.sort_by_key(|&(_, score)| std::cmp::Reverse(score));
@@ -148,17 +148,23 @@ impl Workspace {
         if pad.shape.is_none() {
             return "从圆点画到箭头".into();
         }
+        let binding = |id| match &self.home.draft {
+            Some(preview) => preview.after(id),
+            None => self.binding(id),
+        };
         match matches {
             [] => "没有相似的手势，请按图示方向再画一次".into(),
             [(id, score)] => {
-                let binding = match &self.home.draft {
-                    Some(preview) => preview.after(*id),
-                    None => self.binding(*id),
-                };
-                let name = binding.map_or("", |b| b.message.as_str());
+                let name = binding(*id).map_or("", |b| b.message.as_str());
                 format!("最像「{name}」 · 相似度 {}.{}%", score / 10, score % 10)
             }
-            many => format!("有 {} 个相近的手势，请核对下方标记的组合和范围", many.len()),
+            many => {
+                let actions = many.iter().map(|&(id, _)| binding(id).map(|b| &b.action));
+                match crate::gesture_choice::shared_shortcut(actions) {
+                    Some(keys) => format!("{} 个相近手势都对应 {}", many.len(), keys.display()),
+                    None => format!("有 {} 个相近的手势，请核对下方标记的组合和范围", many.len()),
+                }
+            }
         }
     }
 

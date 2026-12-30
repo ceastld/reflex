@@ -1,4 +1,4 @@
-//! 手势候选选择：松开时多个手势与轨迹同样相似，在指针旁列出候选，点选后执行。
+//! 手势候选选择：相近候选都发送同一个快捷键时只执行一次，否则在指针旁列出供点选。
 //!
 //! 弹窗不抢占前台；点选沿用匹配时冻结的指针位置与前台窗口，动作不会改投到后来激活的窗口。
 
@@ -13,7 +13,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::gesture_editor::shape_icon;
 use crate::theme::{self, hsla, rgb};
-use crate::{HitSource, Workspace};
+use crate::{ActionSpec, HitSource, ShortcutAction, Workspace};
 
 const WIDTH: f32 = 280.;
 const HEADER: f32 = 34.;
@@ -24,6 +24,22 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 
 fn height(rows: usize) -> f32 {
     HEADER + ROW * rows as f32 + PADDING * 2.
+}
+
+/// 只合并完全相同的按键序列和时序。达到候选上限时可能另有未展示的动作。
+pub(crate) fn shared_shortcut<'a>(
+    mut actions: impl ExactSizeIterator<Item = Option<&'a ActionSpec>>,
+) -> Option<&'a ShortcutAction> {
+    if !(2..omnitrigger_core::MAX_GESTURE_CHOICES).contains(&actions.len()) {
+        return None;
+    }
+    let first = actions.next()??;
+    let ActionSpec::SendShortcut(shortcut) = first else {
+        return None;
+    };
+    actions
+        .all(|action| action == Some(first))
+        .then_some(shortcut)
 }
 
 struct ChoiceItem {
@@ -125,7 +141,7 @@ impl Render for GestureChooser {
 
 impl Workspace {
     /// 多个手势与轨迹同样相似时由引擎转交：过滤掉已停用或已删除的绑定后，
-    /// 只剩一条直接执行，否则在指针旁弹出候选。
+    /// 只剩一条或所有候选发送相同快捷键时直接执行，否则在指针旁弹出候选。
     pub(crate) fn offer_gesture_choice(
         &mut self,
         candidates: Vec<(u64, u16)>,
@@ -137,6 +153,17 @@ impl Workspace {
         if self.recording {
             return;
         }
+        let target = omnitrigger_windows::capture_matching_shortcut_target(foreground).ok();
+        // 用完整候选检查，不能因过滤了失效绑定便推断动作一致。预览没有真实前台。
+        let same_shortcut = target.is_some()
+            && shared_shortcut(candidates.iter().map(|&(id, _)| {
+                self.binding(id)
+                    .filter(|b| {
+                        b.enabled && matches!(b.spec.activation, Activation::Gesture { .. })
+                    })
+                    .map(|b| &b.action)
+            }))
+            .is_some();
         let items: Vec<ChoiceItem> = candidates
             .into_iter()
             .filter_map(|(id, score)| {
@@ -152,15 +179,19 @@ impl Workspace {
                 })
             })
             .collect();
-        let target = omnitrigger_windows::capture_matching_shortcut_target(foreground).ok();
         let (pointer, first) = match (pointer, items.first()) {
             (_, None) => return,
-            (Some(pointer), Some(_)) if items.len() > 1 => (pointer, None),
-            // 只剩一条，或没有可用的指针位置放置弹窗：执行最相似的一条。
+            (Some(pointer), Some(_)) if items.len() > 1 && !same_shortcut => (pointer, None),
+            (None, Some(_)) if items.len() > 1 && !same_shortcut => {
+                self.status = "无法定位手势候选，已取消这次动作。".into();
+                cx.notify();
+                return;
+            }
+            // 同一快捷键仅记最高分的一次命中。
             (pointer, Some(first)) => (pointer.unwrap_or_default(), Some(first.id)),
         };
         if let Some(id) = first {
-            self.fire_at(id, HitSource::Input, Some(pointer), target, cx);
+            self.fire_gesture(id, pointer, target, cx);
             return;
         }
         let (width, rows) = (WIDTH, items.len());
@@ -266,14 +297,28 @@ impl Workspace {
     /// 候选弹窗中点选了一项；弹窗已自行收起。
     fn gesture_chosen(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(pending) = self.gesture_choice.take() {
-            self.fire_at(
-                id,
-                HitSource::Input,
-                Some(pending.pointer),
-                pending.target,
-                cx,
-            );
+            self.fire_gesture(id, pending.pointer, pending.target, cx);
         }
+    }
+
+    fn fire_gesture(
+        &mut self,
+        id: u64,
+        pointer: (i32, i32),
+        target: Option<omnitrigger_windows::ShortcutTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        // 快捷键执行器在没有目标时会另取当前前台。手势只允许发送到松手时的窗口。
+        if target.is_none()
+            && self
+                .binding(id)
+                .is_some_and(|b| matches!(b.action, ActionSpec::SendShortcut(_)))
+        {
+            self.status = "手势目标窗口已变化，已取消发送快捷键。".into();
+            cx.notify();
+            return;
+        }
+        self.fire_at(id, HitSource::Input, Some(pointer), target, cx);
     }
 
     /// 放弃选择并收起弹窗：超时、按 Esc、点在弹窗之外或有新的手势到来。
@@ -305,6 +350,41 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_untruncated_set_of_identical_shortcuts_can_skip_the_picker() {
+        let paste = ShortcutAction {
+            keys: vec![162, 86],
+            ..Default::default()
+        };
+        let mut delayed = paste.clone();
+        delayed.timing.key_down_delay_ms = 10;
+        let copy = ActionSpec::SendShortcut(ShortcutAction {
+            keys: vec![162, 67],
+            ..Default::default()
+        });
+        let same = ActionSpec::SendShortcut(paste.clone());
+        let delayed = ActionSpec::SendShortcut(delayed);
+        let action = Some(&same);
+        assert_eq!(shared_shortcut([action, action].into_iter()), Some(&paste));
+        assert_eq!(shared_shortcut([action; 3].into_iter()), Some(&paste));
+        for other in [
+            None,
+            Some(&copy),
+            Some(&delayed),
+            Some(&ActionSpec::Notification),
+        ] {
+            assert_eq!(shared_shortcut([action, other].into_iter()), None);
+        }
+        assert_eq!(
+            shared_shortcut([Some(&ActionSpec::ShowPanel); 2].into_iter()),
+            None
+        );
+        assert_eq!(
+            shared_shortcut([action; omnitrigger_core::MAX_GESTURE_CHOICES].into_iter()),
+            None
+        );
+    }
 
     #[test]
     fn popup_height_follows_the_number_of_candidates() {

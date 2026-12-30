@@ -874,7 +874,7 @@ impl Engine {
             let Activation::Gesture { shape, .. } = binding.activation else {
                 continue;
             };
-            let score = shape.similarity(&drawn);
+            let score = shape.match_score(&drawn);
             if score < crate::GESTURE_ACCEPT {
                 continue;
             }
