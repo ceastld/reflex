@@ -119,6 +119,8 @@ impl Picker {
         if requested.is_empty() {
             return Ok(());
         }
+        self.positions = Default::default();
+        self.moving = None;
         self.selected.iter_mut().for_each(|picks| picks.fill(false));
         let mut indices = Vec::new();
         for &verb in requested {

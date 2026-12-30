@@ -3,9 +3,8 @@ use super::{
     chrome_links, Choice, Picker, SearchSite, Verb, SCROLL,
 };
 use crate::{
-    button, caption, icon, small, theme,
-    wheel_workspace::{position_slots, view_geometry},
-    Context, Div, Icon, Tone, Workspace,
+    button, caption, icon, small, theme, wheel_workspace::view_geometry, Context, Div, Icon, Tone,
+    Workspace,
 };
 use gpui::{div, prelude::*, px, FontWeight};
 use std::rc::Rc;
@@ -318,26 +317,12 @@ impl Workspace {
         stage: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut view = crate::wheels::WheelDefinition {
-            id: picker.source.id.clone(),
-            name: "Chrome".into(),
-            accent: if picker.separate {
-                crate::wheels::WheelAccent::Mint
-            } else {
-                picker.source.accent
-            },
-            slots: Vec::new(),
-            app_overrides: Vec::new(),
-        };
         let (slots, problem) = match picker.slots() {
             Ok(slots) => (slots, None),
             Err(error) => (picker.original().to_vec(), Some(error)),
         };
-        view.slots = slots
-            .into_iter()
-            .filter(|slot| slot.scene.is_none())
-            .collect();
-        position_slots(&mut view.slots);
+        let placeable = !self.recording && problem.is_none() && picker.count() > 0;
+        let view = picker.stage_view(slots);
         let reason = problem.or_else(|| {
             picker
                 .additions()
@@ -346,12 +331,13 @@ impl Workspace {
         let can_save = !self.recording
             && self.wheels_error.is_none()
             && reason.is_none()
+            && picker.moving.is_none()
             && picker.count() > 0;
         let status = if picker.separate {
             "新轮盘的 Chrome 布局只放所选动作，需另设呼出组合。通用布局为复制、粘贴、全选和撤销。"
                 .to_owned()
         } else if picker.has_layout() {
-            "只向空位添加。原动作和场景格保留，同名格也不会替换。左侧只展示普通格。".to_owned()
+            "原动作和场景格保留。标有「场景」的位置已有专属动作。".to_owned()
         } else if picker.inheriting() {
             let inherited = picker.original();
             let scenes = inherited.iter().filter(|s| s.scene.is_some()).count();
@@ -359,7 +345,7 @@ impl Workspace {
             if picker.count() == 0 && picker.picks().contains(&true) {
                 "通用格已包含所选动作。请勾选其他动作，或切回「仅用所选」。".to_owned()
             } else {
-                format!("复制通用布局的 {common} 个普通格和 {scenes} 个场景格，所选动作补到空位。预览只显示普通格，保存后独立编辑。")
+                format!("沿用通用布局的 {common} 个普通格和 {scenes} 个场景格，保存后独立编辑。")
             }
         } else {
             "保存后 Chrome 只显示所选动作。要保留原有动作，请选「沿用通用格」。".to_owned()
@@ -403,14 +389,22 @@ impl Workspace {
                 &view,
                 &view_geometry(&view),
                 stage,
-                false,
+                placeable,
                 cx,
             ));
+        }
+        if placeable {
+            let tip = if picker.moving.is_some() {
+                "点空格移动，点另一新增格互换，再点原格取消。"
+            } else {
+                "点带「＋」的新增动作调整位置。原有格子已锁定。"
+            };
+            preview = preview.child(caption(tip).max_w(px(stage)));
         }
         let needs_connector = view
             .slots
             .iter()
-            .any(|s| chrome_links::uses_connector(&s.action));
+            .any(|s| s.scene.is_none() && chrome_links::uses_connector(&s.action));
         preview = preview.child(caption(status).max_w(px(stage))).when(
             needs_connector && !self.browser_connector_ui.installed(),
             |el| el.child(caption("灰色网页动作需连接 Chrome 后使用。").max_w(px(stage))),
@@ -446,9 +440,26 @@ impl Workspace {
             .gap(px(12.))
             .child(
                 div()
-                    .text_size(px(19.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("挑选 Chrome 动作"),
+                    .flex()
+                    .items_center()
+                    .h(px(30.))
+                    .flex_none()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(19.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("挑选 Chrome 动作"),
+                    )
+                    .when(picker.has_positions() || picker.moving.is_some(), |row| {
+                        let shown = picker.clone();
+                        row.child(
+                            small(button("chrome-auto", "恢复自动排位", Tone::Ghost, true))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.reset_chrome_positions(&shown, cx)
+                                })),
+                        )
+                    }),
             )
             .child(self.chrome_picker_modes(picker, cx))
             .child(self.smooth_scroll.wrap(SCROLL, options).with_scrollbar())

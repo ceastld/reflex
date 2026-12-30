@@ -894,22 +894,33 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let bounds = Rc::new(Cell::new(None));
-        let read_only = self.chrome_picker.is_some() || self.filtering_wheel();
-        let selected = self
-            .wheel_preview
-            .as_ref()
-            .map_or(self.wheel_cell, |preview| preview.selected);
+        let chrome = self.chrome_picker.clone().filter(|_| can_edit);
+        let read_only =
+            (self.chrome_picker.is_some() && chrome.is_none()) || self.filtering_wheel();
+        let selected = match &chrome {
+            Some(picker) => picker.moving_cell(),
+            None => self
+                .wheel_preview
+                .as_ref()
+                .map_or(self.wheel_cell, |preview| preview.selected),
+        };
+        let moving = if chrome.is_some() {
+            selected.is_some()
+        } else {
+            !read_only && self.wheel_preview.is_none() && self.wheel_moving
+        };
         let stage = crate::radial_wheel::editor_stage(
             view,
             geometry,
             if read_only { None } else { selected },
             if read_only { None } else { self.wheel_hover },
-            !read_only && self.wheel_preview.is_none() && self.wheel_moving,
+            moving,
             read_only,
             |index| {
                 view.slots.get(index).is_some_and(|slot| {
                     if self.chrome_picker.is_some() {
-                        self.action_unavailable_reason(&slot.action).is_none()
+                        slot.scene.is_none()
+                            && self.action_unavailable_reason(&slot.action).is_none()
                     } else {
                         self.wheel_editor_unavailable(&slot.action).is_none()
                     }
@@ -956,6 +967,17 @@ impl Workspace {
                         f32::from(event.position.x - stage.origin.x),
                         f32::from(event.position.y - stage.origin.y),
                     );
+                    // 挑选器的点击只更新本次草稿，不进入通用编辑器或执行格子动作。
+                    if let Some(picker) = &chrome {
+                        if let Some(cell) = crate::radial_wheel::editor_hit(&geometry, size, point)
+                        {
+                            this.pick_chrome_cell(picker, cell, cx);
+                        }
+                        return;
+                    }
+                    if this.chrome_picker.is_some() {
+                        return;
+                    }
                     if this.wheel_preview.is_none() {
                         this.wheel_scope_open = false;
                     }

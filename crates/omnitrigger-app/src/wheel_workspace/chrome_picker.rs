@@ -4,6 +4,9 @@ mod entry;
 pub(crate) use entry::{eaclip_request, supports_eaclip, ChromeTarget};
 #[cfg(test)]
 mod inherit_tests;
+mod placement;
+#[cfg(test)]
+mod placement_tests;
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -81,6 +84,9 @@ pub(crate) struct Picker {
     // 两个目标分别保留勾选、搜索站点和网页收藏类型。
     choices: [Rc<[Choice]>; 2],
     selected: [Vec<bool>; 2],
+    // 三种预览各自保存新增动作的目录编号与位置，选中的源格只属于当前一次移动。
+    positions: [Vec<(usize, crate::wheels::WheelPosition)>; 3],
+    moving: Option<(u8, u8)>,
 }
 
 impl Picker {
@@ -107,6 +113,8 @@ impl Picker {
             inherit_common: false,
             first_group: None,
             selected: [current, defaults],
+            positions: Default::default(),
+            moving: None,
         }
     }
 
@@ -119,6 +127,7 @@ impl Picker {
     }
 
     fn set_inherit(&mut self, include: bool) {
+        self.moving = None;
         if !self.separate && !self.has_layout() {
             self.inherit_common = include;
         }
@@ -192,6 +201,7 @@ impl Picker {
 
     fn toggle(&mut self, index: usize) {
         if self.choices().get(index).is_some_and(|c| !self.present(c)) {
+            self.moving = None;
             let pick = &mut self.selected[usize::from(self.separate)][index];
             *pick = !*pick;
         }
@@ -223,6 +233,7 @@ impl Picker {
     }
 
     fn change_choice(&mut self, find: impl Fn(&Choice) -> bool, update: impl FnOnce(&mut Choice)) {
+        self.moving = None;
         let Some(index) = self.choices().iter().position(find) else {
             return;
         };
@@ -231,10 +242,6 @@ impl Picker {
         if !self.inheriting() && self.present(&self.choices()[index]) {
             self.selected[target][index] = false;
         }
-    }
-
-    fn slots(&self) -> Result<Vec<WheelSlot>, String> {
-        plan::arrange(self.original(), self.choices(), self.picks())
     }
 
     fn proposal(
@@ -250,6 +257,9 @@ impl Picker {
             .ok_or(CHANGED)?;
         if source != self.source.as_ref() {
             return Err(CHANGED.into());
+        }
+        if self.moving.is_some() {
+            return Err("请选择目标位置，或再点一次原格取消移动。".into());
         }
         if self.count() == 0 {
             return Err("请至少选择一个动作。".into());
