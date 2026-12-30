@@ -653,6 +653,8 @@ pub(crate) enum InvocationSource {
     Action,
     QuickSearch,
     PanelButton,
+    /// 仅供扩展页和动作库直接打开普通文件菜单，不从快捷键或试运行推断。
+    WorkspaceButton,
 }
 
 impl From<crate::HitSource> for InvocationSource {
@@ -692,6 +694,9 @@ pub(crate) fn invoke(
     target: ScriptTarget,
     source: InvocationSource,
 ) -> Result<(), String> {
+    if source == InvocationSource::WorkspaceButton && verb != Verb::FileMenu {
+        return Err("此入口只能打开普通文件菜单。".into());
+    }
     if verb == Verb::CollectCopy {
         return collect_copy::run(target);
     }

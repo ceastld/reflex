@@ -168,13 +168,14 @@ impl Workspace {
         let eaclip = reference.plugin_id == crate::eaclip::ID;
         let wheel_verb = crate::eaclip::Verb::from_wheel_action(&reference);
         let daily_only = self.test_data && wheel_verb.is_some();
-        let needs_target = wheel_verb.is_some_and(crate::eaclip::Verb::needs_target);
+        let ready = reason.is_none();
+        let run_label = crate::eaclip::Verb::from_reference(&reference)
+            .and_then(|verb| verb.workspace_button(self.test_data)).filter(|_| ready);
         let has_setup = if eaclip {
             has_eaclip_setup
         } else {
             (inspector || skydive) && self.plugin_settings_error.is_none()
         };
-        let ready = reason.is_none();
         let count = self.triggers.bindings().iter().filter(|binding| matches!(&binding.action,
             ActionSpec::Plugin(existing) if existing.plugin_id == reference.plugin_id && existing.action_id == reference.action_id)).count();
         let default_trigger = self.plugins.default_trigger(&reference, 1).ok();
@@ -252,14 +253,14 @@ impl Workspace {
                         el.child(self.inspector_button(ready, cx))
                     })
                     .when(skydive, |el| el.child(self.skydive_button(ready, cx)))
-                    .when(eaclip && ready && !needs_target, |el| {
+                    .when_some(run_label, |el, label| {
                         let run = reference.clone();
                         el.child(small(button(
                             ("run-eaclip", index),
-                            "运行",
+                            label,
                             Tone::Secondary,
-                            !self.recording && !self.executor.is_plugin_running(crate::eaclip::ID),
-                        )).on_click(cx.listener(move |this, _, _, cx| this.run_eaclip(run.clone(), cx))))
+                            self.can_run_eaclip(),
+                        )).on_click(cx.listener(move |this, _, window, cx| this.run_eaclip(run.clone(), window, cx))))
                     })
                     .child(
                         icon_button(

@@ -3,7 +3,30 @@ use crate::{
     action_library::extension_card, button, caption, desktop_host, plugin_install,
     plugins::PluginActionRef, script_ui, settings, small, theme, ActionSpec, Icon, Tone, Workspace,
 };
-use gpui::{div, prelude::*, px, Context, Div};
+use gpui::{div, prelude::*, px, Context, Div, Window};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+fn history_button(test_data: bool) -> Verb {
+    if test_data {
+        Verb::ClipToggle
+    } else {
+        Verb::ClipShow
+    }
+}
+
+impl Verb {
+    pub(crate) fn workspace_button(self, test_data: bool) -> Option<&'static str> {
+        if test_data && !matches!(self, Self::ClipToggle | Self::SearchToggle) {
+            return None;
+        }
+        match self {
+            Self::FileMenu => Some("打开文件菜单"),
+            Self::ClipShow => Some("打开历史"),
+            _ if self.needs_target() => None,
+            _ => Some("运行"),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Setup {
@@ -101,13 +124,78 @@ impl Workspace {
         receipt
     }
 
-    pub(crate) fn run_eaclip(&mut self, reference: PluginActionRef, cx: &mut Context<Self>) {
-        if self.recording {
+    pub(crate) fn can_run_eaclip(&self) -> bool {
+        !self.recording
+            && !self.legacy_close_requested
+            && !self.eaclip_busy
+            && !self.eaclip_changing
+            && self.plugin_settings_error.is_none()
+            && !self.executor.is_plugin_running(ID)
+    }
+
+    fn workspace_target(
+        &self,
+        window: &Window,
+    ) -> Result<omnitrigger_windows::ShortcutTarget, String> {
+        let changed = crate::selection_actions::MENU_TARGET_CHANGED;
+        if gpui::Window::window_handle(window) != self.main_window {
+            return Err(changed.into());
+        }
+        let Ok(RawWindowHandle::Win32(handle)) =
+            HasWindowHandle::window_handle(window).map(|h| h.as_raw())
+        else {
+            return Err(changed.into());
+        };
+        omnitrigger_windows::capture_matching_shortcut_target(handle.hwnd.get())
+            .map_err(|_| changed.to_owned())
+    }
+
+    pub(crate) fn run_eaclip(
+        &mut self,
+        reference: PluginActionRef,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_run_eaclip() {
             return;
         }
-        if let Some(id) = self.draft_id(None) {
-            self.dispatch_action(id, ActionSpec::Plugin(reference), cx);
+        let Some(verb) = Verb::from_reference(&reference) else {
+            return;
+        };
+        if verb.workspace_button(self.test_data).is_none() {
+            return;
         }
+        let Some(id) = self.draft_id(None) else {
+            return;
+        };
+        if self.test_data || !(verb.is_clipboard() || verb == Verb::FileMenu) {
+            self.dispatch_action(id, ActionSpec::Plugin(reference), cx);
+            return;
+        }
+        // 只认点击的主窗口。快捷键、面板、快搜和轮盘仍按原来的来源核对目标。
+        let result = self.eaclip_verb(&reference).and_then(|verb| {
+            let target = self.workspace_target(window)?;
+            if verb == Verb::FileMenu {
+                self.executor.submit_workspace_file_menu(id, target)?;
+                self.action_error = None;
+                self.record_action_status(id, "正在请求 EaClip · 文件菜单…".into());
+            } else {
+                self.dispatch_action_context(
+                    id,
+                    ActionSpec::Plugin(reference.clone()),
+                    Some(target),
+                    None,
+                    crate::HitSource::Preview,
+                    cx,
+                );
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            self.action_error = Some((id, error.clone()));
+            self.record_action_status(id, error);
+        }
+        cx.notify();
     }
 
     fn save_eaclip(
@@ -368,7 +456,7 @@ impl Workspace {
         let description = if self.test_data {
             "测试档只使用本档文本历史与筛选功能，不安装或连接日常 EaClip。".into()
         } else if let Some(version) = self.plugins.eaclip_version() {
-            format!("已启用 {version} · 可在动作库或轮盘使用菜单、笔记和收藏。")
+            format!("已启用 {version} · 从这里打开文件菜单不带选区。")
         } else if enabled {
             "运行文件缺失或不完整。修复将保留绑定，必要时重启 EaClip。".into()
         } else {
@@ -380,32 +468,51 @@ impl Workspace {
             "启用"
         } else if !ready {
             "修复"
-        } else if update.is_some() {
-            "更新并重启"
         } else {
             "打开历史"
         };
-        let can_run = ready && update.is_none();
+        let history = history_button(self.test_data);
         extension_card(
             Icon::Clipboard,
             theme::ACCENT,
             "EaClip 剪贴板与收藏",
             description,
-            button(
-                "eaclip-main",
-                label,
-                Tone::Primary,
-                !self.eaclip_busy && if can_run { active } else { editable },
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if can_run {
-                    this.run_eaclip(PluginActionRef::eaclip(Verb::ClipToggle), cx);
-                } else if let Some(v) = update.clone().filter(|_| ready) {
-                    this.start_eaclip(Operation::Update(v), cx);
-                } else {
-                    this.start_eaclip(Operation::Enable, cx);
-                }
-            })),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .when(ready && !self.test_data, |row| {
+                    row.child(
+                        button(
+                            "eaclip-open-file-menu",
+                            "打开文件菜单",
+                            Tone::Secondary,
+                            self.can_run_eaclip(),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.run_eaclip(PluginActionRef::eaclip(Verb::FileMenu), window, cx);
+                        })),
+                    )
+                })
+                .child(
+                    button(
+                        "eaclip-main",
+                        label,
+                        Tone::Primary,
+                        if ready {
+                            self.can_run_eaclip()
+                        } else {
+                            editable
+                        },
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if ready {
+                            this.run_eaclip(PluginActionRef::eaclip(history), window, cx);
+                        } else {
+                            this.start_eaclip(Operation::Enable, cx);
+                        }
+                    })),
+                ),
         )
         .when_some(self.eaclip_status.clone(), |el, message| {
             el.child(caption(message))
@@ -458,12 +565,12 @@ impl Workspace {
                             [
                                 (
                                     "eaclip-history-chord",
-                                    "历史 Ctrl+Shift+Q",
+                                    "绑定历史 Ctrl+Shift+Q",
                                     Verb::ClipToggle,
                                 ),
                                 (
                                     "eaclip-bind-file-menu",
-                                    "文件菜单 CapsLock+M",
+                                    "绑定菜单 CapsLock+M",
                                     Verb::FileMenu,
                                 ),
                             ]
@@ -476,10 +583,28 @@ impl Workspace {
                             }),
                         )
                         .child(
-                            small(button("eaclip-check", "检查更新", Tone::Ghost, editable))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_eaclip(Operation::Check, cx)
-                                })),
+                            small(button(
+                                "eaclip-check",
+                                if update.is_some() {
+                                    "更新并重启"
+                                } else {
+                                    "检查更新"
+                                },
+                                Tone::Ghost,
+                                editable,
+                            ))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if this.eaclip_update == update {
+                                        this.start_eaclip(
+                                            update
+                                                .clone()
+                                                .map_or(Operation::Check, Operation::Update),
+                                            cx,
+                                        )
+                                    }
+                                },
+                            )),
                         )
                     })
                     .child(
@@ -492,6 +617,29 @@ impl Workspace {
         .when(!self.test_data, |card| {
             card.child(self.wheel_policy_control(cx))
         })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn workspace_buttons_open_history_and_a_plain_menu_without_exposing_selection_actions() {
+    assert_eq!(history_button(false), Verb::ClipShow);
+    assert_eq!(history_button(true), Verb::ClipToggle);
+    assert_eq!(
+        history_button(false).request(0, None).unwrap()["line"],
+        "clip show --tab clip"
+    );
+    assert_eq!(Verb::FileMenu.workspace_button(false), Some("打开文件菜单"));
+    assert_eq!(Verb::ClipShow.workspace_button(false), Some("打开历史"));
+    for verb in super::WHEEL_VERBS {
+        assert_eq!(verb.workspace_button(true), None);
+        if verb.needs_target() && verb != Verb::FileMenu {
+            assert_eq!(verb.workspace_button(false), None);
+        }
+    }
+    for verb in super::HISTORY_VERBS {
+        assert_eq!(verb.workspace_button(true), Some("运行"));
+        assert_eq!(verb.workspace_button(false), Some("运行"));
     }
 }
 
@@ -658,7 +806,7 @@ fn isolated_extension_ui() {
                         .is_none());
                     assert!(v.action_error.as_ref().is_some_and(|(id, _)| *id == 701));
                     assert!(!v.executor.is_plugin_running(ID));
-                    v.run_eaclip(action.clone(), cx);
+                    v.run_eaclip(action.clone(), w, cx);
                     assert!(v.page == crate::Page::TextHistory);
                     assert!(!v.executor.is_plugin_running(ID));
                     v.choose_plugin_action(action.clone(), "切换聚合搜索".to_string(), cx);
@@ -750,6 +898,31 @@ fn isolated_extension_ui() {
                     v.check_edit_layout(cx);
                     v.plugins
                         .simulate_eaclip_install(Ok(semver::Version::new(0, 34, 14)));
+                    // 隐藏的主窗口不可能是点击来源。按钮不得临时选择正在使用的前台应用。
+                    let bindings = v.triggers.bindings().to_vec();
+                    let draft = v.pending.clone();
+                    assert!(v.can_run_eaclip());
+                    assert!(v.workspace_target(w).is_err());
+                    for verb in [Verb::FileMenu, Verb::ClipShow, Verb::ClipToggle] {
+                        v.action_error = None;
+                        v.run_eaclip(PluginActionRef::eaclip(verb), w, cx);
+                        assert_eq!(
+                            v.action_error.as_ref().map(|(_, s)| s.as_str()),
+                            Some(crate::selection_actions::MENU_TARGET_CHANGED)
+                        );
+                        assert!(!v.executor.is_plugin_running(ID));
+                    }
+                    assert_eq!(v.triggers.bindings(), bindings.as_slice());
+                    assert_eq!(v.pending, draft);
+                    v.action_error = None;
+                    v.eaclip_busy = true;
+                    v.run_eaclip(PluginActionRef::eaclip(Verb::FileMenu), w, cx);
+                    assert!(v.action_error.is_none());
+                    assert!(!v.executor.is_plugin_running(ID));
+                    v.eaclip_busy = false;
+                    v.eaclip_update = Some(semver::Version::new(0, 34, 15));
+                    drop(v.render_extensions(cx));
+                    v.eaclip_update = None;
                     v.clear_pending();
                     v.selected = None;
                     v.load_selected_message(cx);

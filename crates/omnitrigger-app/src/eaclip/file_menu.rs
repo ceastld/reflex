@@ -37,12 +37,17 @@ fn read_selection(
     source: InvocationSource,
     read: impl FnOnce() -> Result<Option<MenuSelection>, String>,
 ) -> Result<Option<MenuSelection>, String> {
-    if !own {
-        return read();
-    }
-    match source {
-        InvocationSource::QuickSearch | InvocationSource::PanelButton => Ok(None),
-        InvocationSource::Action => Err(MENU_WRONG_WINDOW.into()),
+    match (own, source) {
+        // 点击工作区按钮后即使已切到资源管理器，也不能读取那里的选区。
+        (false, InvocationSource::WorkspaceButton) => Err(MENU_TARGET_CHANGED.into()),
+        (false, _) => read(),
+        (true, InvocationSource::Action) => Err(MENU_WRONG_WINDOW.into()),
+        (
+            true,
+            InvocationSource::QuickSearch
+            | InvocationSource::PanelButton
+            | InvocationSource::WorkspaceButton,
+        ) => Ok(None),
     }
 }
 

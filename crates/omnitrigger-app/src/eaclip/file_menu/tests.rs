@@ -12,7 +12,7 @@ fn folder(paths: &[&str]) -> Option<MenuSelection> {
 }
 
 #[test]
-fn reflex_only_opens_a_plain_menu_from_quick_search_or_the_fixed_panel_button() {
+fn search_and_panel_buttons_can_open_a_plain_menu_but_bindings_reject_reflex() {
     use crate::HitSource;
     for source in [HitSource::Search.into(), InvocationSource::PanelButton] {
         with_selection(
@@ -49,6 +49,42 @@ fn reflex_only_opens_a_plain_menu_from_quick_search_or_the_fixed_panel_button() 
             |_, _| panic!("不可提交"),
         );
         assert_eq!(result.unwrap_err(), MENU_WRONG_WINDOW);
+    }
+}
+
+#[test]
+fn workspace_button_never_reads_paths_and_requires_reflex_before_and_after_connect() {
+    for (before, after) in [(false, false), (true, false), (true, true)] {
+        let mut checks = [before, after].into_iter();
+        let mut connected = false;
+        let mut sent = false;
+        let result = with_selection(
+            42,
+            || {
+                read_selection(
+                    checks.next().unwrap(),
+                    InvocationSource::WorkspaceButton,
+                    || panic!("工作区按钮不读取任何窗口的选区"),
+                )
+            },
+            || {
+                connected = true;
+                Ok(())
+            },
+            |_, body| {
+                sent = true;
+                assert_eq!(body["line"], "menu file");
+                assert_eq!(body["context"]["targetWindowHandle"], 42);
+                Ok(())
+            },
+        );
+        assert_eq!(connected, before);
+        assert_eq!(sent, before && after);
+        if sent {
+            result.unwrap();
+        } else {
+            assert_eq!(result.unwrap_err(), MENU_TARGET_CHANGED);
+        }
     }
 }
 

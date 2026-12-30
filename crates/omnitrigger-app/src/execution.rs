@@ -303,6 +303,22 @@ impl CommandExecutor {
         self.submit_eaclip_target(id, verb, original, source.into())
     }
 
+    /// 专用按钮只提交普通文件菜单，不能给试运行或其他动作授予本窗口权限。
+    pub(crate) fn submit_workspace_file_menu(
+        &self,
+        id: u64,
+        target: omnitrigger_windows::ShortcutTarget,
+    ) -> Result<(), String> {
+        let original = omnitrigger_windows::ScriptTarget::capture(target)?;
+        self.submit_eaclip_target(
+            id,
+            crate::eaclip::Verb::FileMenu,
+            original,
+            crate::eaclip::InvocationSource::WorkspaceButton,
+        )
+        .map(drop)
+    }
+
     pub(crate) fn submit_panel_direct(
         &self,
         id: u64,
