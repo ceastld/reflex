@@ -1,12 +1,110 @@
-//! 从快搜录制触发器。单独处理配置请求，不走动作执行、前台还原和使用记录。
-use super::{origin::Ticket, search_hwnd, Destination, QuickSearch, Results};
+//! 从快搜配置触发器。单独处理配置请求，不走动作执行、前台还原和使用记录。
+use super::{
+    eaclip_bindings::BindingHints, origin::Ticket, search_hwnd, Destination, QuickSearch, Results,
+};
 use crate::{
-    eaclip::Verb,
+    eaclip::{shortcuts, Verb},
     theme::{self, button, Tone},
 };
 use gpui::{prelude::*, px, AnyWindowHandle, Context, Div, Stateful, Window};
+use std::cell::OnceCell;
+
+// 只有显示 EaClip 结果时才核对组合。一次快搜中每个推荐最多检查一次，点击时再按实时配置检查。
+#[derive(Default)]
+pub(super) struct ShortcutKeys {
+    revision: u64,
+    hints: OnceCell<BindingHints>,
+    menu: OnceCell<Option<&'static str>>,
+    history: OnceCell<Option<&'static str>>,
+}
+
+impl ShortcutKeys {
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            revision: self.revision.wrapping_add(1),
+            ..Self::default()
+        };
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Setup {
+    Record(Verb),
+    Preset(Verb, &'static str),
+}
 
 impl QuickSearch {
+    fn eaclip_element_id(&self, control: &str, index: usize, verb: Verb) -> gpui::SharedString {
+        format!(
+            "{control}-eaclip-{}-{}-{index}-{}",
+            self.index.eaclip_keys.revision,
+            self.input_revision,
+            verb.id()
+        )
+        .into()
+    }
+
+    pub(super) fn eaclip_row_id(
+        &self,
+        index: usize,
+        item: &Destination,
+    ) -> Option<gpui::ElementId> {
+        let verb = self.recordable_verb(item)?;
+        Some(self.eaclip_element_id("row", index, verb).into())
+    }
+
+    pub(super) fn eaclip_shortcut_hint(
+        &self,
+        index: usize,
+        item: &Destination,
+        detail: &mut Option<String>,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let verb = self.recordable_verb(item)?;
+        let workspace = self.workspace.upgrade()?;
+        let bindings = workspace.read(cx).triggers.bindings();
+        let keys = &self.index.eaclip_keys;
+        let hints = keys.hints.get_or_init(|| BindingHints::new(bindings));
+        if let Some(label) = hints.label(verb) {
+            if let Some(text) = detail.as_mut() {
+                // 原有复制、收藏等风险说明和未就绪原因保留在前。
+                text.push_str(" · ");
+                text.push_str(label);
+            }
+            return None;
+        }
+        let suggestion = match verb {
+            Verb::FileMenu => &keys.menu,
+            Verb::ClipToggle => &keys.history,
+            _ => return None,
+        };
+        let chord = (*suggestion.get_or_init(|| shortcuts::suggestion(verb, bindings)))?;
+        let shown = self.input_revision;
+        let origin = self.origin_ticket.clone();
+        let id = self.eaclip_element_id("preset", index, verb);
+        Some(
+            button(id, format!("绑定 {chord}"), Tone::Ghost, true)
+                .h(px(25.))
+                .px(px(6.))
+                .flex_none()
+                .block_mouse_except_scroll()
+                .tooltip(theme::text_tooltip(
+                    format!("为「{}」填入 {chord}，确认保存后生效", verb.wheel_label()).into(),
+                ))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.request_setup(
+                        shown,
+                        &origin,
+                        index,
+                        Setup::Preset(verb, chord),
+                        window,
+                        cx,
+                    );
+                })),
+        )
+    }
+
     fn recordable_verb(&self, item: &Destination) -> Option<Verb> {
         self.index
             .eaclip_shortcuts
@@ -23,7 +121,7 @@ impl QuickSearch {
         let shown = self.input_revision;
         let origin = self.origin_ticket.clone();
         // 跨帧时 GPUI 按元素 ID 保留按下状态。换动作或改写输入后不能复用。
-        let id = gpui::SharedString::from(format!("record-eaclip-{shown}-{index}-{}", verb.id()));
+        let id = self.eaclip_element_id("record", index, verb);
         Some(
             button(id, "录制触发", Tone::Ghost, true)
                 .h(px(25.))
@@ -83,6 +181,19 @@ impl QuickSearch {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_setup(shown, origin, index, Setup::Record(verb), window, cx);
+    }
+
+    fn request_setup(
+        &mut self,
+        shown: u64,
+        origin: &Ticket,
+        index: usize,
+        setup: Setup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Setup::Record(verb) | Setup::Preset(verb, _)) = setup;
         if !origin.current()
             || !self.current_result(shown, cx)
             || !matches!(&self.results, Results::Destinations(items)
@@ -104,13 +215,23 @@ impl QuickSearch {
             return;
         }
         let reason = if self.file_operation_in_progress() {
-            Some("请等待文件操作完成再录制。".to_owned())
+            Some("请等待文件操作完成后再设置组合。".to_owned())
         } else {
-            workspace.read(cx).eaclip_record_block(verb, cx)
+            match setup {
+                Setup::Record(_) => workspace.read(cx).eaclip_record_block(verb, cx),
+                Setup::Preset(_, keys) => workspace.read(cx).eaclip_preset_block(verb, keys, cx),
+            }
         };
         if let Some(reason) = reason {
             // 保留原来的回车目标及动作风险说明，单独在窗口顶部提示。
-            self.record_notice = Some(format!("未录制 · {reason}"));
+            let prefix = match setup {
+                Setup::Record(_) => "未录制",
+                Setup::Preset(..) => {
+                    self.index.eaclip_keys.reset();
+                    "未创建草稿"
+                }
+            };
+            self.record_notice = Some(format!("{prefix} · {reason}"));
             cx.notify();
             return;
         }
@@ -142,11 +263,14 @@ impl QuickSearch {
                     return;
                 }
                 if !omnitrigger_windows::is_foreground_window(hwnd) {
-                    v.error = Some("主窗口未获得焦点，未开始录制。请重新打开快搜。".into());
+                    v.error = Some("主窗口未获得焦点，未设置组合。请重新打开快搜。".into());
                     cx.notify();
                     return;
                 }
-                v.record_eaclip_shortcut(verb, cx);
+                match setup {
+                    Setup::Record(_) => v.record_eaclip_shortcut(verb, cx),
+                    Setup::Preset(_, keys) => v.open_eaclip_preset(verb, keys, cx),
+                }
             });
         })
         .detach();

@@ -233,11 +233,13 @@ fn check_record_button_clicks(search: WindowHandle<QuickSearch>, cx: &mut gpui::
     let bounds = FIRST_ROW.take();
     assert_eq!(
         bounds.len(),
-        3,
-        "第一行应有图标、文字和录制按钮，{bounds:?}"
+        4,
+        "第一行应有图标、文字、推荐组合和录制按钮，{bounds:?}"
     );
-    let button = bounds[2].center();
+    let preset = bounds[2].center();
+    let button = bounds[3].center();
     let row = bounds[1].center();
+    assert!(bounds[1].size.width > gpui::px(115.));
     let send = |position: gpui::Point<gpui::Pixels>, message| {
         let mut pid = 0;
         // 同步消息只发给本测试进程自己的隐藏搜索窗。脱离 GPUI 的可变借用后再调用。
@@ -256,7 +258,17 @@ fn check_record_button_clicks(search: WindowHandle<QuickSearch>, cx: &mut gpui::
         }
     };
     // 第一行没有原窗口。点行会把选中项重置为 0，而点录制只会提示监听已停。
-    for (start, end) in [(button, row), (row, button), (button, button), (row, row)] {
+    for (start, end) in [
+        (button, row),
+        (row, button),
+        (preset, row),
+        (row, preset),
+        (preset, button),
+        (button, preset),
+        (preset, preset),
+        (button, button),
+        (row, row),
+    ] {
         search
             .update(cx, |v, _, _| {
                 assert_eq!(v.selected, 3, "绘制后选择已改变");
@@ -272,30 +284,46 @@ fn check_record_button_clicks(search: WindowHandle<QuickSearch>, cx: &mut gpui::
                     if start == row && end == row { 0 } else { 3 },
                     "按下 {start:?} 松开 {end:?} 范围 {bounds:?}"
                 );
+                let notice = v.record_notice.take();
                 assert_eq!(
-                    v.record_notice.take().is_some(),
-                    start == button && end == button,
+                    notice.is_some(),
+                    start == end && start != row,
                     "按下 {start:?} 松开 {end:?} 范围 {bounds:?}"
                 );
+                if let Some(notice) = notice {
+                    assert!(notice.starts_with(if start == preset {
+                        "未创建草稿"
+                    } else {
+                        "未录制"
+                    }));
+                }
                 v.selected = 3;
             })
             .unwrap();
     }
     // 在按下与松开之间使同一位置换成别的动作，旧按下不能配对到新结果。
-    send(button, WM_LBUTTONDOWN);
-    search
-        .update(cx, |v, w, cx| v.fill_query("ea:jtb", w, cx))
-        .unwrap();
-    handle.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
-    send(button, WM_LBUTTONUP);
-    search
-        .update(cx, |v, w, cx| {
-            assert!(v.record_notice.is_none());
-            v.fill_query("ea:", w, cx);
-            v.sync_input(w, cx);
-            v.selected = 3;
-        })
-        .unwrap();
+    for pressed in [button, preset, row] {
+        send(pressed, WM_LBUTTONDOWN);
+        search
+            .update(cx, |v, w, cx| {
+                v.fill_query("jtb", w, cx);
+                v.sync_input(w, cx);
+                v.selected = 1;
+            })
+            .unwrap();
+        handle.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
+        send(pressed, WM_LBUTTONUP);
+        search
+            .update(cx, |v, w, cx| {
+                assert!(v.record_notice.is_none());
+                assert_eq!(v.selected, 1, "跨查询松手不能运行新行");
+                v.fill_query("ea:", w, cx);
+                v.sync_input(w, cx);
+                v.selected = 3;
+            })
+            .unwrap();
+        handle.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
+    }
 }
 
 fn check_eaclip_recording_search(
@@ -365,8 +393,12 @@ fn check_eaclip_recording_search(
             v.selected = 3;
         })
         .unwrap();
+    // 阻止两个按钮提交。在隐藏窗口内只核对分派，不启动主窗口或监听。
+    main.update(cx, |workspace, _, _| workspace.eaclip_busy = true)
+        .unwrap();
     check_record_button_clicks(search, cx);
     main.update(cx, |workspace, _, cx| {
+        workspace.eaclip_busy = false;
         workspace.eaclip_changing = true;
         search
             .update(cx, |view, window, cx| {

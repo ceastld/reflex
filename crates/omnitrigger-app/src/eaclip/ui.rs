@@ -390,8 +390,6 @@ impl Workspace {
     }
 
     fn draft_eaclip_shortcut(&mut self, verb: Verb, cx: &mut Context<Self>) {
-        use omnitrigger_core::{Activation, Button, KeyboardMatching};
-
         let reference = PluginActionRef::eaclip(verb);
         if self.test_data
             || self.recording
@@ -411,37 +409,17 @@ impl Workspace {
             return;
         }
         // 两个按键都明确写在按钮上。只准备新草稿，不改动作库默认键或已有绑定。
-        let (title, held, key, matching) = match verb {
-            Verb::ClipToggle => (
-                "切换剪贴板历史",
-                vec![Button::Key(17), Button::Key(16)],
-                81,
-                KeyboardMatching::ObservedModifiers,
-            ),
-            Verb::FileMenu => (
-                "文件菜单",
-                vec![Button::Key(20)],
-                77,
-                KeyboardMatching::Exact,
-            ),
+        let title = match verb {
+            Verb::ClipToggle => "切换剪贴板历史",
+            Verb::FileMenu => "文件菜单",
             _ => return,
         };
         let Some(id) = self.draft_id(None) else {
             cx.notify();
             return;
         };
-        let spec = omnitrigger_core::TriggerSpec {
-            id,
-            held,
-            activation: Activation::Press(Button::Key(key)),
-            keyboard: omnitrigger_core::KeyboardPolicy {
-                matching,
-                ..Default::default()
-            },
-            conditions: vec![],
-            process_scope: Default::default(),
-            pointer_scope: Default::default(),
-            wheel: Default::default(),
+        let Some(spec) = super::shortcuts::preset(verb, id) else {
+            return;
         };
         self.open_plugin_draft(reference, title, spec, cx);
         self.eaclip_status = None;

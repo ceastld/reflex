@@ -16,6 +16,7 @@ mod csv_tools;
 mod data_pipeline;
 mod decibel;
 mod duration;
+mod eaclip_bindings;
 mod eaclip_record;
 mod equation;
 mod examples;
@@ -457,6 +458,7 @@ pub(super) struct SearchIndex {
     wheel_slots: Option<Vec<SearchWheelSlot>>,
     actions: Vec<SearchAction>,
     eaclip_shortcuts: EaClipShortcuts,
+    eaclip_keys: eaclip_record::ShortcutKeys,
     settings: Vec<SettingsSection>,
     recent: RecentSearch,
     applications: ApplicationIndex,
@@ -550,6 +552,7 @@ impl SearchIndex {
             wheel_slots: None,
             actions,
             eaclip_shortcuts: EaClipShortcuts::from_workspace(workspace),
+            eaclip_keys: eaclip_record::ShortcutKeys::default(),
             settings: SettingsSection::ALL
                 .into_iter()
                 .filter(|section| section.available(standard_config, workspace.test_data))
@@ -934,6 +937,7 @@ impl Results {
             wheel_slots,
             actions,
             eaclip_shortcuts,
+            eaclip_keys: _,
             settings,
             recent,
             applications,
@@ -6337,7 +6341,10 @@ impl QuickSearch {
                     self.input_revision, source.id
                 ))
                 .into(),
-                _ => ("quick-search-result", index).into(),
+                Some(item) => self
+                    .eaclip_row_id(index, item)
+                    .unwrap_or_else(|| ("quick-search-result", index).into()),
+                None => ("quick-search-result", index).into(),
             },
             _ => ("quick-search-result", index).into(),
         };
@@ -7497,6 +7504,9 @@ impl QuickSearch {
                                 } => (Icon::Play, title.clone(), Some(provider.clone())),
                             };
                             let record_button = self.eaclip_record_button(index, destination, cx);
+                            let mut detail = detail;
+                            let preset_button =
+                                self.eaclip_shortcut_hint(index, destination, &mut detail, cx);
                             let destination = destination.clone();
                             let origin = self.origin_ticket.clone();
                             let selected = index == self.selected;
@@ -7618,6 +7628,7 @@ impl QuickSearch {
                                             },
                                         )
                                     })
+                                    .when_some(preset_button, |row, button| row.child(button))
                                     .when_some(record_button, |row, button| row.child(button))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.click_destination(

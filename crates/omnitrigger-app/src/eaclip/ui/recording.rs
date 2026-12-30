@@ -30,14 +30,18 @@ impl Workspace {
         listener: Listener,
         cx: &App,
     ) -> Option<String> {
+        if listener != Listener::Listening {
+            return Some("请先恢复输入监听，再录制组合。".into());
+        }
+        self.eaclip_setup_block(verb, cx)
+    }
+
+    fn eaclip_setup_block(&self, verb: Verb, cx: &App) -> Option<String> {
         if self.test_data || !self.mode.owns_input_engine() {
-            return Some("请在日常主窗口为 EaClip 录制组合。".into());
+            return Some("请在日常主窗口为 EaClip 设置组合。".into());
         }
         if self.recording {
             return Some("请先结束当前录制。".into());
-        }
-        if listener != Listener::Listening {
-            return Some("请先恢复输入监听，再录制组合。".into());
         }
         if self.legacy_close_requested || self.quit_after_eaclip {
             return Some("工作区正在关闭，未创建快捷键。".into());
@@ -68,7 +72,31 @@ impl Workspace {
         if self.link_review.is_some() {
             return Some("请先完成或取消正在核对的收藏。".into());
         }
+        if self.has_wheel_draft(cx) {
+            return Some("请先完成或取消轮盘编辑。".into());
+        }
         self.eaclip_review_block()
+    }
+
+    pub(crate) fn eaclip_preset_block(&self, verb: Verb, keys: &str, cx: &App) -> Option<String> {
+        if crate::eaclip::shortcuts::suggestion(verb, self.triggers.bindings()) != Some(keys) {
+            return Some("组合或绑定已变化，请重新打开快搜。".into());
+        }
+        self.eaclip_setup_block(verb, cx)
+    }
+
+    /// 切回主窗口后再次核对。点击推荐组合只填草稿，不开始录制或直接保存。
+    pub(crate) fn open_eaclip_preset(&mut self, verb: Verb, keys: &str, cx: &mut Context<Self>) {
+        if let Some(reason) = self.eaclip_preset_block(verb, keys, cx) {
+            self.error = Some(reason);
+            cx.notify();
+            return;
+        }
+        self.draft_eaclip_shortcut(verb, cx);
+        if let Some(spec) = &self.pending {
+            self.eaclip_recorded_draft = Some((spec.id, verb));
+            self.status = format!("已填入 {keys}，核对后点击“添加触发器”。");
+        }
     }
 
     pub(crate) fn record_eaclip_shortcut(&mut self, verb: Verb, cx: &mut Context<Self>) {

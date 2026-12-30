@@ -9,6 +9,7 @@ mod package;
 pub(crate) mod page_link;
 mod registered;
 mod running_host;
+pub(crate) mod shortcuts;
 mod ui;
 pub(crate) use package::{installed, prepare, Operation, Prepared};
 pub(crate) use running_host::saved_routes;

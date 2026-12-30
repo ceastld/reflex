@@ -19,6 +19,42 @@ impl Workspace {
         let menu = Verb::FileMenu;
         let ready = Listener::Listening;
         let mut mouse = settings::defaults().remove(1).spec;
+        // 快搜推荐的是现成组合，不需要启动监听或执行动作。
+        let keys = "CapsLock+M";
+        self.open_eaclip_preset(menu, keys, cx);
+        let preset = self
+            .pending
+            .clone()
+            .unwrap_or_else(|| panic!("{:?}", self.error));
+        assert_eq!(self.eaclip_recorded_draft, Some((preset.id, menu)));
+        assert_eq!(
+            preset,
+            crate::eaclip::shortcuts::preset(menu, preset.id).unwrap()
+        );
+        assert_eq!(
+            self.draft_action,
+            ActionSpec::Plugin(PluginActionRef::eaclip(menu))
+        );
+        assert!(self.conflict.is_none() && !self.recording);
+        assert_eq!(self.triggers.bindings(), std::slice::from_ref(&original));
+        self.open_eaclip_preset(Verb::ClipToggle, "Ctrl+Shift+Q", cx);
+        assert_eq!(self.pending.as_ref(), Some(&preset));
+        self.discard_pending(cx);
+        self.select(original.spec.id, cx);
+        // 快搜显示后已有新绑定占用同一按键，或收到别的动作的旧推荐。
+        let mut occupied = original.clone();
+        occupied.spec = preset;
+        self.triggers
+            .replace_bindings(vec![original.clone(), occupied]);
+        self.open_eaclip_preset(menu, keys, cx);
+        assert!(self.pending.is_none());
+        assert!(self
+            .error
+            .as_deref()
+            .is_some_and(|why| why.contains("变化")));
+        self.triggers.replace_bindings(vec![original.clone()]);
+        self.open_eaclip_preset(Verb::ClipToggle, keys, cx);
+        assert!(self.pending.is_none());
         self.record_eaclip_shortcut(menu, cx);
         assert!(self
             .error
@@ -38,6 +74,9 @@ impl Workspace {
         }
         self.message
             .update(cx, |input, cx| input.set_text("编辑中", cx));
+        self.open_eaclip_preset(menu, keys, cx);
+        assert!(self.pending.is_none());
+        assert_eq!(self.message.read(cx).text_ref(), "编辑中");
         self.open_recorded_eaclip_draft(menu, mouse.clone(), ready, cx);
         assert!(self.pending.is_none());
         assert_eq!(self.message.read(cx).text_ref(), "编辑中");

@@ -72,8 +72,13 @@ impl QuickSearch {
             .filter(|target| target.ensure_foreground().is_ok());
         let previous = self.action_target.and_then(|target| target.snapshot().ok());
         let requested = next.and_then(|target| target.snapshot().ok());
+        // 同一窗口再次呼出时，期间也可能改过快捷键。
+        self.index.eaclip_keys.reset();
         self.action_target = match reuse(previous, requested, search_hwnd(window)) {
-            Reuse::Keep => return,
+            Reuse::Keep => {
+                cx.notify();
+                return;
+            }
             Reuse::Replace => next,
             Reuse::Clear => None,
         };
