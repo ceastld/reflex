@@ -105,6 +105,73 @@ fn short_corner_survives_dense_and_sparse_packets_without_lowering_minimum_lengt
 }
 
 #[test]
+fn tiny_v_keeps_its_tip_across_rounded_mouse_packets() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    // 前两段方向相同，仅有整像素取整误差。漏掉 (8, 15) 后，34 px 会变成 30.58 px。
+    for (before, tip, end) in [
+        ((7, 13), (8, 15), (16, 0)),
+        ((7, 13), (8, 15), (15, 0)),
+        ((7, 13), (8, 14), (16, 0)),
+        ((5, 14), (6, 16), (12, 0)),
+    ] {
+        let expected = GestureShape::from_polyline(&[(0, 0), tip, end]).unwrap();
+        let returning = (tip.0, tip.1 - 1);
+        for packets in [
+            &[tip, end][..],
+            &[before, tip, end][..],
+            &[before, tip, returning, end][..],
+        ] {
+            let mut trace = GestureTrace::new((0, 0));
+            let mut engine = middle_engine(templates);
+            engine.pointer_moved((0, 0), 0);
+            let down = input(&mut engine, InputKind::Down(MIDDLE), 1);
+            assert!(down.consume && down.triggered.is_empty() && down.replay.is_empty());
+            for (i, &point) in packets.iter().enumerate() {
+                trace.push(point);
+                assert_eq!(
+                    engine.pointer_moved(point, i as u64 + 2),
+                    Decision::default()
+                );
+            }
+            assert_eq!(trace.shape(), Ok(expected), "{packets:?}");
+            let up = input(&mut engine, InputKind::Up(MIDDLE), 10);
+            assert!(up.consume && up.replay.is_empty());
+            assert_eq!(up.triggered, [2]);
+            assert_eq!(engine.take_gesture_choice(), None);
+            assert_eq!(
+                input(&mut engine, InputKind::Up(MIDDLE), 11),
+                Decision::default()
+            );
+        }
+    }
+}
+
+#[test]
+fn tip_recovery_ignores_short_strokes_jitter_and_already_long_enough_shapes() {
+    let mut trace = GestureTrace::new((0, 0));
+    for point in [(7, 11), (8, 13), (16, 0)] {
+        trace.push(point);
+    }
+    assert_eq!(trace.shape(), Err(GestureShapeError::TooShort));
+
+    let mut trace = GestureTrace::new((0, 0));
+    trace.push((7, 13));
+    for _ in 0..50 {
+        trace.push((8, 15));
+        trace.push((7, 13));
+    }
+    trace.push((16, 0));
+    assert_eq!(trace.shape(), Err(GestureShapeError::TooShort));
+
+    let mut trace = GestureTrace::new((0, 0));
+    for point in [(7, 13), (8, 15), (21, 0)] {
+        trace.push(point);
+    }
+    let original = GestureShape::from_polyline(&[(0, 0), (7, 13), (21, 0)]);
+    assert_eq!(trace.shape(), original);
+}
+
+#[test]
 fn tiny_reversals_do_not_accumulate_extra_distance_at_a_corner() {
     let mut trace = GestureTrace::new((21, 10));
     trace.push((0, 10));

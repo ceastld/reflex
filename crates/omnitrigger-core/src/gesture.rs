@@ -386,6 +386,9 @@ pub struct GestureTrace {
     tip: (i32, i32),
     // 采样间距内沿原线继续前进的末点，等下一次有效位移确认是否转弯。
     corner: Option<(i32, i32)>,
+    // 斜线取整后可能不再严格共线。仅在常规采样太短时试用最近一次确认的拐点。
+    rounded: Option<(i32, i32)>,
+    clipped: Option<(usize, (i32, i32))>,
     started: bool,
     points: [(i32, i32); TRACE_POINTS],
     len: usize,
@@ -400,6 +403,8 @@ impl GestureTrace {
             origin,
             tip: origin,
             corner: None,
+            rounded: None,
+            clipped: None,
             started: false,
             points,
             len: 1,
@@ -436,11 +441,21 @@ impl GestureTrace {
         if dx.abs() < self.spacing && dy.abs() < self.spacing {
             if (dx, dy) == (0, 0) {
                 self.corner = None;
+                self.rounded = None;
             } else if self.len >= 2 {
-                // 只记前一段的直线延伸，不累计微小的来回抖动。
-                let (dot, cross) = turn(self.points[self.len - 2], last, position);
+                let previous = self.points[self.len - 2];
+                let (dot, cross, span) = turn(previous, last, position);
                 if dot > 0 && cross == 0 {
                     self.corner = Some(position);
+                }
+                // 沿前一段继续前进，偏角小于 45°，到延长线的垂直距离不足 1 px。
+                // 保留沿来向最远的一点，避免回程的第一个像素覆盖尖角。
+                if cross.abs() < dot.min(span)
+                    && self
+                        .rounded
+                        .is_none_or(|old| turn(previous, last, old).0 < dot)
+                {
+                    self.rounded = Some(position);
                 }
             }
             return;
@@ -448,12 +463,22 @@ impl GestureTrace {
         if let Some(corner) = self.corner.take() {
             // 转向明显时把上一采样点推到真实拐角，避免短折线被斜切。
             // 共线或直接回退时维持原采样，不增加缓冲点数。
-            let (dot, cross) = turn(last, corner, position);
+            let (dot, cross, _) = turn(last, corner, position);
             if cross.abs() > dot.abs() {
                 self.points[self.len - 1] = corner;
+                self.rounded = None;
+            }
+        }
+        if let Some(corner) = self.rounded.take() {
+            // 用完整来段判定尖角，避免把一两个像素的取整方向当成画笔方向。
+            // 窄 V 可超过 135°，近乎原路折返或沿直线前进仍跳过。
+            let (dot, cross, _) = turn(self.points[self.len - 2], corner, position);
+            if cross.abs() > dot && 2 * cross.abs() > -dot {
+                self.clipped = Some((self.len - 1, corner));
             }
         }
         if self.len == TRACE_POINTS {
+            self.clipped = None;
             // 隔点抽稀并把间距加倍：形状保持，长轨迹的工作量与内存仍有界。
             for index in 1..TRACE_POINTS / 2 {
                 self.points[index] = self.points[index * 2];
@@ -470,24 +495,34 @@ impl GestureTrace {
         let mut points = [(0, 0); TRACE_POINTS + 1];
         points[..self.len].copy_from_slice(&self.points[..self.len]);
         points[self.len] = self.tip;
-        let points = &points[..=self.len];
-        let at = |index: usize| (i64::from(points[index].0), i64::from(points[index].1));
-        let length: i64 = (1..points.len())
-            .map(|index| segment_length(at(index - 1), at(index)))
-            .sum();
-        if length < i64::from(GESTURE_MIN_LENGTH_PX) * FIXED {
-            return Err(GestureShapeError::TooShort);
+        let points = &mut points[..=self.len];
+        let long_enough = |points: &[(i32, i32)]| {
+            let at = |index: usize| (i64::from(points[index].0), i64::from(points[index].1));
+            let length: i64 = (1..points.len())
+                .map(|index| segment_length(at(index - 1), at(index)))
+                .sum();
+            length >= i64::from(GESTURE_MIN_LENGTH_PX) * FIXED
+        };
+        if !long_enough(points) {
+            let Some((index, corner)) = self.clipped else {
+                return Err(GestureShapeError::TooShort);
+            };
+            // 只替换一个采样点，不把往返抖动累加到长度里，复测仍须达到原门槛。
+            points[index] = corner;
+            if !long_enough(points) {
+                return Err(GestureShapeError::TooShort);
+            }
         }
         GestureShape::from_polyline(points)
     }
 }
 
-/// 相邻两段的点积与叉积。先限幅再相乘，即使跨越极端屏幕坐标也不会溢出。
-fn turn(a: (i32, i32), b: (i32, i32), c: (i32, i32)) -> (i64, i64) {
+/// 相邻两段的点积、叉积和前一段的最大轴向位移。先限幅再相乘，避免极端坐标溢出。
+fn turn(a: (i32, i32), b: (i32, i32), c: (i32, i32)) -> (i64, i64, i64) {
     let delta = |x: i32, y: i32| clamp_delta(i64::from(x) - i64::from(y));
     let (dx, dy) = (delta(b.0, a.0), delta(b.1, a.1));
     let (u, v) = (delta(c.0, b.0), delta(c.1, b.1));
-    (dx * u + dy * v, dx * v - dy * u)
+    (dx * u + dy * v, dx * v - dy * u, dx.abs().max(dy.abs()))
 }
 
 /// 松开时难以区分的候选：按相似度从高到低，至少两项。
