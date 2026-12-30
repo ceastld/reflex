@@ -432,6 +432,25 @@ fn stage_with_dependencies(
     Ok(preview)
 }
 
+/// 入口只核对待确认文件是否存在，详情与版本检查仍由首页处理。
+pub(crate) fn has_pending(config: &Path) -> Result<bool, String> {
+    path_for(config, false)?
+        .try_exists()
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn pending_marker_does_not_parse_the_request_or_confuse_it_with_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("bindings.json");
+    fs::write(path_for(&config, true).unwrap(), b"{}").unwrap();
+    assert!(!has_pending(&config).unwrap());
+    fs::write(path_for(&config, false).unwrap(), b"invalid").unwrap();
+    assert!(has_pending(&config).unwrap());
+    assert!(pending(&config, false).is_err());
+    assert!(has_pending(Path::new("")).is_err());
+}
+
 pub(crate) fn pending(config: &Path, undo: bool) -> Result<Option<Preview>, String> {
     read_record(&path_for(config, undo)?)?
         .map(|record| {

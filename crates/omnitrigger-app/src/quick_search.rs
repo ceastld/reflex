@@ -16,6 +16,7 @@ mod csv_tools;
 mod data_pipeline;
 mod decibel;
 mod duration;
+mod eaclip_record;
 mod equation;
 mod examples;
 mod file_mode;
@@ -2725,6 +2726,7 @@ fn read_selected_text_query(path: &str, format: FilePreviewFormat) -> Result<Str
 pub(super) struct QuickSearch {
     action_target: Option<ScriptTarget>,
     origin_ticket: origin::Ticket,
+    record_notice: Option<String>,
     theme_mode: appearance::Mode,
     input: Entity<MessageInput>,
     input_revision: u64,
@@ -2840,6 +2842,7 @@ impl QuickSearch {
         Self {
             action_target: None,
             origin_ticket: Default::default(),
+            record_notice: None,
             theme_mode,
             input,
             input_revision: 0,
@@ -3269,6 +3272,7 @@ impl QuickSearch {
     }
 
     fn refresh_results(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.record_notice = None;
         if self.bookmark_name_edit.is_some() {
             return;
         }
@@ -6018,12 +6022,14 @@ impl QuickSearch {
                     cx.stop_propagation();
                 }
             } else if modifiers == 1 && keystroke.modifiers.alt && keystroke.key == "enter" {
-                if self.select_example_range(
-                    |example| example.data_start().map(|start| start..example.query.len()),
-                    event.is_held,
-                    window,
-                    cx,
-                ) || self.select_input_error(event.is_held, window, cx)
+                if self.record_selected_eaclip(event.is_held, window, cx)
+                    || self.select_example_range(
+                        |example| example.data_start().map(|start| start..example.query.len()),
+                        event.is_held,
+                        window,
+                        cx,
+                    )
+                    || self.select_input_error(event.is_held, window, cx)
                     || self.show_text_match_original_line(None, event.is_held, window, cx)
                     || self.select_report_source(None, event.is_held, window, cx)
                     || (!event.is_held && self.reveal_selected_file(window, cx))
@@ -6311,8 +6317,14 @@ impl QuickSearch {
 
     fn suggestion_row(&self, index: usize, height: f32) -> Stateful<Div> {
         let selected = index == self.selected;
-        div()
-            .id(("quick-search-result", index))
+        let row = div();
+        #[cfg(all(test, windows))]
+        let row = row.when(index == 0, |row| {
+            row.on_children_prepainted(|bounds, _, _| {
+                run_smoke::FIRST_ROW.set(bounds);
+            })
+        });
+        row.id(("quick-search-result", index))
             .h(px(height))
             .flex()
             .items_center()
@@ -7454,6 +7466,7 @@ impl QuickSearch {
                                     title, provider, ..
                                 } => (Icon::Play, title.clone(), Some(provider.clone())),
                             };
+                            let record_button = self.eaclip_record_button(index, destination, cx);
                             let destination = destination.clone();
                             let origin = self.origin_ticket.clone();
                             let selected = index == self.selected;
@@ -7475,7 +7488,8 @@ impl QuickSearch {
                                                         .text_size(px(11.))
                                                         .text_color(rgb(theme::TEXT_MUTED))
                                                         .when(
-                                                            preview_destinations,
+                                                            preview_destinations
+                                                                || record_button.is_some(),
                                                             |detail_label| {
                                                                 detail_label.tooltip(
                                                                     theme::text_tooltip(
@@ -7569,6 +7583,7 @@ impl QuickSearch {
                                             },
                                         )
                                     })
+                                    .when_some(record_button, |row, button| row.child(button))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.click_destination(
                                             shown,
@@ -7851,7 +7866,13 @@ impl Render for QuickSearch {
         } else {
             10.
         });
-        let title = if naming_bookmark {
+        let record_notice = self
+            .record_notice
+            .as_deref()
+            .filter(|_| !naming_bookmark && matches!(self.results, Results::Destinations(_)));
+        let title = if let Some(notice) = record_notice {
+            notice
+        } else if naming_bookmark {
             "命名收藏"
         } else {
             preview_path
@@ -7930,6 +7951,12 @@ impl Render for QuickSearch {
                             .line_clamp(1)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title.to_owned())
+                            .when_some(record_notice, |header, message| {
+                                header
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme::DANGER_TEXT))
+                                    .tooltip(theme::text_tooltip(message.to_owned().into()))
+                            })
                             .when_some(preview_path, |title, path| {
                                 let hint = if self.copied_file_path.as_deref() == Some(path) {
                                     "已复制路径"
@@ -13876,6 +13903,10 @@ mod tests {
 
     #[test]
     fn searches_shortcut_help_by_keys_and_context() {
+        let recording = for_query("搜索快捷键: eaclip", &[]);
+        assert!(recording
+            .refillable_text()
+            .is_some_and(|s| s.contains("EaClip,Alt+Enter,为选中动作录制新触发器")));
         let results = for_query("搜索快捷键: 表格 ctrl+shift", &[]);
         assert!(matches!(
             &results,

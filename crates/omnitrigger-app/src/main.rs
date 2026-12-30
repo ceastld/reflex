@@ -335,6 +335,16 @@ enum Listener {
     Listening,
 }
 
+/// 录制完成前不改动触发器草稿。新建、修改、面板和 EaClip 互斥。
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RecordingIntent {
+    #[default]
+    New,
+    Edit(Option<u64>),
+    Panel,
+    EaClip(eaclip::Verb),
+}
+
 struct Hit {
     time: String,
     caps: Vec<Cap>,
@@ -845,9 +855,8 @@ struct Workspace {
     gesture_choice: Option<gesture_choice::PendingGestureChoice>,
     gesture_choice_generation: u64,
     draft_action: ActionSpec,
-    recording_for_panel: bool,
-    recording_preserve_action: bool,
-    recording_edit_id: Option<u64>,
+    recording_intent: RecordingIntent,
+    eaclip_recorded_draft: Option<(u64, eaclip::Verb)>,
     program: Entity<MessageInput>,
     arguments: Entity<MessageInput>,
     working_directory: Entity<MessageInput>,
@@ -1403,9 +1412,8 @@ impl Workspace {
             gesture_choice: None,
             gesture_choice_generation: 0,
             draft_action,
-            recording_for_panel: false,
-            recording_preserve_action: false,
-            recording_edit_id: None,
+            recording_intent: RecordingIntent::default(),
+            eaclip_recorded_draft: None,
             program,
             arguments,
             working_directory,
@@ -2241,8 +2249,7 @@ impl Workspace {
                         self.hide_wheel(cx);
                         self.ready = false;
                         self.paused = true;
-                        self.recording = false;
-                        self.recording_held.clear();
+                        self.reset_recording();
                         self.error = Some(
                             "输入监听线程已结束，组合不会再触发。松开其他按键后重建监听，消息和配置都会保留。"
                                 .into(),
@@ -2272,20 +2279,28 @@ impl Workspace {
                     self.send(BackendCommand::SetEnabled(!self.paused));
                     self.prewarm_drag_wheel(cx);
                 }
-                BackendEvent::RecordingProgress(held) => self.recording_held = held,
+                BackendEvent::RecordingProgress(held) => {
+                    if self.recording {
+                        self.recording_held = held;
+                    }
+                }
                 BackendEvent::Recorded(spec) => {
                     let mut spec = *spec;
-                    spec.conditions = self.recording_conditions.clone();
-                    self.recording = false;
-                    self.recording_held.clear();
-                    let editing = self.recording_edit_id.take();
+                    let Some(intent) = self.take_recording(&mut spec) else {
+                        continue;
+                    };
+                    if let RecordingIntent::EaClip(verb) = intent {
+                        self.finish_eaclip_recording(verb, spec, cx);
+                        continue;
+                    }
+                    let preserve_action = matches!(intent, RecordingIntent::Edit(_));
+                    let editing = match intent {
+                        RecordingIntent::Edit(id) => id,
+                        _ => None,
+                    };
                     if let Some(base) = editing
                         .and_then(|id| self.binding(id).map(|binding| &binding.spec))
-                        .or_else(|| {
-                            self.recording_preserve_action
-                                .then_some(self.pending.as_ref())
-                                .flatten()
-                        })
+                        .or_else(|| preserve_action.then_some(self.pending.as_ref()).flatten())
                     {
                         spec.process_scope = base.process_scope.clone();
                         spec.pointer_scope = base.pointer_scope.clone();
@@ -2294,9 +2309,8 @@ impl Workspace {
                             spec.wheel = base.wheel;
                         }
                     }
-                    let retained_scene = self.scene_edit.clone();
                     let reusable = editing.or_else(|| {
-                        if self.recording_preserve_action {
+                        if preserve_action {
                             self.pending.as_ref().map(|s| s.id)
                         } else {
                             None
@@ -2312,13 +2326,13 @@ impl Workspace {
                         self.edited_spec = Some(spec);
                         self.pending = None;
                     } else {
-                        self.clear_pending();
+                        if preserve_action {
+                            self.clear_pending_for_rebind(id);
+                        } else {
+                            self.clear_pending();
+                        }
                         self.pending = Some(spec);
                         self.edited_spec = None;
-                        if self.recording_preserve_action {
-                            self.scene_edit =
-                                retained_scene.filter(|(scene_id, _)| *scene_id == id);
-                        }
                     }
                     self.status = if self.conflict.is_some() {
                         "录制的组合无法添加，请重新录制。"
@@ -2326,13 +2340,11 @@ impl Workspace {
                         "已录制，填写提示消息后点击“添加触发器”。"
                     }
                     .into();
-                    if !self.recording_preserve_action {
+                    if !preserve_action {
                         self.message.update(cx, |input, cx| input.set_text("", cx));
                         self.load_action(ActionSpec::Notification, cx);
                     }
-                    let for_panel = self.recording_for_panel;
-                    self.recording_for_panel = false;
-                    if for_panel {
+                    if intent == RecordingIntent::Panel {
                         self.draft_action = ActionSpec::ShowPanel;
                         self.message
                             .update(cx, |input, cx| input.set_text("打开触发面板", cx));
@@ -2482,21 +2494,12 @@ impl Workspace {
                 BackendEvent::Error(error) => {
                     self.hide_wheel(cx);
                     self.error = Some(error);
-                    self.recording = false;
-                    self.recording_held.clear();
+                    self.reset_recording();
                     self.paused = true;
                     self.status = "监听已暂停，请处理错误后恢复监听。".into();
                     self.send(BackendCommand::SetEnabled(false));
                 }
-                BackendEvent::RecordingCancelled => {
-                    self.recording = false;
-                    self.recording_held.clear();
-                    self.status = "已取消录制。".into();
-                    self.recording_edit_id = None;
-                    if !self.recording_preserve_action && self.pending.is_none() {
-                        self.load_selected_message(cx);
-                    }
-                }
+                BackendEvent::RecordingCancelled => self.cancel_recording(cx),
                 BackendEvent::Diagnostics(snapshot) => self.diagnostics = *snapshot,
             }
         }
@@ -2851,12 +2854,7 @@ impl Workspace {
             spec.process_scope = base.process_scope.clone();
             spec.pointer_scope = base.pointer_scope.clone();
         }
-        let scene_edit = self
-            .scene_edit
-            .clone()
-            .filter(|(draft_id, _)| *draft_id == id);
-        self.clear_pending();
-        self.scene_edit = scene_edit;
+        self.clear_pending_for_rebind(id);
         self.scene_picker_open = false;
         self.edited_spec = None;
         self.load_trigger_fields(&spec, cx);
@@ -3507,11 +3505,7 @@ impl Workspace {
     }
 
     fn record_panel_shortcut(&mut self, cx: &mut Context<Self>) {
-        self.start_recording(cx);
-        if self.recording {
-            self.recording_for_panel = true;
-            self.status = "录制用于呼出面板的键盘或鼠标组合，全部松开后保存。".into();
-        }
+        self.begin_recording(RecordingIntent::Panel, cx);
     }
 
     fn run_panel_action(
@@ -4433,6 +4427,9 @@ impl Workspace {
     }
 
     fn load_action(&mut self, action: ActionSpec, cx: &mut Context<Self>) {
+        if self.draft_action != action {
+            self.eaclip_recorded_draft = None;
+        }
         if let ActionSpec::Selection(selection) = &action {
             let url = selection
                 .search_url()
@@ -4487,7 +4484,7 @@ impl Workspace {
     }
 
     fn start_recording(&mut self, cx: &mut Context<Self>) {
-        self.begin_recording(false, None, cx);
+        self.begin_recording(RecordingIntent::New, cx);
     }
 
     fn record_trigger(&mut self, cx: &mut Context<Self>) {
@@ -4496,44 +4493,82 @@ impl Workspace {
         } else {
             None
         };
-        self.begin_recording(true, editing, cx);
+        self.begin_recording(RecordingIntent::Edit(editing), cx);
     }
 
-    fn begin_recording(
-        &mut self,
-        preserve_action: bool,
-        editing: Option<u64>,
-        cx: &mut Context<Self>,
-    ) {
+    fn reset_recording(&mut self) {
+        self.recording = false;
+        self.recording_held.clear();
+        self.recording_intent = RecordingIntent::default();
+        self.recording_conditions.clear();
+    }
+
+    fn take_recording(&mut self, spec: &mut TriggerSpec) -> Option<RecordingIntent> {
+        // 取消、报错或掉线后迟到的结果不能成为普通新草稿。
+        if !self.recording {
+            return None;
+        }
+        let intent = self.recording_intent;
+        spec.conditions = std::mem::take(&mut self.recording_conditions);
+        self.reset_recording();
+        Some(intent)
+    }
+
+    fn cancel_recording(&mut self, cx: &mut Context<Self>) {
+        if !self.recording {
+            return;
+        }
+        let intent = self.recording_intent;
+        self.reset_recording();
+        self.status = "已取消录制。".into();
+        if matches!(intent, RecordingIntent::New | RecordingIntent::Panel) && self.pending.is_none()
+        {
+            self.load_selected_message(cx);
+        }
+    }
+
+    fn begin_recording(&mut self, intent: RecordingIntent, cx: &mut Context<Self>) {
         if !self.mode.owns_input_engine() {
             return;
         }
         if self.listener() != Listener::Listening {
             return;
         }
-        self.recording_conditions = match self.condition_editor.conditions(cx) {
-            Ok(conditions) => conditions,
-            Err(error) => {
-                self.error = Some(error);
-                cx.notify();
-                return;
+        let conditions = if matches!(intent, RecordingIntent::EaClip(_)) {
+            Vec::new()
+        } else {
+            match self.condition_editor.conditions(cx) {
+                Ok(conditions) => conditions,
+                Err(error) => {
+                    self.error = Some(error);
+                    cx.notify();
+                    return;
+                }
             }
         };
         self.stop_wheel_trial(cx);
         self.hide_wheel(cx);
         self.error = None;
-        self.recording_for_panel = false;
-        self.recording_preserve_action = preserve_action;
-        self.recording_edit_id = editing;
         if self.send(BackendCommand::StartRecording) {
             self.smooth_scroll.cancel_all();
             self.recording = true;
+            self.recording_intent = intent;
+            self.recording_conditions = conditions;
             self.recording_held.clear();
             self.conflict = None;
             self.confirm_delete = None;
             self.text_history.cancel_send();
             self.page = Page::Triggers;
-            self.status = "请按下组合并全部松开；按 Esc 取消。".into();
+            self.status = match intent {
+                RecordingIntent::Panel => {
+                    "录制用于呼出面板的键盘或鼠标组合，全部松开后保存。".into()
+                }
+                RecordingIntent::EaClip(verb) => format!(
+                    "正在为 EaClip「{}」录制组合，全部松开后核对。按 Esc 取消。",
+                    verb.wheel_label()
+                ),
+                _ => "请按下组合并全部松开；按 Esc 取消。".into(),
+            };
         }
         cx.notify();
     }
@@ -4593,6 +4628,17 @@ impl Workspace {
             return;
         }
         let adding = self.pending.is_some();
+        if adding
+            && self.eaclip_recorded_draft.is_some_and(|(id, verb)| {
+                spec.id == id && action == ActionSpec::Plugin(PluginActionRef::eaclip(verb))
+            })
+        {
+            if let Some(reason) = self.eaclip_review_block() {
+                self.error = Some(reason);
+                cx.notify();
+                return;
+            }
+        }
         let result = if adding {
             self.triggers
                 .add(Binding {
@@ -4617,6 +4663,7 @@ impl Workspace {
                 self.applied();
                 if let Some(id) = added {
                     self.pending = None;
+                    self.eaclip_recorded_draft = None;
                     self.eaclip_alternatives = Default::default();
                     self.selected = Some(id);
                     self.status = "触发器已添加。".into();
@@ -4837,7 +4884,17 @@ impl Workspace {
         self.refresh_panel(cx);
     }
 
+    // 同一份草稿重录或改用预设时，保留它的场景和保存前核对要求。
+    fn clear_pending_for_rebind(&mut self, id: u64) {
+        let scene = self.scene_edit.take().filter(|(draft, _)| *draft == id);
+        let recorded = self.eaclip_recorded_draft.filter(|(draft, _)| *draft == id);
+        self.clear_pending();
+        self.scene_edit = scene;
+        self.eaclip_recorded_draft = recorded;
+    }
+
     fn clear_pending(&mut self) {
+        self.eaclip_recorded_draft = None;
         self.eaclip_alternatives = Default::default();
         if let Some(spec) = self.pending.take() {
             if self

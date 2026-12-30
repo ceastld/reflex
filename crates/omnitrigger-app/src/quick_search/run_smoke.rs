@@ -210,6 +210,194 @@ fn check_eaclip_cache(
     workspace.update(cx, |v, _| v.test_data = true);
 }
 
+thread_local! {
+    pub(super) static FIRST_ROW: std::cell::Cell<Vec<Bounds<gpui::Pixels>>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+// 只把合成事件交给隐藏的 GPUI 窗口，不移动系统指针或安装 Hook。
+fn check_record_button_clicks(search: WindowHandle<QuickSearch>, cx: &mut gpui::AsyncApp) {
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{
+            GetWindowThreadProcessId, IsWindowVisible, SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        },
+    };
+    let handle = gpui::AnyWindowHandle::from(search);
+    FIRST_ROW.take();
+    let (hwnd, scale) = handle
+        .update(cx, |_, w, cx| {
+            w.draw(cx).clear();
+            (HWND(search_hwnd(w).unwrap() as _), w.scale_factor())
+        })
+        .unwrap();
+    let bounds = FIRST_ROW.take();
+    assert_eq!(
+        bounds.len(),
+        3,
+        "第一行应有图标、文字和录制按钮，{bounds:?}"
+    );
+    let button = bounds[2].center();
+    let row = bounds[1].center();
+    let send = |position: gpui::Point<gpui::Pixels>, message| {
+        let mut pid = 0;
+        // 同步消息只发给本测试进程自己的隐藏搜索窗。脱离 GPUI 的可变借用后再调用。
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            assert_eq!(pid, std::process::id());
+            assert!(!IsWindowVisible(hwnd).as_bool());
+            let physical = |v| (f32::from(v) * scale).round() as isize;
+            let point = LPARAM(physical(position.y) << 16 | physical(position.x));
+            SendMessageW(
+                hwnd,
+                message,
+                Some(WPARAM(usize::from(message == WM_LBUTTONDOWN))),
+                Some(point),
+            );
+        }
+    };
+    // 第一行没有原窗口。点行会把选中项重置为 0，而点录制只会提示监听已停。
+    for (start, end) in [(button, row), (row, button), (button, button), (row, row)] {
+        search
+            .update(cx, |v, _, _| {
+                assert_eq!(v.selected, 3, "绘制后选择已改变");
+                assert!(v.record_notice.is_none());
+            })
+            .unwrap();
+        send(start, WM_LBUTTONDOWN);
+        send(end, WM_LBUTTONUP);
+        search
+            .update(cx, |v, _, _| {
+                assert_eq!(
+                    v.selected,
+                    if start == row && end == row { 0 } else { 3 },
+                    "按下 {start:?} 松开 {end:?} 范围 {bounds:?}"
+                );
+                assert_eq!(
+                    v.record_notice.take().is_some(),
+                    start == button && end == button,
+                    "按下 {start:?} 松开 {end:?} 范围 {bounds:?}"
+                );
+                v.selected = 3;
+            })
+            .unwrap();
+    }
+    // 在按下与松开之间使同一位置换成别的动作，旧按下不能配对到新结果。
+    send(button, WM_LBUTTONDOWN);
+    search
+        .update(cx, |v, w, cx| v.fill_query("ea:jtb", w, cx))
+        .unwrap();
+    handle.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
+    send(button, WM_LBUTTONUP);
+    search
+        .update(cx, |v, w, cx| {
+            assert!(v.record_notice.is_none());
+            v.fill_query("ea:", w, cx);
+            v.sync_input(w, cx);
+            v.selected = 3;
+        })
+        .unwrap();
+}
+
+fn check_eaclip_recording_search(
+    main: WindowHandle<Workspace>,
+    search: WindowHandle<QuickSearch>,
+    cx: &mut gpui::AsyncApp,
+) {
+    use crate::eaclip::Verb;
+    let (plugins, index) = main
+        .update(cx, |v, _, _| {
+            assert!(!v.listen && v.test_data);
+            let plugins = v.plugins.clone();
+            v.test_data = false;
+            v.plugins
+                .simulate_eaclip_install(Ok(semver::Version::new(0, 34, 17)));
+            (plugins, SearchIndex::from_workspace(v))
+        })
+        .unwrap();
+    let press = |held| KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("alt-enter").unwrap(),
+        is_held: held,
+    };
+    search
+        .update(cx, |v, w, cx| {
+            v.index = index;
+            v.application_refresh = ApplicationRefresh::Loading;
+            v.fill_query("ea:", w, cx);
+            v.sync_input(w, cx);
+            let Results::Destinations(items) = &v.results else {
+                panic!("ea:")
+            };
+            // 配置不需要原窗口。原窗口丢失时必须继续阻止运行。
+            assert!(matches!(
+                items[0],
+                Destination::EaClipUnavailable {
+                    verb: Verb::FileMenu,
+                    ..
+                }
+            ));
+            assert!(v.eaclip_record_button(0, &items[0], cx).is_some());
+            drop(v.render_result(cx));
+            v.selected = 1;
+            v.key_down(&press(true), w, cx);
+            assert!(v.record_notice.is_none());
+            let shown = v.input_revision;
+            let origin = v.origin_ticket.clone();
+            v.request_eaclip_record(shown, &origin, 0, Verb::ClipToggle, w, cx);
+            assert!(v.record_notice.is_none(), "不接受已换行的旧按钮");
+            v.request_eaclip_record(shown, &origin, 0, Verb::FileMenu, w, cx);
+            assert!(v.record_notice.is_some());
+            assert_eq!(v.selected, 1, "录制受阻不能改变回车目标");
+            v.record_notice = None;
+            v.key_down(&press(false), w, cx);
+            assert!(v.record_notice.is_some());
+            v.record_notice = None;
+            // 在观察通知之前点击上次的行，不应选到本次的动作。
+            v.fill_query("wjcd", w, cx);
+            v.request_eaclip_record(shown, &origin, 0, Verb::FileMenu, w, cx);
+            assert!(v.record_notice.is_none());
+            assert_eq!(v.selected, 1);
+            v.key_down(&press(false), w, cx);
+            assert_eq!(v.selected, 0);
+            assert!(v.record_notice.is_some());
+            drop(v.render_result(cx));
+            v.fill_query("ea:", w, cx);
+            v.sync_input(w, cx);
+            v.selected = 3;
+        })
+        .unwrap();
+    check_record_button_clicks(search, cx);
+    main.update(cx, |workspace, _, cx| {
+        workspace.eaclip_changing = true;
+        search
+            .update(cx, |view, window, cx| {
+                let stale = view.origin_ticket.clone();
+                view.renew_origin(None, workspace, window, cx);
+                assert!(view.record_notice.is_none());
+                assert_eq!(view.selected, 0);
+                let Results::Destinations(items) = &view.results else {
+                    panic!()
+                };
+                assert!(view.eaclip_record_button(0, &items[0], cx).is_none());
+                view.request_eaclip_record(
+                    view.input_revision,
+                    &stale,
+                    0,
+                    Verb::FileMenu,
+                    window,
+                    cx,
+                );
+                assert!(view.record_notice.is_none());
+            })
+            .unwrap();
+        assert!(!workspace.recording && workspace.pending.is_none());
+        assert!(workspace.hits.is_empty() && workspace.search_invocations.is_empty());
+        workspace.eaclip_changing = false;
+        workspace.test_data = true;
+        workspace.plugins = plugins;
+    })
+    .unwrap();
+}
+
 fn check_reused_search(
     main: WindowHandle<Workspace>,
     search: WindowHandle<QuickSearch>,
@@ -453,15 +641,20 @@ fn isolated_eaclip_search() {
                 }).unwrap();
                 search.update(cx, |v, _, _| assert_eq!(v.selected, 0)).unwrap();
             }
-            search.update(cx, check_eaclip_cache).unwrap();
-            check_reused_search(main, search, cx);
-            main.update(cx, |v, _, _| {
-                assert!(v.hits.is_empty());
-                assert!(v.search_invocations.is_empty());
-                assert!(!v.executor.is_plugin_running(crate::eaclip::ID));
-            }).unwrap();
-            send.send(()).unwrap();
-            cx.quit();
+            cx.spawn(async move |cx| {
+                check_eaclip_recording_search(main, search, cx);
+                cx.update(|cx| {
+                    search.update(cx, check_eaclip_cache).unwrap();
+                    check_reused_search(main, search, cx);
+                    main.update(cx, |v, _, _| {
+                        assert!(v.hits.is_empty());
+                        assert!(v.search_invocations.is_empty());
+                        assert!(!v.executor.is_plugin_running(crate::eaclip::ID));
+                    }).unwrap();
+                    send.send(()).unwrap();
+                    cx.quit();
+                }).unwrap();
+            }).detach();
         });
     receive.recv().unwrap();
 }

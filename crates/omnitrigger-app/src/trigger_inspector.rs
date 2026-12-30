@@ -451,8 +451,14 @@ impl Workspace {
                 .child(div().flex_1().child(text))
         };
         let body = vec![
-            Self::inspector_header("新增触发器", status_pill("录制中", theme::RECORD))
-                .into_any_element(),
+            Self::inspector_header(
+                match self.recording_intent {
+                    crate::RecordingIntent::EaClip(verb) => verb.wheel_label(),
+                    _ => "新增触发器",
+                },
+                status_pill("录制中", theme::RECORD),
+            )
+            .into_any_element(),
             div()
                 .h(px(250.))
                 .rounded(px(16.))

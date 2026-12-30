@@ -39,6 +39,7 @@ pub(super) struct EaClipShortcuts {
     unavailable_reason: Option<&'static str>,
     available: Vec<Verb>,
     needs_connector: bool,
+    missing_target: bool,
 }
 
 impl EaClipShortcuts {
@@ -79,10 +80,14 @@ impl EaClipShortcuts {
                 .filter(|&verb| resolve(&PluginActionRef::eaclip(verb)) == Some(verb))
                 .collect(),
             needs_connector: false,
+            missing_target: false,
         }
     }
 
     fn reason(&self, verb: Verb) -> &'static str {
+        if self.missing_target {
+            return "未能识别原窗口，请回到目标窗口重新打开快搜。";
+        }
         if self.needs_connector && verb.needs_page_connector() {
             return "网页收藏需要浏览器连接器，请先在扩展页安装。";
         }
@@ -99,7 +104,8 @@ impl EaClipShortcuts {
 
     pub(super) fn missing_target(&mut self) {
         if self.unavailable_reason.is_some() {
-            *self = Self::blocked("未能识别原窗口，请回到目标窗口重新打开快搜。");
+            // 运行需要原窗口。为已经安装的动作录制新触发器与原窗口无关。
+            self.missing_target = true;
         }
     }
 
@@ -154,11 +160,36 @@ impl EaClipShortcuts {
     }
 
     fn resolve<'a>(&self, actions: &'a [SearchAction], verb: Verb) -> Option<&'a SearchAction> {
+        if self.missing_target {
+            return None;
+        }
+        self.installed_action(actions, verb)
+    }
+
+    fn installed_action<'a>(
+        &self,
+        actions: &'a [SearchAction],
+        verb: Verb,
+    ) -> Option<&'a SearchAction> {
         if !self.available.contains(&verb) {
             return None;
         }
         let wanted = ActionSpec::Plugin(PluginActionRef::eaclip(verb));
         actions.iter().find(|entry| entry.action == wanted)
+    }
+
+    pub(super) fn recordable(&self, actions: &[SearchAction], item: &Destination) -> Option<Verb> {
+        let verb = match item {
+            Destination::RunAction { action, .. } if !self.missing_target => {
+                let ActionSpec::Plugin(reference) = action.as_ref() else {
+                    return None;
+                };
+                Verb::from_reference(reference)?
+            }
+            Destination::EaClipUnavailable { verb, .. } if self.missing_target => *verb,
+            _ => return None,
+        };
+        self.installed_action(actions, verb).map(|_| verb)
     }
 
     pub(super) fn list(&self, actions: &[SearchAction], term: &str) -> Vec<Destination> {
@@ -1124,6 +1155,45 @@ mod tests {
     }
 
     #[test]
+    fn eaclip_recording_requires_a_real_installed_action_but_no_paste_target() {
+        let mut plugins = Plugins::default();
+        let disabled = shortcut_index(&plugins, false);
+        plugins.simulate_eaclip_install(Ok(semver::Version::new(0, 34, 13)));
+        let mut index = shortcut_index(&plugins, false);
+        let items = destinations(&index, "ea:");
+        assert_eq!(items.len(), EACLIP_ACTIONS.len());
+        let record = |index: &SearchIndex, item: &Destination| {
+            index.eaclip_shortcuts.recordable(&index.actions, item)
+        };
+        for (item, &verb) in items.iter().zip(EACLIP_ACTIONS) {
+            assert_eq!(record(&index, item), Some(verb));
+            assert_eq!(record(&disabled, item), None);
+        }
+        let same_name = SearchAction::from_package(&package("legacy", "文件菜单")).destination();
+        assert_eq!(record(&index, &same_name), None);
+        assert_eq!(record(&index, &Destination::Trigger(7)), None);
+        let mut tampered = items[0].clone();
+        let Destination::RunAction { action, .. } = &mut tampered else {
+            panic!()
+        };
+        let ActionSpec::Plugin(reference) = action.as_mut() else {
+            panic!()
+        };
+        reference.action_version += 1;
+        assert_eq!(record(&index, &tampered), None);
+        index.eaclip_shortcuts.missing_target();
+        assert_eq!(record(&index, &items[0]), None);
+        let blocked = destinations(&index, "ea:");
+        assert_eq!(blocked.len(), items.len());
+        for (item, &verb) in blocked.iter().zip(EACLIP_ACTIONS) {
+            assert!(matches!(item, Destination::EaClipUnavailable { .. }));
+            assert_eq!(record(&index, item), Some(verb));
+        }
+        index.actions.clear();
+        assert_eq!(record(&index, &blocked[0]), None);
+    }
+
+    #[test]
     fn eaclip_scope_rejects_namesakes_and_changed_references_even_without_a_working_host() {
         let mut plugins = Plugins::default();
         let disabled = shortcut_index(&plugins, false);
@@ -1173,6 +1243,18 @@ mod tests {
         index.eaclip_shortcuts.missing_target();
         let blocked = destinations(&index, "ea:");
         assert!(!blocked.is_empty());
+        assert!(blocked.iter().all(|item| {
+            let Destination::EaClipUnavailable { verb, .. } = item else {
+                return false;
+            };
+            !matches!(
+                verb,
+                Verb::FileMenu | Verb::ClipToggle | Verb::SearchClipboard | Verb::TextMenu
+            ) || index
+                .eaclip_shortcuts
+                .recordable(&index.actions, item)
+                .is_none()
+        }));
         assert!(blocked
             .iter()
             .all(|item| matches!(item, Destination::EaClipUnavailable { .. })));

@@ -6,6 +6,8 @@ use crate::{
 use gpui::{div, prelude::*, px, Context, Div, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+mod recording;
+
 fn history_button(test_data: bool) -> Verb {
     if test_data {
         Verb::ClipToggle
@@ -703,6 +705,7 @@ fn isolated_extension_ui() {
     let temp = tempfile::tempdir().unwrap();
     let config = temp.path().join("bindings.json");
     settings::use_path(config.clone()).unwrap();
+    let recording_path = config.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     Application::new()
         .with_assets(crate::Assets)
@@ -971,6 +974,7 @@ fn isolated_extension_ui() {
                     assert_eq!(v.triggers.bindings(), before.as_slice());
                     assert!(!v.executor.is_plugin_running(ID));
                     v.check_wheel_policy_ui(cx);
+                    v.check_eaclip_recording(&recording_path, cx);
                     v.test_data = true;
                 })
                 .unwrap();

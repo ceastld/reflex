@@ -4362,6 +4362,46 @@ mod tests {
         assert!(state.recording.is_none());
     }
     #[test]
+    fn recording_from_quick_search_ignores_alt_enter_until_released_then_accepts_new_chord() {
+        let alt = Button::Key(0xa4);
+        let enter = Button::Key(0x0d);
+        let key = Button::Key(0x46);
+        let event = |kind| InputEvent {
+            kind,
+            injected: false,
+        };
+        for releases in [[alt, enter], [enter, alt]] {
+            let (tx, rx) = mpsc::sync_channel(EVENT_CAPACITY);
+            let mut state = ThreadState::new(tx);
+            for button in [alt, enter] {
+                state.physical_held.insert(button);
+                state.engine.process(event(InputKind::Down(button)));
+            }
+            state.command(BackendCommand::StartRecording);
+            assert!(!state.record_input(event(InputKind::Down(enter))).consume);
+            for button in releases {
+                assert!(!state.record_input(event(InputKind::Up(button))).consume);
+            }
+            assert!(state.recording_consumed.is_empty());
+            assert!(rx.try_recv().is_err());
+            // 重新按下同一个 Alt 才能作为新组合的前缀。
+            for kind in [
+                InputKind::Down(alt),
+                InputKind::Down(key),
+                InputKind::Up(key),
+                InputKind::Up(alt),
+            ] {
+                assert!(state.record_input(event(kind)).consume);
+            }
+            assert!(
+                matches!(rx.try_iter().last(), Some(BackendEvent::Recorded(spec))
+                if spec.held == vec![alt] && spec.activation == omnitrigger_core::Activation::Press(key))
+            );
+            assert!(state.recording.is_none() && state.recording_consumed.is_empty());
+        }
+    }
+
+    #[test]
     fn escape_cancel_keeps_release_consumed() {
         let (tx, rx) = mpsc::sync_channel(EVENT_CAPACITY);
         let mut state = ThreadState::new(tx);

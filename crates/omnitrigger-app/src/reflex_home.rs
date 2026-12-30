@@ -127,6 +127,16 @@ fn sample(index: usize) -> Request {
 }
 
 impl Workspace {
+    pub(crate) fn home_changes_pending(&self) -> bool {
+        self.home.draft.is_some()
+            || self.home.invalid.is_some()
+            || self.home.edit.is_some()
+            || self.home.job.is_some()
+            || self.home.trial.is_some()
+            || self.home.settings_cleanup.is_some()
+            || self.reviewing_home_wheel()
+    }
+
     pub(crate) fn reviewing_home_wheel(&self) -> bool {
         self.home.wheel_batch.is_some() || self.home.wheel_trial.is_some()
     }

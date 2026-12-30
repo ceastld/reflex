@@ -78,13 +78,19 @@ impl QuickSearch {
             Reuse::Clear => None,
         };
         self.origin_ticket.renew();
+        self.record_notice = None;
         // 此时外层正更新 Workspace，直接用传入的只读引用。保留输入、文件操作和预览。
         let changed = self
             .index
             .eaclip_shortcuts
             .refresh(workspace, self.action_target.is_some());
         let input = self.input.read(cx);
-        if EaClipShortcuts::direct_query(input.text_ref()).is_some() {
+        if EaClipShortcuts::direct_query(input.text_ref()).is_some()
+            || matches!(
+                super::scoped_query(input.text_ref()),
+                Some((super::Scope::EaClip, _))
+            )
+        {
             if changed {
                 let query = input.text();
                 self.refresh_results(&query, window, cx);
