@@ -122,6 +122,7 @@ fn isolated_gesture_review() {
                         v.review_gesture_input(PadInput::End(Some((at(end), 1.))), cx);
                         let matches = v.practice_matches();
                         assert_eq!(matches, [(*id, 1000)]);
+                        assert!(v.replacement_stroke().is_none());
                         assert!(v
                             .feedback(v.home.practice.as_ref().unwrap(), &matches)
                             .contains(&preview.after(*id).unwrap().message));
@@ -172,13 +173,68 @@ fn isolated_gesture_review() {
             draw(cx);
             handle
                 .update(cx, |v, _, cx| {
-                    v.triggers.replace_bindings(saved);
+                    v.triggers.replace_bindings(saved.clone());
                     assert!(v.practice_matches().is_empty());
                     v.toggle_practice(cx);
                     assert!(v.home.practice.is_none() && v.home.trial.is_none());
                     assert!(v.hits.is_empty() && v.backend.is_none());
                     assert_eq!(v.manual_run_count, 0);
                     assert_eq!(std::fs::read(&pending).unwrap(), record);
+
+                    // 从这里开始只在临时配置中保存夹具，验证试画替换的完整核对流程。
+                    preview.commit(&path, &saved).unwrap();
+                    v.triggers.replace_bindings(preview.next.clone());
+                    v.home
+                        .input
+                        .update(cx, |i, cx| i.set_text("未提交的需求", cx));
+                    v.toggle_practice(cx);
+                    let start = PadInput::Start(point(px(0.), px(0.)), 1.);
+                    let end = PadInput::End(Some((point(px(100.), px(0.)), 1.)));
+                    v.review_gesture_input(start, cx);
+                    assert!(v.replacement_stroke().is_none());
+                    v.review_gesture_input(PadInput::Move(point(px(50.), px(100.)), 1.), cx);
+                    v.review_gesture_input(end, cx);
+                    let stroke = v.replacement_stroke().unwrap();
+                    v.stage_stroke(preview.ids[0], stroke, cx);
+                    let conflict = v.home.practice.as_ref().unwrap().issue.as_deref().unwrap();
+                    assert!(conflict.contains("复制") && conflict.contains("粘贴"));
+                    assert_eq!(v.replacement_stroke(), Some(stroke));
+                    assert!(v.home.draft.is_none() && !pending.exists());
+                    v.review_gesture_input(start, cx);
+                    v.review_gesture_input(end, cx);
+                    assert!(v.practice_matches().is_empty());
+                    assert!(v.home.practice.as_ref().unwrap().issue.is_none());
+                    v.stage_stroke(preview.ids[0], stroke, cx);
+                    assert!(v.home.draft.is_none());
+                    assert_eq!(v.replacement_stroke(), Some(right()));
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |v, _, cx| {
+                    let id = preview.ids[0];
+                    v.stage_stroke(id, right(), cx);
+                    assert!(v.home.practice.is_none() && pending.exists());
+                    let proposed = v.home.draft.as_ref().unwrap();
+                    assert_eq!(proposed.ids, [id]);
+                    assert_eq!(shape(proposed.after(id).unwrap()), Some(right()));
+                    assert_eq!(v.triggers.bindings(), preview.next);
+                    assert_eq!(settings::load_from(&path).unwrap(), preview.next);
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |v, _, cx| {
+                    v.confirm_home(cx).unwrap();
+                    assert_eq!(shape(v.binding(preview.ids[0]).unwrap()), Some(right()));
+                    assert_eq!(v.home.input.read(cx).text_ref(), "未提交的需求");
+                    assert!(v.home.has_undo && !pending.exists());
+                    v.home.draft = reflex::pending(&path, true).unwrap();
+                    v.confirm_home(cx).unwrap();
+                    assert_eq!(v.triggers.bindings(), preview.next);
+                    assert_eq!(v.home.input.read(cx).text_ref(), "未提交的需求");
+                    assert!(v.hits.is_empty() && v.backend.is_none());
+                    assert_eq!(v.manual_run_count, 0);
                     send.send(()).unwrap();
                 })
                 .unwrap();

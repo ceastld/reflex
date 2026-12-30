@@ -4,6 +4,8 @@ use crate::gesture_editor::{review_icon, GestureDraft, PadInput};
 use omnitrigger_core::{GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN};
 
 #[cfg(test)]
+mod replacement_tests;
+#[cfg(test)]
 mod tests;
 
 fn shape(binding: &Binding) -> Option<GestureShape> {
@@ -79,6 +81,30 @@ pub(super) fn enabled(binding: &Binding) -> bool {
     binding.enabled && shape(binding).is_some()
 }
 
+fn replacement(
+    config: &std::path::Path,
+    live: &[Binding],
+    id: u64,
+    drawn: GestureShape,
+) -> Result<Request, String> {
+    let (mut binding, base) = reflex::for_edit(config, id, live)?;
+    let Activation::Gesture { shape, .. } = &mut binding.spec.activation else {
+        return Err("这条操作已经不是手势，请刷新后再试。".into());
+    };
+    if !binding.enabled {
+        return Err("这条手势已停用，请刷新后再试。".into());
+    }
+    if *shape == drawn {
+        return Err("这笔和已保存的轨迹相同。".into());
+    }
+    *shape = drawn;
+    Ok(Request {
+        title: "调整手势轨迹".into(),
+        base: Some(base),
+        changes: vec![reflex::binding_value(&binding)],
+    })
+}
+
 // 低级 Hook 先于 GPUI 收到鼠标事件。已有的单左键绑定可能在画板收到按下前触发。
 fn needs_pause(listener: Listener, bindings: &[Binding]) -> bool {
     if matches!(
@@ -116,6 +142,60 @@ fn rank(
 }
 
 impl Workspace {
+    // 待确认方案也能试画，只有已保存列表可以用这笔生成新方案。
+    pub(super) fn replacement_stroke(&self) -> Option<GestureShape> {
+        let pad = self.home.practice.as_ref()?;
+        if !self.home_idle()
+            || self.home_changes_pending()
+            || pad.is_drawing()
+            || pad.too_short()
+            || needs_pause(self.listener(), self.triggers.bindings())
+        {
+            return None;
+        }
+        pad.shape
+    }
+
+    fn stage_stroke(&mut self, id: u64, drawn: GestureShape, cx: &mut Context<Self>) {
+        if self.replacement_stroke() != Some(drawn) {
+            return;
+        }
+        let request = replacement(&settings::path(), self.triggers.bindings(), id, drawn);
+        match request {
+            Ok(request) => self.stage_home(request, cx),
+            Err(reason) => {
+                self.home.scroll.set_offset(point(px(0.), px(0.)));
+                if let Some(pad) = &mut self.home.practice {
+                    pad.issue = Some(reason);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn stroke_button(
+        &self,
+        item: &Binding,
+        drawn: GestureShape,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let id = item.spec.id;
+        let changed = shape(item) != Some(drawn);
+        small(button(
+            ("home-use-stroke", id),
+            if changed {
+                "改用这笔"
+            } else {
+                "轨迹相同"
+            },
+            Tone::Secondary,
+            changed,
+        ))
+        .when(changed, |el| {
+            el.on_click(cx.listener(move |this, _, _, cx| this.stage_stroke(id, drawn, cx)))
+        })
+    }
+
     // 使用当前页面的绑定，避免刷新后把上一个版本的分数贴到同编号的新动作上。
     pub(super) fn practice_matches(&self) -> Vec<(u64, u16)> {
         let Some(drawn) = self
@@ -153,6 +233,12 @@ impl Workspace {
             None => self.binding(id),
         };
         match matches {
+            [] if self.home.draft.is_none() => {
+                format!(
+                    "没有手势达到 {}%，可以重画或选下方操作调整。",
+                    GESTURE_ACCEPT / 10
+                )
+            }
             [] => "没有相似的手势，请按图示方向再画一次".into(),
             [(id, score)] => {
                 let name = binding(*id).map_or("", |b| b.message.as_str());
@@ -235,8 +321,10 @@ impl Workspace {
         }
         let hint = if self.home.draft.is_some() {
             "只按住左键试画。画板只比较本方案中启用的轨迹，不检查应用范围或执行动作。"
+        } else if self.replacement_stroke().is_some() {
+            "在下方选择「改用这笔」，核对新旧轨迹后确认。鼠标键、范围和动作保持不变。"
         } else {
-            "只按住左键试画。画板只比较已启用的轨迹，不检查应用范围或执行动作。"
+            "按住左键试画，松开后可调整已保存的手势。这里只比较形状，不执行动作。"
         };
         Some(
             div()
@@ -246,7 +334,10 @@ impl Workspace {
                 .gap(px(8.))
                 .child(detail_line(hint, theme::TEXT_SOFT))
                 .child(pad.review_pad(cx))
-                .child(detail_line(self.feedback(pad, matches), theme::ACCENT)),
+                .child(match &pad.issue {
+                    Some(reason) => detail_line(reason.clone(), theme::RECORD),
+                    None => detail_line(self.feedback(pad, matches), theme::ACCENT),
+                }),
         )
     }
 }

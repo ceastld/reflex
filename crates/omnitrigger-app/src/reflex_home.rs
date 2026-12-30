@@ -41,6 +41,8 @@ pub(super) struct Home {
     include_packages: bool,
     pub trial: Option<Trial>,
     practice: Option<Box<crate::gesture_editor::GestureDraft>>,
+    // 试画并未使用首页已填写的需求，保存或撤销时保留输入。
+    preserve_input: bool,
     expanded: bool,
     limit: usize,
     scroll: gpui::ScrollHandle,
@@ -80,6 +82,7 @@ impl Home {
             include_packages: true,
             trial: None,
             practice: None,
+            preserve_input: false,
             expanded: false,
             limit: 12,
             scroll: gpui::ScrollHandle::new(),
@@ -212,6 +215,7 @@ impl Workspace {
             self.home.route_filter = Default::default();
         }
         self.home.route_quick = quick;
+        self.home.preserve_input &= next.is_some();
         self.home.draft = next;
         self.refresh_local_routes();
         cx.notify();
@@ -232,13 +236,32 @@ impl Workspace {
             self.package_unavailable_reason(call)
         }) {
             Ok(preview) => {
+                self.home.preserve_input = self.home.practice.is_some();
                 self.home.practice = None;
                 self.home.draft = Some(preview);
                 self.home.invalid = None;
                 self.home.notice = None;
                 self.home.expanded = false;
             }
-            Err(e) => self.home.notice = Some(e.reason),
+            Err(e) => {
+                let reason = match (self.home.practice.is_some(), e.conflict) {
+                    (true, Some([a, b])) => {
+                        let label = |id| {
+                            self.binding(id).map_or_else(
+                                || format!("#{id}"),
+                                |item| format!("「{}」#{id}", item.message),
+                            )
+                        };
+                        format!("{} 和 {} 的手势冲突，请换个画法。", label(a), label(b))
+                    }
+                    _ => e.reason,
+                };
+                if let Some(pad) = &mut self.home.practice {
+                    pad.issue = Some(reason);
+                } else {
+                    self.home.notice = Some(reason);
+                }
+            }
         }
         cx.notify();
     }
@@ -444,9 +467,11 @@ impl Workspace {
         );
         self.home.has_undo = reflex::has_undo(&settings::path());
         self.home.edit = None;
-        self.home
-            .input
-            .update(cx, |input, cx| input.set_text("", cx));
+        if !std::mem::take(&mut self.home.preserve_input) && !preview.undo {
+            self.home
+                .input
+                .update(cx, |input, cx| input.set_text("", cx));
+        }
         self.home.notice = Some(warning.unwrap_or_else(|| {
             format!(
                 "{}「{}」{}",
@@ -1067,6 +1092,7 @@ impl Workspace {
                     )),
             );
             let limit = self.home.limit.max(matches.len());
+            let stroke = self.replacement_stroke();
             for item in bindings.into_iter().take(limit) {
                 let id = item.spec.id;
                 let (glyph, color) = action_look(&item.action);
@@ -1115,10 +1141,12 @@ impl Workspace {
                                 .overflow_hidden()
                                 .child(gestures::trigger(item, if practice { 46. } else { 34. })),
                         )
-                        .child(
+                        .child(if let Some(drawn) = stroke {
+                            self.stroke_button(item, drawn, cx)
+                        } else {
                             small(button(("home-open", id), "编辑", Tone::Ghost, true))
-                                .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx))),
-                        )
+                                .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
+                        })
                         .when(!practice, |row| {
                             row.child(
                                 small(button(("home-edit", id), "用 AI 改", Tone::Secondary, true))

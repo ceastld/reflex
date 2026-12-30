@@ -51,6 +51,8 @@ impl Pad {
 #[derive(Default)]
 pub(crate) struct GestureDraft {
     pub(crate) shape: Option<GestureShape>,
+    /// 只关联画板上的这一笔，重画或关闭画板后失效。
+    pub(crate) issue: Option<String>,
     trace: Option<GestureTrace>,
     /// 相对绘制面板左上角的轨迹点；面板随布局移动或滚动时轨迹跟随。
     trail: Vec<Point<Pixels>>,
@@ -79,6 +81,7 @@ impl GestureDraft {
     pub(crate) fn input(&mut self, input: PadInput) -> bool {
         if matches!(input, PadInput::Start(..)) {
             self.shape = None;
+            self.issue = None;
         }
         self.draw(input)
     }
