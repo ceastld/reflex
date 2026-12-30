@@ -16,9 +16,9 @@ impl PanelItem {
 
     /// items 已按呼出时的应用和指针窗口匹配。不能再按分组、筛选词或就绪状态缩小范围。
     pub(super) fn requires_choice(&self, items: &[Self]) -> bool {
-        crate::legacy_wheel::calls_quicker(&self.binding.action)
-            && (Verb::exact_query(&self.title).is_some()
-                || items
+        self.legacy_alias().is_some()
+            || (crate::legacy_wheel::opens_quicker(&self.binding.action)
+                && items
                     .iter()
                     .any(|direct| crate::service::shadows_quicker(&direct.binding, &self.binding)))
     }
@@ -39,7 +39,8 @@ impl PanelItem {
         let mut hint = format!("{verb} {label}");
         let name = match &self.binding.action {
             ActionSpec::External(action)
-                if !action.provider.trim().eq_ignore_ascii_case("Quicker") =>
+                if label != "Quicker"
+                    && !action.provider.trim().eq_ignore_ascii_case("Quicker") =>
             {
                 action.provider.trim()
             }
@@ -129,6 +130,19 @@ impl PanelContext {
 }
 
 impl TriggerPanel {
+    /// 专属动作挡住的程序即使没有标准动作编号，手动选中时也要能看见它的去向。
+    pub(super) fn card_source(
+        &self,
+        item: &PanelItem,
+        direct: Option<PanelDirect>,
+    ) -> Option<&'static str> {
+        if item.requires_choice(&self.items) {
+            Some("Quicker")
+        } else {
+            item.source_label(direct)
+        }
+    }
+
     pub(super) fn manual_choice(&self) -> Option<&PanelItem> {
         if self.tools_open
             || self.selected.is_some()
@@ -232,7 +246,7 @@ impl TriggerPanel {
                 .child(format!("EaClip · {}", action.label())),
         };
         let hovered = self.active_item(window_hovered).and_then(|item| {
-            item.source_label(Some(action))
+            self.card_source(item, Some(action))
                 .map(|label| item.source_hint(label))
         });
         base.child(left.when_some(hovered, |el, hint| {

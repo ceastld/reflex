@@ -1251,7 +1251,7 @@ impl TriggerPanel {
 
     fn tile(&self, slot: usize, item: &PanelItem, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = item.id;
-        let source = item.source_label(self.exact_direct());
+        let source = self.card_source(item, self.exact_direct());
         let generation = self.context.generation;
         let ready = item.state == PanelState::Ready;
         let selected = self.selected == Some(slot);
@@ -1517,7 +1517,8 @@ impl TriggerPanel {
                         .when(ready && self.selected.is_some(), |el| {
                             el.child(hint_icon(Icon::Enter)).child(
                                 div().mr(px(6.)).child(
-                                    item.source_label(self.exact_direct()).unwrap_or("运行"),
+                                    self.card_source(item, self.exact_direct())
+                                        .unwrap_or("运行"),
                                 ),
                             )
                         })

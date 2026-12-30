@@ -10,6 +10,7 @@ use omnitrigger_core::{
 
 const CAPS: Button = Button::Key(0x14);
 const M: Button = Button::Key(0x4d);
+const RUN_ACTION: &str = "quicker:runaction:00000000-0000-0000-0000-000000000001";
 
 fn pair(verb: Verb) -> [Binding; 2] {
     let mut legacy = settings::defaults().remove(0);
@@ -32,7 +33,7 @@ fn pair(verb: Verb) -> [Binding; 2] {
             "/synthetic/QuickerStarter.exe"
         }
         .into(),
-        args: vec!["quicker:runaction:00000000-0000-0000-0000-000000000001".into()],
+        args: vec![RUN_ACTION.into()],
         working_directory: None,
     });
     let mut direct = legacy.clone();
@@ -123,6 +124,46 @@ fn temporary_loss_of_a_plugin_cannot_turn_a_scoped_chord_into_a_launcher() {
 }
 
 #[test]
+fn scoped_eaclip_chords_guard_direct_launches_regardless_of_arguments() {
+    for verb in [Verb::FileMenu, Verb::ClipToggle] {
+        for (program, args) in [
+            ("QuickerStarter.exe", vec![format!("{RUN_ACTION}?text")]),
+            ("QuickerStarter.exe", vec![RUN_ACTION.into(), "x".into()]),
+            ("QuickerStarter.exe", vec!["custom".into()]),
+            ("QuickerStarter.exe", vec![]),
+            ("Quicker.exe", vec![]),
+        ] {
+            let mut bindings = pair(verb);
+            let ActionSpec::Command(command) = &mut bindings[0].action else {
+                unreachable!()
+            };
+            command.program = command.program.replace("QuickerStarter.exe", program);
+            command.args = args;
+            for (enabled, ready, expected) in [
+                (true, false, vec![]),
+                (true, true, vec![2]),
+                (false, false, vec![1]),
+            ] {
+                bindings[1].enabled = enabled;
+                let (specs, policy) = listener_specs(
+                    &bindings,
+                    |a| ready || !matches!(a, ActionSpec::Plugin(_)),
+                    &HashMap::new(),
+                );
+                let mut engine = register(specs, policy);
+                assert_eq!(
+                    chord(&mut engine, "chrome"),
+                    expected,
+                    "{verb:?} {:?}",
+                    bindings[0].action
+                );
+                assert_eq!(chord(&mut engine, "notepad"), [1]);
+            }
+        }
+    }
+}
+
+#[test]
 fn only_an_enabled_direct_override_protects_the_declared_launcher() {
     let [mut old, mut direct] = pair(Verb::ClipToggle);
     let available = |a: &ActionSpec| !matches!(a, ActionSpec::Plugin(_));
@@ -158,6 +199,15 @@ fn only_an_enabled_direct_override_protects_the_declared_launcher() {
 #[test]
 fn same_shape_gesture_uses_the_same_policy_as_the_keyboard() {
     let mut gestures = pair(Verb::ClipToggle);
+    assert_blocked_gesture(gestures.clone());
+    let ActionSpec::Command(command) = &mut gestures[0].action else {
+        unreachable!()
+    };
+    command.args[0].push_str("?text");
+    assert_blocked_gesture(gestures);
+}
+
+fn assert_blocked_gesture(mut gestures: [Binding; 2]) {
     let button = Button::Mouse(MouseButton::Right);
     for b in &mut gestures {
         b.spec.held.clear();

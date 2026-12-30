@@ -77,7 +77,7 @@ pub(crate) fn shadows_quicker(direct: &Binding, fallback: &Binding) -> bool {
     direct.enabled
         && fallback.enabled
         && eaclip_binding(direct)
-        && crate::legacy_wheel::calls_quicker(&fallback.action)
+        && crate::legacy_wheel::opens_quicker(&fallback.action)
         && direct.spec.shadows_fallback(&fallback.spec)
 }
 
@@ -99,7 +99,7 @@ pub(crate) fn listener_specs(
             });
         } else if available(&binding.action) {
             specs.push(binding.spec.clone());
-            if crate::legacy_wheel::calls_quicker(&binding.action) {
+            if crate::legacy_wheel::opens_quicker(&binding.action) {
                 fallbacks.push(binding);
             }
         } else if eaclip_binding(binding) {

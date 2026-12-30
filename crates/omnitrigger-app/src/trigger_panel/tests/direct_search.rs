@@ -425,6 +425,63 @@ fn program_card_requires_the_absolute_starter_and_one_canonical_action_argument(
     }
 }
 
+const PARAMETERIZED_ACTION: &str =
+    "quicker:runaction:00000000-0000-0000-0000-000000000001?私有内容";
+
+fn set_program_card(card: &mut PanelItem, args: &[&str]) {
+    let ActionSpec::External(old) = &card.binding.action else {
+        panic!()
+    };
+    let mut command = old.command.clone();
+    command.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+    card.binding.action = ActionSpec::Command(command);
+    card.detail = crate::action_detail(&card.binding.action);
+}
+
+#[test]
+fn parameterized_starter_shows_only_the_source_and_requires_a_deliberate_choice() {
+    let mut cards = old_pair("剪贴板");
+    set_program_card(&mut cards[0], &[PARAMETERIZED_ACTION]);
+    let old = &cards[0];
+    assert_eq!(old.source_label(None), Some("Quicker"));
+    assert_eq!(old.source_hint("Quicker"), "点击运行 Quicker");
+    assert_eq!(old.legacy_alias(), Some(Verb::ClipToggle));
+    assert!(crate::legacy_wheel::legacy_id(&old.binding.action).is_none());
+    for hidden in ["quicker:runaction:", "000000000001", "私有内容"] {
+        assert!(filter_items(&cards, Group::All, hidden).is_empty());
+    }
+    assert_eq!(enter_target(&cards, &[0, 1], None, "剪贴"), None);
+    assert_eq!(enter_target(&cards, &[0, 1], Some(0), "剪贴"), Some(71));
+}
+
+#[test]
+fn scoped_eaclip_blocks_implicit_starter_choices_even_for_unrecognized_arguments() {
+    for args in [
+        vec![PARAMETERIZED_ACTION],
+        vec![PARAMETERIZED_ACTION, "extra"],
+        vec!["quicker:runaction:invalid?私有内容"],
+    ] {
+        let mut cards = scoped_pair();
+        set_program_card(&mut cards[1], &args);
+        // 旧卡已经改名，切到全局组还会把同输入的 EaClip 专属卡隐藏。
+        let visible = filter_items(&cards, Group::Global, "旧");
+        assert_eq!(visible, [1, 2]);
+        assert_eq!(automatic_choice(&cards, &visible), None);
+        assert_eq!(enter_target(&cards, &visible, None, "旧"), None);
+        assert_eq!(enter_target(&cards, &visible, Some(0), "旧"), Some(71));
+        assert_eq!(ready_at(&cards, &visible, 0), Some(71));
+        // 没有匹配的专属绑定时，未确认的调用仍按原来的普通程序卡处理。
+        if args.len() > 1 {
+            assert_eq!(enter_target(&cards[1..], &[0, 1], None, "旧"), Some(71));
+        }
+        let ActionSpec::Command(command) = &mut cards[1].binding.action else {
+            panic!()
+        };
+        command.program = "other.exe".into();
+        assert_eq!(enter_target(&cards[1..], &[0, 1], None, "旧"), Some(71));
+    }
+}
+
 fn check_legacy_choices(
     panel: &mut TriggerPanel,
     rx: &std::sync::mpsc::Receiver<PanelRequest>,
@@ -512,8 +569,13 @@ fn check_scoped_refresh(
     rx: &std::sync::mpsc::Receiver<PanelRequest>,
     window: &mut Window,
     cx: &mut Context<TriggerPanel>,
+    parameterized: bool,
 ) {
     let mut cards = scoped_pair();
+    // 用额外参数模拟不能认定具体用途的手填命令。只有同输入的专属项会挡住它。
+    if parameterized {
+        set_program_card(&mut cards[1], &[PARAMETERIZED_ACTION, "extra"]);
+    }
     let mut disabled = cards.clone();
     disabled[0].state = PanelState::Disabled;
     disabled[0].binding.enabled = false;
@@ -521,6 +583,10 @@ fn check_scoped_refresh(
     panel.update_items(disabled.clone(), direct_context(), None, cx);
     type_query(panel, "旧", cx);
     assert_eq!(panel.selected, Some(0));
+    assert_eq!(
+        panel.card_source(&panel.items[1], None),
+        (!parameterized).then_some("Quicker")
+    );
     // 专属动作启用，原来自动选中的全局旧卡不能继续接收回车。
     cards[0].state = PanelState::Ready;
     panel.update_items(cards.clone(), direct_context(), None, cx);
@@ -535,6 +601,7 @@ fn check_scoped_refresh(
         cards[0].state = state;
         panel.update_items(cards.clone(), direct_context(), None, cx);
         assert_eq!(panel.manual_choice().map(|card| card.id), Some(71));
+        assert_eq!(panel.card_source(&panel.items[1], None), Some("Quicker"));
         drop(panel.footer(true));
         panel.navigation_key(omnitrigger_windows::PanelKey::Enter, window, cx);
         press(panel, "1", true, window, cx);
@@ -616,7 +683,9 @@ fn isolated_direct_search() {
         handle.update(cx, |panel, window, cx| {
             check_legacy_choices(panel, &rx, window, cx);
             check_group_switches(panel, &rx, window, cx);
-            check_scoped_refresh(panel, &rx, window, cx);
+            for parameterized in [false, true] {
+                check_scoped_refresh(panel, &rx, window, cx, parameterized);
+            }
             panel.update_items(items.clone(), direct_context(), None, cx);
             panel.present(window, cx);
             panel.search.update(cx, |input, cx| {

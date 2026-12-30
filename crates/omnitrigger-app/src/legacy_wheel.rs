@@ -14,13 +14,16 @@ fn starter_path(program: &str) -> bool {
         })
 }
 
-/// 普通程序命令没有来源声明，要求启动器路径和唯一的动作参数都匹配。
-/// 仅用于识别来源，不把手填命令纳入轮盘批量替换。
+/// 面板和历史只标记已确认的调用。查询参数只用于识别来源，不能用于替换动作。
 pub(crate) fn calls_quicker(action: &ActionSpec) -> bool {
     match action {
         ActionSpec::External(entry) => quicker_launcher(entry),
         ActionSpec::Command(command) => {
-            starter_path(&command.program) && run_action_id(&command.args).is_some()
+            let [arg] = command.args.as_slice() else {
+                return false;
+            };
+            let uri = arg.split_once('?').map_or(arg.as_str(), |(uri, _)| uri);
+            starter_path(&command.program) && action_uri(uri).is_some()
         }
         _ => false,
     }
@@ -28,14 +31,18 @@ pub(crate) fn calls_quicker(action: &ActionSpec) -> bool {
 
 /// 仅供轮盘显式停用时使用。按程序名或声明的来源拦截，不推断动作身份和参数。
 pub(crate) fn direct_quicker_call(action: &ActionSpec) -> bool {
+    opens_quicker(action)
+        || matches!(action, ActionSpec::External(entry)
+            if entry.provider.trim().eq_ignore_ascii_case("Quicker"))
+}
+
+/// 监听和面板根据直接启动的程序阻止自动回退，不从参数或显示名称推断用途。
+pub(crate) fn opens_quicker(action: &ActionSpec) -> bool {
     use crate::local_action::LocalStep;
 
     match action {
         ActionSpec::Command(command) => quicker_program(&command.program, true),
-        ActionSpec::External(entry) => {
-            entry.provider.trim().eq_ignore_ascii_case("Quicker")
-                || quicker_program(&entry.command.program, true)
-        }
+        ActionSpec::External(entry) => quicker_program(&entry.command.program, true),
         ActionSpec::Local(local) => local.steps.iter().any(|step| {
             matches!(step, LocalStep::Open { target }
                 if drive_path(target) && !target.contains("${") && quicker_program(target, false))
@@ -87,13 +94,13 @@ pub(crate) fn legacy_id(action: &ActionSpec) -> Option<uuid::Uuid> {
     {
         return None;
     }
-    run_action_id(&entry.command.args)
-}
-
-fn run_action_id(args: &[String]) -> Option<uuid::Uuid> {
-    let [arg] = args else {
+    let [arg] = entry.command.args.as_slice() else {
         return None;
     };
+    action_uri(arg)
+}
+
+fn action_uri(arg: &str) -> Option<uuid::Uuid> {
     let id = arg.strip_prefix("quicker:runaction:")?;
     if id.len() != 36 {
         return None;
@@ -156,6 +163,7 @@ mod tests {
         ] {
             let action = ActionSpec::Command(command(program));
             assert!(direct_quicker_call(&action));
+            assert!(opens_quicker(&action));
             assert!(!calls_quicker(&action));
         }
         for (provider, program) in [
@@ -168,6 +176,7 @@ mod tests {
                 disabled_reason: Some("已停用".into()),
             });
             assert!(direct_quicker_call(&action));
+            assert_eq!(opens_quicker(&action), provider == "其他工具");
             assert!(!calls_quicker(&action));
             assert_eq!(legacy_id(&action), None);
         }
@@ -177,6 +186,29 @@ mod tests {
         assert!(!direct_quicker_call(&ActionSpec::Plugin(
             PluginActionRef::eaclip(Verb::ClipToggle)
         )));
+    }
+
+    #[test]
+    fn parameterized_action_uri_never_authorizes_replacement() {
+        let mut starter = command(if cfg!(windows) {
+            r"C:\Synthetic\QuickerStarter.exe"
+        } else {
+            "/synthetic/QuickerStarter.exe"
+        });
+        starter
+            .args
+            .push("quicker:runaction:00000000-0000-0000-0000-000000000001?value".into());
+        let program = ActionSpec::Command(starter.clone());
+        assert!(calls_quicker(&program));
+        let declared = ActionSpec::External(ExternalAction {
+            provider: "Quicker".into(),
+            command: starter,
+            disabled_reason: None,
+        });
+        for action in [program, declared] {
+            assert!(opens_quicker(&action));
+            assert_eq!(legacy_id(&action), None);
+        }
     }
 
     #[test]
