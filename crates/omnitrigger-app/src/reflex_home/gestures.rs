@@ -1,7 +1,7 @@
 //! 手势试画只比较形状，不注册键鼠组合，不提交动作。
 use super::*;
 use crate::gesture_editor::{review_icon, GestureDraft, PadInput};
-use omnitrigger_core::{GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN};
+use omnitrigger_core::{GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN, GESTURE_DUPLICATE};
 
 #[cfg(test)]
 mod replacement_tests;
@@ -105,6 +105,64 @@ fn replacement(
     })
 }
 
+fn additional(
+    config: &std::path::Path,
+    live: &[Binding],
+    id: u64,
+    drawn: GestureShape,
+) -> Result<Request, String> {
+    let mut request = replacement(config, live, id, drawn)?;
+    let source = live
+        .iter()
+        .find(|b| b.spec.id == id)
+        .and_then(shape)
+        .ok_or("原手势已变化，请刷新后再试。")?;
+    // 按注册时的模板判重。实际绘制的宽高补偿不应用于合并配置。
+    if source.similarity(&drawn) >= GESTURE_DUPLICATE {
+        return Err("这笔与原画法很接近。可直接使用原手势，或选择「替换原画法」。".into());
+    }
+    let change = request
+        .changes
+        .first_mut()
+        .and_then(|v| v.as_object_mut())
+        .ok_or("无法读取手势配置。")?;
+    change.remove("id");
+    request.title = format!("为操作 #{id} 增加画法，保留原手势");
+    Ok(request)
+}
+
+/// 确认新增时，展示除编号和形状外完全相同的已有绑定。重新打开方案也能对照。
+pub(super) fn retained_strokes(preview: &Preview, added: &Binding) -> Option<Div> {
+    if preview.undo || preview.ids.len() != 1 || !enabled(added) {
+        return None;
+    }
+    let mut candidate = added.clone();
+    let mut row = div().flex().items_center().gap(px(8.));
+    let mut count = 0;
+    for old in &preview.next {
+        let Some(original) = shape(old) else { continue };
+        if old.spec.id == added.spec.id {
+            continue;
+        }
+        candidate.spec.id = old.spec.id;
+        if let Activation::Gesture { shape, .. } = &mut candidate.spec.activation {
+            *shape = original;
+        }
+        if &candidate == old {
+            count += 1;
+            if count <= 3 {
+                row = row.child(review_icon(original, 38., rgb(theme::ACCENT).into()));
+            }
+        }
+    }
+    (count > 0).then(|| {
+        row.child(detail_line(
+            format!("原有 {count} 种画法保留，新增后分别编辑。"),
+            theme::TEXT_MUTED,
+        ))
+    })
+}
+
 // 低级 Hook 先于 GPUI 收到鼠标事件。已有的单左键绑定可能在画板收到按下前触发。
 fn needs_pause(listener: Listener, bindings: &[Binding]) -> bool {
     if matches!(
@@ -156,11 +214,27 @@ impl Workspace {
         pad.shape
     }
 
+    fn keep_stroke(&mut self, drawn: GestureShape, keep: bool, cx: &mut Context<Self>) {
+        if self.replacement_stroke() != Some(drawn) {
+            return;
+        }
+        if let Some(pad) = &mut self.home.practice {
+            pad.keep_original = keep;
+            pad.issue = None;
+            cx.notify();
+        }
+    }
+
     fn stage_stroke(&mut self, id: u64, drawn: GestureShape, cx: &mut Context<Self>) {
         if self.replacement_stroke() != Some(drawn) {
             return;
         }
-        let request = replacement(&settings::path(), self.triggers.bindings(), id, drawn);
+        let build = if self.home.practice.as_ref().is_some_and(|p| p.keep_original) {
+            additional
+        } else {
+            replacement
+        };
+        let request = build(&settings::path(), self.triggers.bindings(), id, drawn);
         match request {
             Ok(request) => self.stage_home(request, cx),
             Err(reason) => {
@@ -181,18 +255,30 @@ impl Workspace {
     ) -> gpui::Stateful<Div> {
         let id = item.spec.id;
         let changed = shape(item) != Some(drawn);
+        let keep = self.home.practice.as_ref().is_some_and(|p| p.keep_original);
         small(button(
             ("home-use-stroke", id),
-            if changed {
-                "改用这笔"
-            } else {
+            if !changed {
                 "轨迹相同"
+            } else if keep {
+                "添加这笔"
+            } else {
+                "改用这笔"
             },
             Tone::Secondary,
             changed,
         ))
         .when(changed, |el| {
-            el.on_click(cx.listener(move |this, _, _, cx| this.stage_stroke(id, drawn, cx)))
+            el.on_click(cx.listener(move |this, _, _, cx| {
+                if this
+                    .home
+                    .practice
+                    .as_ref()
+                    .is_some_and(|p| p.keep_original == keep)
+                {
+                    this.stage_stroke(id, drawn, cx);
+                }
+            }))
         })
     }
 
@@ -319,9 +405,12 @@ impl Workspace {
                 theme::RECORD,
             ));
         }
+        let editable = self.replacement_stroke();
         let hint = if self.home.draft.is_some() {
             "只按住左键试画。画板只比较本方案中启用的轨迹，不检查应用范围或执行动作。"
-        } else if self.replacement_stroke().is_some() {
+        } else if editable.is_some() && pad.keep_original {
+            "选「添加这笔」保留原手势。新画法沿用原按键、范围和动作，保存后两条可分别编辑。"
+        } else if editable.is_some() {
             "在下方选择「改用这笔」，核对新旧轨迹后确认。鼠标键、范围和动作保持不变。"
         } else {
             "按住左键试画，松开后可调整已保存的手势。这里只比较形状，不执行动作。"
@@ -334,6 +423,21 @@ impl Workspace {
                 .gap(px(8.))
                 .child(detail_line(hint, theme::TEXT_SOFT))
                 .child(pad.review_pad(cx))
+                .when_some(editable, |el, drawn| {
+                    let mut options = theme::segments();
+                    for (keep, text) in [(false, "替换原画法"), (true, "保留两种")] {
+                        let active = keep == pad.keep_original;
+                        options = options.child(
+                            theme::segment(("practice-mode", usize::from(keep)), text, active)
+                                .when(!active, |option| {
+                                    option.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.keep_stroke(drawn, keep, cx);
+                                    }))
+                                }),
+                        );
+                    }
+                    el.child(div().flex().child(options))
+                })
                 .child(match &pad.issue {
                     Some(reason) => detail_line(reason.clone(), theme::RECORD),
                     None => detail_line(self.feedback(pad, matches), theme::ACCENT),

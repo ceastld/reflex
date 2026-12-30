@@ -255,7 +255,7 @@ impl Workspace {
                     (true, Some([a, b])) => {
                         let label = |id| {
                             self.binding(id).map_or_else(
-                                || format!("#{id}"),
+                                || "这笔新画法".to_owned(),
                                 |item| format!("「{}」#{id}", item.message),
                             )
                         };
@@ -551,6 +551,8 @@ impl Workspace {
                 .child(detail_line(describe(item), theme::TEXT_SOFT));
             if let (Some(before), Some(_)) = (old, new) {
                 row = row.child(gestures::previous(before, item));
+            } else if old.is_none() {
+                row = row.children(gestures::retained_strokes(preview, item));
             }
             let mut show_action = matches!(
                 item.action,

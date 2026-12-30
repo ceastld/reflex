@@ -53,6 +53,8 @@ pub(crate) struct GestureDraft {
     pub(crate) shape: Option<GestureShape>,
     /// 只关联画板上的这一笔，重画或关闭画板后失效。
     pub(crate) issue: Option<String>,
+    /// 试画时保留原绑定，另外提出一条新手势。关闭画板即重置。
+    pub(crate) keep_original: bool,
     trace: Option<GestureTrace>,
     /// 相对绘制面板左上角的轨迹点；面板随布局移动或滚动时轨迹跟随。
     trail: Vec<Point<Pixels>>,

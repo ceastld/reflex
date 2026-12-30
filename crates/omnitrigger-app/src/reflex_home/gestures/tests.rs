@@ -200,6 +200,12 @@ fn isolated_gesture_review() {
                     assert!(conflict.contains("复制") && conflict.contains("粘贴"));
                     assert_eq!(v.replacement_stroke(), Some(stroke));
                     assert!(v.home.draft.is_none() && !pending.exists());
+                    v.keep_stroke(stroke, true, cx);
+                    v.stage_stroke(preview.ids[0], stroke, cx);
+                    let conflict = v.home.practice.as_ref().unwrap().issue.as_deref().unwrap();
+                    assert!(conflict.contains("这笔新画法") && conflict.contains("粘贴"));
+                    assert!(v.home.draft.is_none() && !pending.exists());
+                    v.keep_stroke(stroke, false, cx);
                     v.review_gesture_input(start, cx);
                     v.review_gesture_input(end, cx);
                     assert!(v.practice_matches().is_empty());
@@ -229,6 +235,57 @@ fn isolated_gesture_review() {
                     assert_eq!(shape(v.binding(preview.ids[0]).unwrap()), Some(right()));
                     assert_eq!(v.home.input.read(cx).text_ref(), "未提交的需求");
                     assert!(v.home.has_undo && !pending.exists());
+                    v.home.draft = reflex::pending(&path, true).unwrap();
+                    v.confirm_home(cx).unwrap();
+                    assert_eq!(v.triggers.bindings(), preview.next);
+                    assert_eq!(v.home.input.read(cx).text_ref(), "未提交的需求");
+                    // 给横段为竖段两倍的退格新增等长画法，原绑定必须保留。
+                    v.toggle_practice(cx);
+                    draw_corner(v, 100., cx);
+                    let stroke = v.replacement_stroke().unwrap();
+                    v.keep_stroke(stroke, true, cx);
+                    assert!(v.home.practice.as_ref().unwrap().keep_original);
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |v, _, cx| {
+                    let source = preview.ids[2];
+                    let stroke = v.replacement_stroke().unwrap();
+                    v.stage_stroke(source, stroke, cx);
+                    let draft = v.home.draft.as_ref().unwrap();
+                    assert_eq!(draft.ids.len(), 1);
+                    let added = draft.after(draft.ids[0]).unwrap();
+                    assert_ne!(added.spec.id, source);
+                    assert_eq!(draft.after(source), preview.after(source));
+                    assert_eq!(shape(added), Some(stroke));
+                    assert!(retained_strokes(draft, added).is_some());
+                    assert_eq!(v.triggers.bindings(), preview.next);
+                    assert_eq!(settings::load_from(&path).unwrap(), preview.next);
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |v, _, cx| {
+                    let added = v.home.draft.as_ref().unwrap().ids[0];
+                    v.confirm_home(cx).unwrap();
+                    v.toggle_practice(cx);
+                    assert!(!v.home.practice.as_ref().unwrap().keep_original);
+                    for (width, id) in [(100., added), (200., preview.ids[2])] {
+                        draw_corner(v, width, cx);
+                        assert_eq!(v.practice_matches(), [(id, 1000)]);
+                    }
+                    draw_corner(v, 140., cx);
+                    let matches = v.practice_matches();
+                    assert_eq!(matches.len(), 2);
+                    let keys = matches
+                        .iter()
+                        .map(|&(id, _)| v.binding(id).map(|b| &b.action));
+                    assert_eq!(
+                        crate::gesture_choice::shared_shortcut(keys).unwrap().keys,
+                        [8]
+                    );
+                    v.toggle_practice(cx);
                     v.home.draft = reflex::pending(&path, true).unwrap();
                     v.confirm_home(cx).unwrap();
                     assert_eq!(v.triggers.bindings(), preview.next);
@@ -273,6 +330,16 @@ fn isolated_gesture_review() {
             cx.quit();
         });
     recv.recv().unwrap();
+}
+
+fn draw_corner(v: &mut Workspace, width: f32, cx: &mut Context<Workspace>) {
+    for input in [
+        PadInput::Start(point(px(width), px(100.)), 1.),
+        PadInput::Move(point(px(0.), px(100.)), 1.),
+        PadInput::End(Some((point(px(0.), px(0.)), 1.))),
+    ] {
+        v.review_gesture_input(input, cx);
+    }
 }
 
 fn right() -> GestureShape {

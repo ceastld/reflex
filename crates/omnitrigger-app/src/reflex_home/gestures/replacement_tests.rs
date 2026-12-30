@@ -78,3 +78,70 @@ fn disabled_non_gesture_duplicate_and_stale_changes_leave_no_proposal() {
     assert!(!reflex::has_pending(&config).unwrap());
     assert_eq!(fs::read_to_string(config).unwrap(), changed);
 }
+
+#[test]
+fn adding_a_stroke_keeps_the_original_and_undo_removes_only_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, live) = fixture(&dir);
+    let drawn = GestureShape::from_polyline(&[(0, 0), (100, 0)]).unwrap();
+    let request = additional(&config, &live, 7, drawn).unwrap();
+    assert!(request.base.is_some() && request.changes[0].get("id").is_none());
+    let preview = reflex::stage(&config, request, true).unwrap();
+    assert_eq!(preview.ids, [11]);
+    assert!(settings::same_bindings(
+        &live,
+        &settings::load_from(&config).unwrap()
+    ));
+
+    // 除编号与形状外，前缀、鼠标键、场景和应用集合引用、快捷键时序均须保留。
+    let mut expected = live.clone();
+    let mut copy = live[0].clone();
+    copy.spec.id = 11;
+    let Activation::Gesture { shape, .. } = &mut copy.spec.activation else {
+        panic!("夹具应为手势");
+    };
+    *shape = drawn;
+    expected.push(copy);
+    assert!(settings::same_bindings(&expected, &preview.next));
+    assert!(preview.commit(&config, &live).unwrap().is_none());
+    let saved = settings::load_from(&config).unwrap();
+    assert!(settings::same_bindings(&expected, &saved));
+    let undo = reflex::pending(&config, true).unwrap().unwrap();
+    assert_eq!(undo.ids, [11]);
+    assert!(undo.commit(&config, &saved).unwrap().is_none());
+    assert!(settings::same_bindings(
+        &live,
+        &settings::load_from(&config).unwrap()
+    ));
+}
+
+#[test]
+fn additional_strokes_reject_near_duplicates_conflicts_and_stale_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, live) = fixture(&dir);
+    let old = shape(&live[0]).unwrap();
+    let near = GestureShape::from_polyline(&[(0, 100), (4, 0)]).unwrap();
+    assert_ne!(old, near);
+    assert!(old.similarity(&near) >= omnitrigger_core::GESTURE_DUPLICATE);
+    for drawn in [old, near] {
+        assert!(additional(&config, &live, 7, drawn).is_err());
+    }
+    for other in &live[1..=2] {
+        let request = additional(&config, &live, 7, shape(other).unwrap()).unwrap();
+        let error = reflex::stage(&config, request, true).unwrap_err();
+        assert_eq!(error.conflict, Some([other.spec.id, 11]));
+    }
+    let drawn = GestureShape::from_polyline(&[(0, 0), (100, 0)]).unwrap();
+    for id in [9, 10] {
+        assert!(additional(&config, &live, id, drawn).is_err());
+    }
+    let stale = additional(&config, &live, 7, drawn).unwrap();
+    let changed = fs::read_to_string(&config)
+        .unwrap()
+        .replace("浏览器复制", "新提示");
+    fs::write(&config, &changed).unwrap();
+    assert!(additional(&config, &live, 7, drawn).is_err());
+    assert!(reflex::stage(&config, stale, true).is_err());
+    assert!(!reflex::has_pending(&config).unwrap());
+    assert_eq!(fs::read_to_string(config).unwrap(), changed);
+}
