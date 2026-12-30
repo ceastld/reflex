@@ -908,6 +908,7 @@ struct Workspace {
     wheel_window: Option<WindowHandle<RadialWheel>>,
     wheel_registered: Option<isize>,
     wheel_generation: u64,
+    wheel_layout_revision: u64,
     wheel_active: Option<String>,
     active_wheel: Option<wheel_workspace::ActiveWheel>,
     wheel_target: Option<omnitrigger_windows::ShortcutTarget>,
@@ -1454,6 +1455,7 @@ impl Workspace {
             wheel_window: None,
             wheel_registered: None,
             wheel_generation: 0,
+            wheel_layout_revision: 0,
             wheel_active: None,
             active_wheel: None,
             wheel_target: None,
@@ -3212,6 +3214,11 @@ impl Workspace {
             quick_search::Destination::Wheel(id) => {
                 self.open_page(Page::Wheels, cx);
                 self.switch_wheel(id, cx);
+            }
+            quick_search::Destination::ChromeWheel { source, requested } => {
+                if let Err(reason) = self.open_chrome_wheel(&source, &requested, cx) {
+                    self.show_toast(Vec::new(), reason, HitSource::Search, cx);
+                }
             }
             quick_search::Destination::WheelSlot { key, label, .. } => {
                 self.open_page(Page::Wheels, cx);

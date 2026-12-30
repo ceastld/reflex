@@ -11,6 +11,7 @@ use super::{
 pub(super) enum Scope {
     Triggers(Option<FacetValue>),
     Wheels,
+    ChromeWheel,
     WheelSlots,
     Presets,
     Settings,
@@ -135,7 +136,9 @@ pub(super) fn scoped_query(query: &str) -> Option<(Scope, &str)> {
         return Some((scope, term));
     }
     match parse_scope(query)? {
-        scope @ (Scope::Triggers(Some(_)) | Scope::Bookmarks) => Some((scope, "")),
+        scope @ (Scope::Triggers(Some(_)) | Scope::Bookmarks | Scope::ChromeWheel) => {
+            Some((scope, ""))
+        }
         _ => None,
     }
 }
@@ -231,6 +234,13 @@ pub(super) fn parse_scope(prefix: &str) -> Option<Scope> {
             _ => narrow_ascii_graphic(character).to_ascii_lowercase(),
         })
         .collect();
+    let body = prefix.strip_prefix("配置").unwrap_or(&prefix).trim_start();
+    if let Some(suffix) = body.strip_prefix("chrome") {
+        let kind = suffix.trim_start();
+        if kind == "轮盘" || (kind == "wheel" && kind.len() < suffix.len()) {
+            return Some(Scope::ChromeWheel);
+        }
+    }
     let scope = match prefix.as_str() {
         "触发器" | "trigger" | "triggers" => Scope::Triggers(None),
         "已启用触发器" | "enabled triggers" => {

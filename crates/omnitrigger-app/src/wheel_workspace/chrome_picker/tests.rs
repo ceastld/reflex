@@ -11,21 +11,163 @@ impl Workspace {
     ) {
         assert!(!self.test_data && !self.browser_connector_ui.installed());
         let mut picker = Picker::new(wheel, None, CHROME.into(), false);
-        for index in [12, 13] {
+        for index in 12..picker.choices().len() {
             assert!(self
                 .can_choose_chrome_action(&picker.choices()[index])
                 .is_ok());
+            self.eaclip_changing = true;
+            assert!(self
+                .can_choose_chrome_action(&picker.choices()[index])
+                .is_err());
+            self.eaclip_changing = false;
             self.test_data = true;
             assert!(self
                 .can_choose_chrome_action(&picker.choices()[index])
                 .is_err());
             self.test_data = false;
-            picker.toggle(index);
+            if index < 14 {
+                picker.toggle(index);
+            }
         }
         let extra = history_additions(wheel);
         let slots = picker.slots().unwrap();
         assert_eq!(slots[picker.original().len()..], extra);
         drop(self.render_chrome_picker(&Rc::new(picker), 340., cx));
+        #[cfg(windows)]
+        self.check_chrome_search_entry(wheel, cx);
+    }
+
+    /// 复用 isolated_extension_ui 的隐藏工作区。只在内存中构造两个目标轮盘。
+    #[cfg(windows)]
+    fn check_chrome_search_entry(&mut self, wheel: &WheelDefinition, cx: &mut Context<Self>) {
+        use crate::{settings, Page};
+        assert!(!self.listen && self.backend.is_none());
+        let path = settings::path();
+        assert!(path.starts_with(std::env::temp_dir()));
+        let before = self.wheels.clone();
+        let bindings = self.triggers.bindings().to_vec();
+        let runs = self.manual_run_count;
+        let page = self.page;
+        let error = self.error.take();
+        let selected = self.wheel_selected.clone();
+        let scope = self.wheel_scope.clone();
+        let cell = self.wheel_cell;
+        let slot = self.wheel_slot_selected;
+        let name = self.wheel_name.read(cx).text();
+        let label = self.wheel_slot_label.read(cx).text();
+        let copy_target = self.wheel_copy_target.read(cx).text();
+        let shortcut = self.wheel_slot_shortcut.read(cx).text();
+
+        let mut first = wheel.clone();
+        first.remove_application_layout(CHROME).unwrap();
+        first.id = "chrome-new-layout".into();
+        first.name = "未配置 Chrome".into();
+        let mut existing = wheel.clone();
+        let app = existing
+            .app_overrides
+            .iter_mut()
+            .find(|app| app.process.eq_ignore_ascii_case(CHROME))
+            .unwrap();
+        let process = app.process.clone();
+        let occupied = &mut app.slots[0];
+        let position = occupied.position.unwrap();
+        occupied.label = "自定义名称".into();
+        occupied.action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::FileMenu));
+        let stale = ChromeTarget::from_workspace(&existing, self);
+        self.wheels.wheels = vec![first, existing];
+        let source = self.wheels.clone();
+        let mut replaced = source.clone();
+        replaced.wheels[1].app_overrides[0].slots[0].action = ActionSpec::Notification;
+        self.replace_wheels(replaced, cx);
+        let requested = common_request("wjcd、jtb").unwrap();
+        assert!(self.open_chrome_wheel(&stale, &requested, cx).is_err());
+        assert!(self.chrome_picker.is_none());
+        self.replace_wheels(source.clone(), cx);
+        let fresh = ChromeTarget::from_workspace(&source.wheels[0], self);
+        let current = ChromeTarget::from_workspace(&source.wheels[1], self);
+        self.select_wheel(fresh.id.clone(), cx);
+        self.page = Page::Actions;
+
+        // 列表生成后改名，旧结果不能切页或打开另一个目标。
+        self.wheels.wheels[1].name.push('改');
+        assert!(self.open_chrome_wheel(&current, &requested, cx).is_err());
+        assert_eq!(self.page, Page::Actions);
+        assert!(self.chrome_picker.is_none());
+        self.wheels = source.clone();
+        self.open_chrome_wheel(&current, &requested, cx).unwrap();
+        assert_eq!(self.page, Page::Wheels);
+        assert_eq!(self.wheel_selected.as_ref(), Some(&current.id));
+        assert_eq!(self.wheel_scope, Some(WheelScope::App(process)));
+        let shown = self.chrome_picker.clone().unwrap();
+        assert!(shown.has_layout());
+        assert_eq!(shown.count(), 1);
+        let preview = shown.slots().unwrap();
+        assert!(preview.starts_with(shown.original()));
+        assert_choices(&shown, &preview[shown.original().len()..], &[13]);
+        drop(self.render_chrome_picker(&shown, 340., cx));
+        assert!(self.open_chrome_wheel(&fresh, &requested, cx).is_err());
+        assert!(self.picker_shown(&shown));
+
+        // 挑选期间原轮盘有变化，保存必须保留新内容并让用户重新核对。
+        self.wheels.wheels[1].slots[0].label = "外部更改".into();
+        let changed = self.wheels.clone();
+        self.save_chrome_picker(&shown, cx);
+        assert_eq!(self.error.as_deref(), Some(CHANGED));
+        assert!(self.picker_shown(&shown));
+        assert_eq!(self.wheels, changed);
+        self.wheels = source.clone();
+        self.open_page(Page::Actions, cx);
+        assert!(self.chrome_picker.is_none());
+        self.save_chrome_picker(&shown, cx);
+        assert_eq!(self.wheels, source);
+
+        // 快搜换轮盘时不能顺带保存或抛弃当前格子的名称。
+        let edited = (position.ring, position.sector);
+        self.open_page(Page::Wheels, cx);
+        self.select_wheel_cell(edited, cx);
+        assert_eq!(self.wheel_slot_label.read(cx).text_ref(), "自定义名称");
+        self.wheel_slot_label
+            .update(cx, |input, cx| input.set_text("编辑中", cx));
+        assert!(self.open_chrome_wheel(&fresh, &requested, cx).is_err());
+        assert_eq!(self.wheel_selected.as_ref(), Some(&current.id));
+        assert_eq!(self.wheel_cell, Some(edited));
+        assert_eq!(self.wheel_slot_label.read(cx).text_ref(), "编辑中");
+        assert!(self.chrome_picker.is_none());
+        assert_eq!(self.wheels, source);
+        self.select_wheel(current.id.clone(), cx);
+
+        // 新布局只勾选用户点名的两项。关闭后即使保存回调迟到，也不能落盘。
+        self.open_chrome_wheel(&fresh, &requested, cx).unwrap();
+        assert_eq!(self.wheel_selected.as_ref(), Some(&fresh.id));
+        assert!(self.wheel_scope.is_none());
+        let opened = self.chrome_picker.clone().unwrap();
+        assert!(!opened.has_layout());
+        assert_choices(&opened, &opened.slots().unwrap(), &[12, 13]);
+        drop(self.render_chrome_picker(&opened, 340., cx));
+        self.open_page(Page::Actions, cx);
+        self.save_chrome_picker(&opened, cx);
+        assert!(self.chrome_picker.is_none());
+        assert_eq!(self.wheels, source);
+        assert_eq!(Wheels::load(&path).unwrap(), before);
+        assert_eq!(self.triggers.bindings(), bindings.as_slice());
+        assert_eq!(self.manual_run_count, runs);
+        assert!(!self.executor.is_plugin_running(crate::eaclip::ID));
+
+        self.wheels = before;
+        self.page = page;
+        self.error = error;
+        self.wheel_selected = selected;
+        self.wheel_scope = scope;
+        self.wheel_cell = cell;
+        self.wheel_slot_selected = slot;
+        self.wheel_name
+            .update(cx, |input, cx| input.set_text(name, cx));
+        self.wheel_slot_label
+            .update(cx, |input, cx| input.set_text(label, cx));
+        self.wheel_copy_target
+            .update(cx, |input, cx| input.set_text(copy_target, cx));
+        self.wheel_slot_shortcut
+            .update(cx, |input, cx| input.set_text(shortcut, cx));
     }
 }
 
@@ -116,9 +258,12 @@ fn common_actions_display_after_navigation_and_keep_the_original_picker_indices(
         .iter()
         .flat_map(|(start, items)| *start..*start + items.len())
         .collect();
-    assert_eq!(order, [0, 1, 2, 3, 12, 13, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert_eq!(
+        order,
+        [0, 1, 2, 3, 12, 13, 14, 15, 16, 17, 18, 19, 4, 5, 6, 7, 8, 9, 10, 11]
+    );
     let (start, common) = groups[1];
-    assert_eq!(common.len(), 2);
+    assert_eq!(common.len(), 8);
     for (choice, verb) in common.iter().zip([Verb::FileMenu, Verb::ClipToggle]) {
         assert_eq!(
             choice.action,
@@ -144,6 +289,68 @@ fn common_actions_display_after_navigation_and_keep_the_original_picker_indices(
         Some(Verb::CollectPage)
     );
     assert_choices(&picker, &picker.slots().unwrap(), &[0, 1, 2, 3, 10, 12]);
+}
+
+#[test]
+fn all_twenty_actions_round_trip_in_the_preview_positions_and_reject_duplicates() {
+    let wheels = Wheels::default();
+    for separate in [false, true] {
+        let mut picker = Picker::new(&wheels.wheels[0], None, CHROME.into(), false);
+        picker.separate = separate;
+        assert_eq!(picker.count(), 4);
+        for index in 4..20 {
+            picker.toggle(index);
+        }
+        let preview = picker.slots().unwrap();
+        assert_eq!(preview.len(), 20);
+        for (slot, choice) in preview.iter().zip(picker.choices()) {
+            assert_eq!(
+                (&slot.action, slot.label.as_str()),
+                (&choice.action, choice.label)
+            );
+            let pos = slot.position.unwrap();
+            assert_eq!((pos.ring, pos.sector), (choice.ring, choice.sector));
+            assert_eq!(pos.sectors, if pos.ring == 0 { 4 } else { 8 });
+        }
+        let (proposal, id, process) = picker.proposal(&wheels, &[]).unwrap();
+        assert_eq!(process, CHROME);
+        let scratch = crate::wheels::tests::Scratch::new();
+        scratch.save(&proposal).unwrap();
+        let saved = Wheels::load(&scratch.bindings()).unwrap();
+        assert_eq!(saved, proposal);
+        let wheel = saved.wheels.iter().find(|w| w.id == id).unwrap();
+        assert_eq!(wheel.slots, wheels.wheels[0].slots);
+        assert_eq!(
+            wheel.override_for_process(Some(CHROME)).unwrap().slots,
+            preview
+        );
+        assert!(history_additions(wheel).is_empty());
+        let mut again = Picker::new(wheel, None, CHROME.into(), false);
+        for index in 0..20 {
+            again.toggle(index);
+        }
+        assert_eq!(again.count(), 0);
+    }
+}
+
+#[test]
+fn clipboard_actions_respect_scene_slots_and_do_not_replace_a_renamed_menu() {
+    let mut wheels = existing();
+    let slots = &mut wheels.wheels[0].app_overrides[1].slots;
+    slots[0].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::ClipboardMenu));
+    slots[3].action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::SearchClipboard));
+    let mut picker = Picker::new(&wheels.wheels[0], None, CHROME.into(), false);
+    assert_eq!(picker.reminder(&picker.choices()[15]), Some("已有"));
+    assert_eq!(picker.reminder(&picker.choices()[16]), Some("场景已有"));
+    for index in 12..20 {
+        picker.toggle(index);
+    }
+    let (mut proposed, _, _) = picker.proposal(&wheels, &[]).unwrap();
+    let added = proposed.wheels[0].app_overrides[1]
+        .slots
+        .split_off(picker.original().len());
+    assert_choices(&picker, &added, &[12, 13, 14, 16, 17, 18, 19]);
+    assert_eq!(proposed, wheels);
 }
 
 #[test]
@@ -285,7 +492,7 @@ fn search_site_follows_each_target_without_checking_or_repositioning_a_slot() {
     assert_eq!(shown.choices()[4].search_site(), Some(SearchSite::Google));
     let picker = Rc::make_mut(&mut picker);
     assert_eq!(picker.count(), 0);
-    assert_eq!(picker.choices().len(), 14);
+    assert_eq!(picker.choices().len(), 20);
     let choice = &picker.choices()[4];
     assert_eq!(choice.search_site(), Some(SearchSite::GoogleHk));
     assert_eq!((choice.ring, choice.sector), (1, 0));

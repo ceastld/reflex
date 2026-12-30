@@ -38,33 +38,46 @@ impl Choice {
     }
 }
 
-pub(super) fn history_choices() -> [Choice; 2] {
-    [
-        (
-            "文件菜单",
-            Verb::FileMenu,
-            3,
-            "打开日常 EaClip 的文件菜单。在 Chrome 中不附加资源管理器选区。",
-        ),
-        (
-            "剪贴板",
-            Verb::ClipToggle,
-            4,
-            "打开或收起日常 EaClip 的剪贴板历史。",
-        ),
-    ]
-    .map(|(label, verb, sector, hint)| Choice {
-        label,
+pub(super) const COMMON: &str = "EaClip 常用";
+
+pub(super) const COMMON_ACTIONS: [(Verb, u8); 8] = [
+    (Verb::FileMenu, 3),
+    (Verb::ClipToggle, 4),
+    (Verb::ClipShow, 5),
+    (Verb::ClipboardMenu, 6),
+    (Verb::SearchClipboard, 7),
+    (Verb::SearchToggle, 0),
+    (Verb::WindowMenu, 1),
+    (Verb::TextMenu, 2),
+];
+
+fn common(verb: Verb, sector: u8) -> Choice {
+    let hint = match verb {
+        Verb::FileMenu => "打开日常 EaClip 的文件菜单。在 Chrome 中不附加资源管理器选区。",
+        Verb::SearchToggle => "打开或收起 EaClip 聚合搜索，可查找剪贴板历史和收藏。",
+        _ => chrome_links::eaclip_hint(verb).expect("常用菜单和剪贴板动作有使用提示"),
+    };
+    Choice {
+        label: match verb {
+            Verb::ClipToggle => "剪贴板",
+            Verb::ClipShow => "打开剪贴板",
+            _ => verb.wheel_label(),
+        },
         action: ActionSpec::Plugin(PluginActionRef::eaclip(verb)),
-        group: "EaClip 常用",
+        group: COMMON,
         hint,
         ring: 2,
         sector,
-    })
+    }
+}
+
+// 首页补位只用这两项。其余常用动作需要在选择器里单独勾选。
+pub(super) fn history_choices() -> [Choice; 2] {
+    [COMMON_ACTIONS[0], COMMON_ACTIONS[1]].map(|(verb, sector)| common(verb, sector))
 }
 
 pub(super) fn choices() -> Vec<Choice> {
-    let mut choices = Vec::with_capacity(14);
+    let mut choices = Vec::with_capacity(20);
     // 先为整份目录分配固定方位，取消勾选不会使其余动作换位。
     let mut add = |label: &'static str, action, group: &'static str, hint: &'static str| {
         let index = choices.len() as u8;
@@ -129,7 +142,7 @@ pub(super) fn choices() -> Vec<Choice> {
             hint,
         );
     }
-    choices.extend(history_choices());
+    choices.extend(COMMON_ACTIONS.map(|(verb, sector)| common(verb, sector)));
     choices
 }
 
@@ -146,7 +159,7 @@ mod tests {
         let choices = choices();
         let starter = browser_slots();
         assert_eq!(starter.len(), 4);
-        assert_eq!(choices.len(), 14);
+        assert_eq!(choices.len(), 20);
         for (i, choice) in choices.iter().enumerate() {
             assert!(!choice.hint.is_empty());
             assert!(!choices[..i]
@@ -198,12 +211,18 @@ mod tests {
     }
 
     #[test]
-    fn history_choices_append_two_distinct_native_eaclip_actions() {
-        let history = history_choices();
-        assert_eq!(&choices()[12..], &history);
-        for (choice, (label, verb, sector)) in history.iter().zip([
+    fn common_choices_keep_home_pair_and_give_each_direct_action_its_own_direction() {
+        let choices = choices();
+        assert_eq!(&choices[12..14], &history_choices());
+        for (choice, (label, verb, sector)) in choices[12..].iter().zip([
             ("文件菜单", Verb::FileMenu, 3),
             ("剪贴板", Verb::ClipToggle, 4),
+            ("打开剪贴板", Verb::ClipShow, 5),
+            ("剪贴板菜单", Verb::ClipboardMenu, 6),
+            ("搜索剪贴板", Verb::SearchClipboard, 7),
+            ("聚合搜索", Verb::SearchToggle, 0),
+            ("窗口菜单", Verb::WindowMenu, 1),
+            ("文本菜单", Verb::TextMenu, 2),
         ]) {
             assert_eq!(choice.label, label);
             assert_eq!(choice.group, "EaClip 常用");
@@ -213,6 +232,12 @@ mod tests {
                 ActionSpec::Plugin(PluginActionRef::eaclip(verb))
             );
             assert_eq!(choice.page_collection(), None);
+            assert!(!chrome_links::uses_connector(&choice.action));
+            assert!(!chrome_links::needs_file_selection(&choice.action));
         }
+        assert!(choices[13].hint.contains("收起"));
+        assert!(choices[14].hint.contains("保持显示"));
+        assert!(choices[16].hint.contains("只查找剪贴板历史"));
+        assert!(choices[17].hint.contains("收藏"));
     }
 }

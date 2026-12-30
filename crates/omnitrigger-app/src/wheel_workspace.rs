@@ -1010,6 +1010,7 @@ impl Workspace {
         self.clear_wheel_trial();
         let changed = self.wheels != wheels;
         if changed {
+            self.wheel_layout_revision = self.wheel_layout_revision.wrapping_add(1);
             self.forget_wheel_undo();
         }
         self.chrome_picker = None;

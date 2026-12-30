@@ -1,4 +1,4 @@
-use super::{chrome_links, Choice, Picker, SearchSite, Verb, SCROLL};
+use super::{catalog::COMMON, chrome_links, Choice, Picker, SearchSite, Verb, SCROLL};
 use crate::{
     button, caption, icon, small, theme,
     wheel_workspace::{position_slots, view_geometry},
@@ -6,8 +6,6 @@ use crate::{
 };
 use gpui::{div, prelude::*, px, FontWeight};
 use std::rc::Rc;
-
-const COMMON: &str = "EaClip 常用";
 
 // 只调整显示顺序。勾选、事件和排位仍使用目录中的原始索引。
 pub(super) fn display_groups(choices: &[Choice]) -> Vec<(usize, &[Choice])> {
@@ -241,7 +239,7 @@ impl Workspace {
                 Some(setup.unwrap_or_else(|| {
                     caption(
                         common_error
-                            .unwrap_or_else(|| "直接使用日常 EaClip，无需浏览器连接器。".into()),
+                            .unwrap_or_else(|| "直连 EaClip，无需浏览器连接器。“剪贴板”可开关历史，“打开剪贴板”会保持显示。".into()),
                     )
                 }))
             } else {
@@ -324,6 +322,11 @@ impl Workspace {
         } else {
             "添加布局"
         };
+        let title = if picker.separate {
+            "Chrome 布局预览 · 独立新轮盘".to_owned()
+        } else {
+            format!("{} · Chrome 布局预览", picker.source.name)
+        };
         let mut preview = div()
             .flex_1()
             .min_w_0()
@@ -334,10 +337,16 @@ impl Workspace {
             .gap(px(12.))
             .child(
                 div()
+                    .max_w(px(stage))
+                    .truncate()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Chrome 布局预览"),
+                    .child(title),
             );
+        if !picker.separate {
+            let target = super::ChromeTarget::from_workspace(&picker.source, self);
+            preview = preview.child(caption(target.trigger_label()).max_w(px(stage)));
+        }
         if view.slots.is_empty() {
             preview = preview.child(caption("在右侧勾选要放入的动作。"));
         } else {

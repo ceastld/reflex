@@ -200,10 +200,10 @@ mod tests {
     fn history_uses_the_next_ring_without_moving_navigation_or_page_actions() {
         let catalog = choices();
         for (base, ring) in [(0, 0), (4, 1), (12, 2)] {
-            let mut selected = [false; 14];
+            let mut selected = vec![false; catalog.len()];
             selected[..base].fill(true);
             let original = arrange(&[], &catalog, &selected).unwrap();
-            selected[12..].fill(true);
+            selected[12..14].fill(true);
             let result = arrange(&[], &catalog, &selected).unwrap();
             assert_eq!(&result[..base], original.as_slice());
             assert_eq!(result[base].position, fixed(ring, 3, 8).position);
@@ -212,6 +212,29 @@ mod tests {
                 arrange(&original, &history_choices(), &[true; 2]).unwrap(),
                 result
             );
+        }
+    }
+
+    #[test]
+    fn eight_common_actions_fit_together_and_keep_their_directions_in_a_subset() {
+        let catalog = choices();
+        for (base, ring) in [(0, 0), (4, 1), (12, 2)] {
+            let mut selected = vec![false; catalog.len()];
+            selected[..base].fill(true);
+            selected[12..].fill(true);
+            let all = arrange(&[], &catalog, &selected).unwrap();
+            for (i, slot) in all[base..].iter().enumerate() {
+                assert_eq!(
+                    slot.position,
+                    fixed(ring, catalog[12 + i].sector, 8).position
+                );
+            }
+            selected[12..].fill(false);
+            selected[15] = true;
+            selected[16] = true;
+            let subset = arrange(&[], &catalog, &selected).unwrap();
+            assert_eq!(&subset[..base], &all[..base]);
+            assert_eq!(&subset[base..], &all[base + 3..base + 5]);
         }
     }
 

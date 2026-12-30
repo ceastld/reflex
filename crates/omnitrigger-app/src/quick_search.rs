@@ -425,6 +425,10 @@ pub(super) enum Destination {
     OpenWindow(OpenWindow),
     Trigger(u64),
     Wheel(String),
+    ChromeWheel {
+        source: crate::wheel_workspace::chrome_picker::ChromeTarget,
+        requested: Vec<crate::eaclip::Verb>,
+    },
     WheelSlot {
         key: WheelSlotKey,
         label: String,
@@ -529,7 +533,7 @@ impl SearchIndex {
                 .wheels
                 .wheels
                 .iter()
-                .map(SearchWheel::from_definition)
+                .map(|wheel| SearchWheel::from_workspace(wheel, workspace))
                 .collect()
         } else {
             Vec::new()
@@ -961,6 +965,7 @@ impl Results {
                 Scope::ExampleHistory => Self::Help(recent.examples.matching(term)),
                 Scope::Bookmarks => recent.bookmarks.results(term),
                 Scope::Triggers(filter) => search_triggers(triggers, query, term, filter),
+                Scope::ChromeWheel => Self::Destinations(wheels::chrome_destinations(wheels, term)),
                 Scope::Wheels => Self::Destinations(
                     matching_wheels(wheels, term)
                         .into_iter()
@@ -6324,7 +6329,19 @@ impl QuickSearch {
                 run_smoke::FIRST_ROW.set(bounds);
             })
         });
-        row.id(("quick-search-result", index))
+        // 编辑查询时，配置行按下的鼠标不能在原位置松开后执行新动作。
+        let id: gpui::ElementId = match &self.results {
+            Results::Destinations(items) => match items.get(index) {
+                Some(Destination::ChromeWheel { source, .. }) => gpui::SharedString::from(format!(
+                    "quick-chrome-{}-{index}-{}",
+                    self.input_revision, source.id
+                ))
+                .into(),
+                _ => ("quick-search-result", index).into(),
+            },
+            _ => ("quick-search-result", index).into(),
+        };
+        row.id(id)
             .h(px(height))
             .flex()
             .items_center()
@@ -7333,6 +7350,12 @@ impl QuickSearch {
                     Some((Scope::ApplicationHistory, "")) => "本次运行还没有从快速搜索打开的应用",
                     Some((Scope::RecentFilePreviews, "")) => "本次运行还没有预览过的文本文件",
                     Some((Scope::DirectFilePreview, _)) => "输入本地文本文件的完整路径",
+                    Some((Scope::ChromeWheel, _)) if self.index.wheels.is_empty() => {
+                        "没有可用轮盘，请到轮盘页检查配置"
+                    }
+                    Some((Scope::ChromeWheel, _)) => {
+                        "可输入 Chrome轮盘，或 Chrome轮盘: 文件菜单 剪贴板"
+                    }
                     _ => "未找到匹配项",
                 })
             }
@@ -7405,6 +7428,13 @@ impl QuickSearch {
                                         trigger.title.clone(),
                                         Some(trigger.detail.clone()),
                                     )
+                                }
+                                Destination::ChromeWheel { source, requested } => {
+                                    let duplicate = self.index.wheels.iter().any(|other| {
+                                        other.id != source.id && other.name == source.name
+                                    });
+                                    let (title, detail) = source.labels(requested, duplicate);
+                                    (Page::Wheels.icon(), title, Some(detail))
                                 }
                                 Destination::Wheel(id) => {
                                     let wheel =
@@ -7489,6 +7519,10 @@ impl QuickSearch {
                                                         .text_color(rgb(theme::TEXT_MUTED))
                                                         .when(
                                                             preview_destinations
+                                                                || matches!(
+                                                                    &destination,
+                                                                    Destination::ChromeWheel { .. }
+                                                                )
                                                                 || record_button.is_some(),
                                                             |detail_label| {
                                                                 detail_label.tooltip(
@@ -7507,6 +7541,7 @@ impl QuickSearch {
                                             Destination::TextHistoryQuery(_) => "Enter 查找",
                                             Destination::EaClipUnavailable { .. } => "暂不可用",
                                             Destination::RunAction { .. } => "Enter 运行",
+                                            Destination::ChromeWheel { .. } => "Enter 挑选",
                                             Destination::KnownFolder(_) => "Tab 查找 · Enter 打开",
                                             Destination::OpenWindow(_) => "Enter 切换",
                                             Destination::LocalFile { path, .. }

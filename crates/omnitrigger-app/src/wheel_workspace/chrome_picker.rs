@@ -1,5 +1,7 @@
 //! 只用固定的本地定义配置 Chrome。新轮盘不复制源轮盘的动作、应用或触发器。
 mod catalog;
+mod entry;
+pub(crate) use entry::{common_request, ChromeTarget};
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -270,7 +272,8 @@ impl Workspace {
         }
         let input = self.wheel_copy_target.read(cx).text_ref().trim().to_owned();
         let chrome = if input.is_empty() {
-            matches!(&self.wheel_scope, Some(WheelScope::App(process)) if process.eq_ignore_ascii_case(CHROME))
+            self.wheel_scope.is_none()
+                || matches!(&self.wheel_scope, Some(WheelScope::App(process)) if process.eq_ignore_ascii_case(CHROME))
         } else {
             crate::wheels::application_target(&input)
                 .is_ok_and(|target| target.eq_ignore_ascii_case(CHROME))

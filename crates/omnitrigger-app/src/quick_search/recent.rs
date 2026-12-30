@@ -316,9 +316,9 @@ impl RecentDestinations {
             Destination::TextHistoryQuery(_) => Destination::Page(Page::TextHistory),
             Destination::TriggerHistoryQuery(_) => Destination::Page(Page::History),
             Destination::ActionLibraryQuery(_) => Destination::Page(Page::Actions),
-            Destination::Wheel(_) | Destination::WheelSlot { .. } => {
-                Destination::Page(Page::Wheels)
-            }
+            Destination::Wheel(_)
+            | Destination::WheelSlot { .. }
+            | Destination::ChromeWheel { .. } => Destination::Page(Page::Wheels),
             Destination::Preset(_) => Destination::Page(Page::Presets),
             Destination::SettingsSection(_) => Destination::Page(Page::Settings),
             item => item.clone(),

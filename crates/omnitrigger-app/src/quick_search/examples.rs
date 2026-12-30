@@ -7980,6 +7980,16 @@ README"#,
         title: "直连 EaClip 文件菜单、剪贴板和收藏",
         query: "ea:",
     },
+    Example {
+        icon: Icon::Grid,
+        title: "给 Chrome 轮盘添加 EaClip 文件菜单和剪贴板",
+        query: "Chrome轮盘: 文件菜单 剪贴板",
+    },
+    Example {
+        icon: Icon::Grid,
+        title: "给 Chrome 轮盘添加剪贴板搜索和文本菜单",
+        query: "Chrome轮盘: ssjtb wbcd",
+    },
 ];
 
 pub(super) fn search_key(text: &str) -> String {
@@ -8050,6 +8060,9 @@ pub(super) fn example_help_query(query: &str) -> Option<String> {
     }
     if matches!(scope, Some((Scope::EaClip, _))) {
         return Some("? ea:".to_owned());
+    }
+    if matches!(scope, Some((Scope::ChromeWheel, _))) {
+        return Some("? Chrome轮盘:".to_owned());
     }
     let (name, _) = query.split_once([':', '：'])?;
     let keyword = tool_example_keyword(name)?;
@@ -9162,6 +9175,11 @@ mod tests {
         assert!(matching_examples("ea:")
             .iter()
             .any(|&i| EXAMPLES[i].query == "ea:"));
+        assert_eq!(
+            example_help_query("Chrome 轮盘").as_deref(),
+            Some("? Chrome轮盘:")
+        );
+        assert_eq!(matching_examples("Chrome轮盘:").len(), 2);
 
         let items = matching_examples("ｊｓｏｎ：　取值");
         assert!(EXAMPLES[items[0]].query.starts_with("JSON: 取值 "));
