@@ -132,3 +132,87 @@ fn runtime_rejects_other_uses_of_the_same_id_scenes_custom_commands_and_old_pack
     call.command.args.push("extra".into());
     assert!(project(&wheel).is_empty());
 }
+
+#[test]
+fn even_layouts_check_the_original_action_and_scope_without_adding_other_routes() {
+    let mut wheel = Wheels::default().wheels.remove(0);
+    let mut clip = menu();
+    clip.command.args[0] = format!("quicker:runaction:{}", uuid::Uuid::from_u128(42));
+    let mut unknown = menu();
+    unknown.command.args[0] = format!("quicker:runaction:{}", uuid::Uuid::from_u128(43));
+    wheel.slots = vec![
+        slot("文件菜单", ActionSpec::External(menu())),
+        slot("剪贴板", ActionSpec::External(clip)),
+        slot("设置菜单", ActionSpec::External(unknown)),
+    ];
+    wheel
+        .copy_layout_to_application(None, "Chrome.EXE")
+        .unwrap();
+    position_slots(&mut wheel.slots);
+    let key = |i| WheelSlotKey::new(&wheel, Some("chrome.exe"), i);
+    let (file, history, other) = (key(0), key(1), key(2));
+    let mapped = project(&wheel);
+    assert_eq!(mapped.len(), 5);
+    assert_eq!(mapped[&file].action, plugin(Verb::FileMenu));
+    assert_eq!(mapped[&history].action, plugin(Verb::ClipToggle));
+    assert!(!mapped.contains_key(&other));
+    assert_eq!(mapped[&file].position, None);
+    assert!(mapped[&WheelSlotKey::new(&wheel, None, 0)]
+        .position
+        .is_some());
+    let excluded = ExcludedApplications::new(vec!["chrome".into()]).unwrap();
+    assert!(wheel_local_actions(&wheel, &[binding(&wheel)], &excluded)
+        .keys()
+        .all(|k| k.application.is_none()));
+    let mut disabled = binding(&wheel);
+    disabled.enabled = false;
+    assert!(wheel_local_actions(&wheel, &[disabled], &ExcludedApplications::default()).is_empty());
+    let baseline = wheel.clone();
+    let mut extra = menu();
+    extra.command.args.push("extra".into());
+    let mut uri = menu();
+    uri.command.args[0] = format!("{}?x", uri.command.args[0].to_ascii_uppercase());
+    for shared in [
+        ActionSpec::External(menu()),
+        ActionSpec::External(extra),
+        ActionSpec::Command(menu().command),
+        ActionSpec::External(uri),
+    ] {
+        wheel.app_overrides[0].slots[2].action = shared;
+        let result = project(&wheel);
+        assert!(!result.contains_key(&file));
+        assert!(!result.contains_key(&WheelSlotKey::new(&wheel, None, 0)));
+        assert!(result.contains_key(&history));
+    }
+    wheel = baseline;
+    let slots = &mut wheel.app_overrides[0].slots;
+    let ActionSpec::External(call) = &mut slots[1].action else {
+        panic!()
+    };
+    call.command.args.push("extra".into());
+    slots[2].action = plugin(Verb::FileMenu);
+    assert!(project(&wheel).keys().all(|k| k.application.is_none()));
+}
+
+#[test]
+fn custom_clipboard_invocations_only_veto_the_shared_id_in_either_slot_order() {
+    let mut wheel = Wheels::default().wheels.remove(0);
+    let mut command = menu().command;
+    command.args[0].push_str("?data");
+    command.args.insert(0, "前置参数".into());
+    wheel.slots = vec![
+        slot("自定义", ActionSpec::Command(command.clone())),
+        slot("剪贴板", ActionSpec::External(menu())),
+    ];
+    assert!(project(&wheel).is_empty());
+    wheel.slots.reverse();
+    assert!(project(&wheel).is_empty());
+    command.program = r"C:\Synthetic Tools\another.exe".into();
+    wheel.slots[1].action = ActionSpec::Command(command);
+    let result = project(&wheel);
+    assert_eq!(result.len(), 1);
+    assert_eq!(
+        result[&WheelSlotKey::new(&wheel, None, 0)].action,
+        plugin(Verb::ClipToggle)
+    );
+}

@@ -111,6 +111,78 @@ fn projection_keeps_runtime_ids_and_blocks_the_same_click_and_prepaint_drag() {
 }
 
 #[test]
+fn even_layouts_keep_the_same_click_and_drag_targets_when_quicker_is_disabled() {
+    let (mut saved, bindings) = fixture();
+    for slots in [&mut saved.slots, &mut saved.app_overrides[0].slots] {
+        slots[1].label = "剪贴板".into();
+        slots[2].label = "未知动作".into();
+        for slot in slots {
+            slot.position = None;
+        }
+    }
+    saved.validate().unwrap();
+    let before = saved.clone();
+    let excluded = ExcludedApplications::default();
+    let mut ids = HashMap::new();
+    let mut triggers = TriggerService::new(bindings.to_vec(), SettingsFile);
+    for (process, layout) in [("notepad.exe", None), ("chrome.exe", Some("chrome.exe"))] {
+        let original = ActiveWheel::for_target(
+            &saved,
+            &CompiledScenes::default(),
+            Some(process),
+            TargetContext {
+                process: Some(process),
+                role: WindowRole::Application,
+            },
+            &mut ids,
+            &mut triggers,
+        )
+        .unwrap();
+        let mut active = original.clone();
+        let map = wheel_local_actions(&saved, &bindings, &excluded);
+        active.project_local(&saved, &ids, map, BLOCKED);
+        assert_eq!(active.runtime_ids, original.runtime_ids);
+        let mut expected = original.definition.clone();
+        for (index, verb, delta) in [
+            (0, Verb::FileMenu, (0, -120)),
+            (1, Verb::ClipToggle, (120, 0)),
+        ] {
+            let key = WheelSlotKey::new(&saved, layout, index);
+            let id = ids[&key];
+            let old = expected.slots[index].clone();
+            assert_eq!(old.position, None);
+            expected.slots[index].action =
+                ActionSpec::Plugin(crate::plugins::PluginActionRef::eaclip(verb));
+            for (wheel, slot) in [(&original, &old), (&active, &expected.slots[index])] {
+                let def = &wheel.definition;
+                let center = wheel_size(def) / 2.;
+                let point = (center + delta.0 as f32, center + delta.1 as f32);
+                let click = hit_slot_for_definition(point, def).unwrap();
+                let drag = drag_slot_for_definition((0, 0), delta, def, 8, 1.).unwrap();
+                assert_eq!((click, drag), (index, index));
+                assert_eq!(
+                    wheel.selection(click).unwrap(),
+                    (id, saved.name.clone(), slot.clone())
+                );
+            }
+            assert_eq!(active.local_source(id), Some(&(key, old)));
+        }
+        assert_eq!(active.definition, expected);
+        assert_eq!(active.selection(2), Err(BLOCKED));
+    }
+    assert_eq!(saved, before);
+    let wheels = Wheels {
+        wheels: vec![saved],
+    };
+    let summary = Summary::new(true, &wheels, &bindings, &excluded);
+    assert_eq!(
+        summary.replacements,
+        BTreeMap::from([("文件菜单", 2), ("剪贴板历史", 2)])
+    );
+    assert_eq!((summary.blocked, summary.already_disabled), (2, 2));
+}
+
+#[test]
 fn scene_at_the_same_position_cannot_borrow_the_ordinary_runtime_key() {
     let (mut saved, bindings) = fixture();
     let none = ExcludedApplications::default();
