@@ -1185,6 +1185,7 @@ impl Results {
                 Scope::DirectFilePreview => direct_file_preview_results(term),
                 Scope::RecentFilePreviews => recent.file_previews.results(term),
                 Scope::OpenWindows => open_windows.results(term),
+                Scope::EaClip => Self::Destinations(eaclip_shortcuts.list(actions, term)),
                 Scope::Actions => {
                     let mut entries = matching_actions(actions, term);
                     entries.insert(
@@ -3208,7 +3209,10 @@ impl QuickSearch {
     }
 
     fn refresh_eaclip_shortcuts(&mut self, cx: &App) -> bool {
-        if EaClipShortcuts::direct_query(self.input.read(cx).text_ref()).is_none() {
+        let query = self.input.read(cx).text_ref();
+        if EaClipShortcuts::direct_query(query).is_none()
+            && !matches!(scoped_query(query), Some((Scope::EaClip, _)))
+        {
             return false;
         }
         self.workspace.upgrade().is_some_and(|workspace| {
@@ -3252,11 +3256,12 @@ impl QuickSearch {
         self.refresh_eaclip_shortcuts(cx);
         self.refresh_results(&query, window, cx);
         // 改写别名可能得到完全相同的结果，不能沿用上次手选的同名项。
-        if self
-            .index
-            .eaclip_shortcuts
-            .protected_query(&query)
-            .is_some()
+        if matches!(scoped_query(&query), Some((Scope::EaClip, _)))
+            || self
+                .index
+                .eaclip_shortcuts
+                .protected_query(&query)
+                .is_some()
         {
             self.selected = 0;
         }

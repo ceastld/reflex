@@ -151,7 +151,17 @@ fn check_eaclip_cache(
         v.test_data = false;
         v.eaclip_changing = false;
         let broken = SearchIndex::from_workspace(v);
-        for query in ["JtB", "wjcd", "DKJTB", "jtbcd", "ckcd", "xzsc"] {
+        for query in [
+            "JtB",
+            "wjcd",
+            "DKJTB",
+            "jtbcd",
+            "ckcd",
+            "xzsc",
+            "jhss",
+            "ea:",
+            "ea:文件",
+        ] {
             assert!(matches!(broken.results(query), Results::Destinations(items)
                 if matches!(items.first(), Some(Destination::EaClipUnavailable { reason, .. })
                     if reason.contains("插件设置") && !reason.contains("private"))));
@@ -319,6 +329,13 @@ fn isolated_eaclip_search() {
                 ("sssc", Verb::SearchFavorites),
                 ("打开收藏", Verb::OpenFavorites),
                 ("DKSC", Verb::OpenFavorites),
+                ("独立剪贴板", Verb::ClipToggle),
+                ("文件菜", Verb::FileMenu),
+                ("SqCd", Verb::Bookmarks),
+                ("CkLb", Verb::ReopenList),
+                ("ea:", Verb::FileMenu),
+                ("EaClip：剪贴板", Verb::ClipToggle),
+                ("ea:菜单 文件", Verb::FileMenu),
             ] {
                 search.update(cx, |v, w, cx| v.fill_query(term.to_owned(), w, cx)).unwrap();
                 search.update(cx, |v, _, _| {
@@ -329,6 +346,18 @@ fn isolated_eaclip_search() {
                         "未将 {term} 的直连动作排在第一项");
                 }).unwrap();
             }
+            search.update(cx, |v, w, cx| v.fill_query("ea:", w, cx)).unwrap();
+            search.update(cx, |v, w, cx| {
+                let Results::Destinations(items) = &v.results else { panic!("ea:") };
+                assert_eq!(items.len(), 19);
+                for (item, verb) in items.iter().zip([Verb::FileMenu, Verb::ClipToggle, Verb::ClipboardMenu, Verb::SearchToggle]) {
+                    assert!(matches!(item, Destination::RunAction { action, .. }
+                        if **action == ActionSpec::Plugin(PluginActionRef::eaclip(verb))));
+                }
+                v.selected = 3;
+                v.fill_query("EACLiP：", w, cx);
+            }).unwrap();
+            search.update(cx, |v, _, _| assert_eq!(v.selected, 0)).unwrap();
             for (term, hint) in [
                 ("选中收藏", "不发送 Ctrl+C"),
                 ("复制选区收藏", "会改写剪贴板"),

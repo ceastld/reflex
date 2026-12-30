@@ -7975,6 +7975,11 @@ README"#,
         title: "查找搜索框里的快捷键",
         query: "搜索快捷键:",
     },
+    Example {
+        icon: Icon::Grid,
+        title: "直连 EaClip 文件菜单、剪贴板和收藏",
+        query: "ea:",
+    },
 ];
 
 pub(super) fn search_key(text: &str) -> String {
@@ -8042,6 +8047,9 @@ pub(super) fn example_help_query(query: &str) -> Option<String> {
     let scope = scoped_query(query);
     if matches!(scope, Some((Scope::DirectFilePreview, _))) {
         return Some("? 预览文件:".to_owned());
+    }
+    if matches!(scope, Some((Scope::EaClip, _))) {
+        return Some("? ea:".to_owned());
     }
     let (name, _) = query.split_once([':', '：'])?;
     let keyword = tool_example_keyword(name)?;
@@ -9147,6 +9155,13 @@ mod tests {
             Some("? CSV:")
         );
         assert_eq!(example_help_query("2**10"), None);
+        assert_eq!(
+            example_help_query("ＥａＣｌｉｐ：文件").as_deref(),
+            Some("? ea:")
+        );
+        assert!(matching_examples("ea:")
+            .iter()
+            .any(|&i| EXAMPLES[i].query == "ea:"));
 
         let items = matching_examples("ｊｓｏｎ：　取值");
         assert!(EXAMPLES[items[0]].query.starts_with("JSON: 取值 "));
