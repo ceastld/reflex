@@ -384,6 +384,8 @@ fn resample(points: &[(i32, i32)]) -> Option<[(i64, i64); GESTURE_SHAPE_POINTS]>
 pub struct GestureTrace {
     origin: (i32, i32),
     tip: (i32, i32),
+    // 采样间距内沿原线继续前进的末点，等下一次有效位移确认是否转弯。
+    corner: Option<(i32, i32)>,
     started: bool,
     points: [(i32, i32); TRACE_POINTS],
     len: usize,
@@ -397,6 +399,7 @@ impl GestureTrace {
         Self {
             origin,
             tip: origin,
+            corner: None,
             started: false,
             points,
             len: 1,
@@ -428,9 +431,27 @@ impl GestureTrace {
             self.started =
                 dx.abs() >= start || dy.abs() >= start || dx * dx + dy * dy >= start * start;
         }
-        let (dx, dy) = delta(self.points[self.len - 1]);
+        let last = self.points[self.len - 1];
+        let (dx, dy) = delta(last);
         if dx.abs() < self.spacing && dy.abs() < self.spacing {
+            if (dx, dy) == (0, 0) {
+                self.corner = None;
+            } else if self.len >= 2 {
+                // 只记前一段的直线延伸，不累计微小的来回抖动。
+                let (dot, cross) = turn(self.points[self.len - 2], last, position);
+                if dot > 0 && cross == 0 {
+                    self.corner = Some(position);
+                }
+            }
             return;
+        }
+        if let Some(corner) = self.corner.take() {
+            // 转向明显时把上一采样点推到真实拐角，避免短折线被斜切。
+            // 共线或直接回退时维持原采样，不增加缓冲点数。
+            let (dot, cross) = turn(last, corner, position);
+            if cross.abs() > dot.abs() {
+                self.points[self.len - 1] = corner;
+            }
         }
         if self.len == TRACE_POINTS {
             // 隔点抽稀并把间距加倍：形状保持，长轨迹的工作量与内存仍有界。
@@ -459,6 +480,14 @@ impl GestureTrace {
         }
         GestureShape::from_polyline(points)
     }
+}
+
+/// 相邻两段的点积与叉积。先限幅再相乘，即使跨越极端屏幕坐标也不会溢出。
+fn turn(a: (i32, i32), b: (i32, i32), c: (i32, i32)) -> (i64, i64) {
+    let delta = |x: i32, y: i32| clamp_delta(i64::from(x) - i64::from(y));
+    let (dx, dy) = (delta(b.0, a.0), delta(b.1, a.1));
+    let (u, v) = (delta(c.0, b.0), delta(c.1, b.1));
+    (dx * u + dy * v, dx * v - dy * u)
 }
 
 /// 松开时难以区分的候选：按相似度从高到低，至少两项。

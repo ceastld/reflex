@@ -14,6 +14,17 @@ const COPY: &[(i32, i32)] = &[
 const PASTE: &[(i32, i32)] = &[(0, 0), (50, 100), (100, 0)];
 const BACKSPACE: &[(i32, i32)] = &[(200, 100), (0, 100), (0, 0)];
 
+fn middle_engine(templates: [GestureShape; 3]) -> Engine {
+    let bindings = (1..).zip(templates).map(|(id, shape)| {
+        let activation = Activation::Gesture {
+            button: MIDDLE,
+            shape,
+        };
+        spec(id, &[], activation)
+    });
+    Engine::new(bindings.collect()).unwrap()
+}
+
 // 用两种采样间距核对形状得分和引擎分派。三个手势共享中键，松开时只能命中预期项。
 fn check(points: &[(i32, i32)], expected: &[u64]) {
     let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
@@ -30,14 +41,7 @@ fn check(points: &[(i32, i32)], expected: &[u64]) {
             "{points:?} {scores:?}"
         );
     }
-    let bindings = (1..).zip(templates).map(|(id, shape)| {
-        let activation = Activation::Gesture {
-            button: MIDDLE,
-            shape,
-        };
-        spec(id, &[], activation)
-    });
-    let mut engine = Engine::new(bindings.collect()).unwrap();
+    let mut engine = middle_engine(templates);
     engine.pointer_moved(points[0], 0);
     assert!(input(&mut engine, InputKind::Down(MIDDLE), 0).consume);
     for (i, pair) in points.windows(2).enumerate() {
@@ -50,6 +54,66 @@ fn check(points: &[(i32, i32)], expected: &[u64]) {
     assert!(up.consume && up.replay.is_empty());
     assert_eq!(up.triggered, expected, "{points:?} {scores:?}");
     assert_eq!(engine.take_gesture_choice(), None);
+}
+
+#[test]
+fn short_corner_survives_dense_and_sparse_packets_without_lowering_minimum_length() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    // 直接送入原始点，不补插值。拐点距离上一个采样点仅 2 px，最后一点来自松手。
+    let dense: Vec<_> = (0..23)
+        .rev()
+        .map(|x| (x, 10))
+        .chain((0..10).rev().map(|y| (0, y)))
+        .collect();
+    let sparse = [(2, 10), (0, 10), (0, 0)];
+    for (width, packets) in [
+        (23, dense.as_slice()),
+        (23, &sparse[..]),
+        (22, &sparse[..]),
+        (21, &sparse[..]),
+    ] {
+        let start = (width, 10);
+        let mut trace = GestureTrace::new(start);
+        let mut engine = middle_engine(templates);
+        engine.pointer_moved(start, 0);
+        let down = input(&mut engine, InputKind::Down(MIDDLE), 1);
+        assert!(down.consume && down.triggered.is_empty() && down.replay.is_empty());
+        for (i, &point) in packets.iter().enumerate() {
+            trace.push(point);
+            assert_eq!(
+                engine.pointer_moved(point, i as u64 + 2),
+                Decision::default()
+            );
+        }
+        let up = input(&mut engine, InputKind::Up(MIDDLE), packets.len() as u64 + 1);
+        assert!(up.consume && up.replay.is_empty());
+        if width >= 22 {
+            let full = GestureShape::from_polyline(&[start, (0, 10), (0, 0)]).unwrap();
+            assert!(full.similarity(&trace.shape().unwrap()) >= 999);
+            assert!(templates[2].match_score(&full) >= GESTURE_ACCEPT);
+            assert_eq!(up.triggered, [3]);
+        } else {
+            assert_eq!(trace.shape(), Err(GestureShapeError::TooShort));
+            assert!(up.triggered.is_empty());
+        }
+        assert_eq!(engine.take_gesture_choice(), None);
+        assert_eq!(
+            input(&mut engine, InputKind::Up(MIDDLE), 50),
+            Decision::default()
+        );
+    }
+}
+
+#[test]
+fn tiny_reversals_do_not_accumulate_extra_distance_at_a_corner() {
+    let mut trace = GestureTrace::new((21, 10));
+    trace.push((0, 10));
+    for _ in 0..50 {
+        trace.push((-2, 10));
+        trace.push((0, 10));
+    }
+    trace.push((0, 0));
+    assert_eq!(trace.shape(), Err(GestureShapeError::TooShort));
 }
 
 #[test]

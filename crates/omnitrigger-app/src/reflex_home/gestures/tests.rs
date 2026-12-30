@@ -114,10 +114,12 @@ fn isolated_gesture_review() {
                         let at = |[x, y]: [i32; 2]| point(px((x + 30) as f32), px((y + 20) as f32));
                         v.review_gesture_input(PadInput::Start(at(route[0]), 1.), cx);
                         assert!(v.practice_matches().is_empty());
-                        for &p in &route[1..] {
+                        // 快速划动的末点可能只有松手事件携带。
+                        let (&end, moves) = route[1..].split_last().unwrap();
+                        for &p in moves {
                             v.review_gesture_input(PadInput::Move(at(p), 1.), cx);
                         }
-                        v.review_gesture_input(PadInput::End, cx);
+                        v.review_gesture_input(PadInput::End(Some((at(end), 1.))), cx);
                         let matches = v.practice_matches();
                         assert_eq!(matches, [(*id, 1000)]);
                         assert!(v
@@ -137,14 +139,15 @@ fn isolated_gesture_review() {
                     assert!(v.home.practice.is_none());
                     v.toggle_practice(cx);
                     let start = PadInput::Start(point(px(0.), px(0.)), 1.);
+                    let release = PadInput::End(Some((point(px(0.), px(0.)), 1.)));
                     v.review_gesture_input(start, cx);
-                    v.review_gesture_input(PadInput::End, cx);
+                    v.review_gesture_input(release, cx);
                     assert!(v
                         .feedback(v.home.practice.as_ref().unwrap(), &[])
                         .contains("太短"));
                     v.review_gesture_input(start, cx);
                     v.reload_home(cx);
-                    v.review_gesture_input(PadInput::End, cx);
+                    v.review_gesture_input(release, cx);
                     assert!(v.home.practice.is_none());
                     v.toggle_practice(cx);
                     v.open_page(Page::Actions, cx);
@@ -161,10 +164,8 @@ fn isolated_gesture_review() {
                     v.triggers.replace_bindings(preview.next.clone());
                     v.toggle_practice(cx);
                     v.review_gesture_input(start, cx);
-                    for (x, y) in [(50., 100.), (100., 0.)] {
-                        v.review_gesture_input(PadInput::Move(point(px(x), px(y)), 1.), cx);
-                    }
-                    v.review_gesture_input(PadInput::End, cx);
+                    v.review_gesture_input(PadInput::Move(point(px(50.), px(100.)), 1.), cx);
+                    v.review_gesture_input(PadInput::End(Some((point(px(100.), px(0.)), 1.))), cx);
                     assert_eq!(v.practice_matches(), [(preview.ids[1], 1000)]);
                 })
                 .unwrap();

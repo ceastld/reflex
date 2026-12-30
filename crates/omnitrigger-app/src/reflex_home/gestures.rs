@@ -189,7 +189,7 @@ impl Workspace {
         if self.page != Page::Home {
             return;
         }
-        let input = if matches!(input, PadInput::Start(..) | PadInput::End)
+        let input = if matches!(input, PadInput::Start(..) | PadInput::End(_))
             && needs_pause(self.listener(), self.triggers.bindings())
         {
             PadInput::Cancel

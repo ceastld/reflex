@@ -21,7 +21,8 @@ const SHAPE_EXTENT: f32 = 96.;
 pub(crate) enum PadInput {
     Start(Point<Pixels>, f32),
     Move(Point<Pixels>, f32),
-    End,
+    // 在画板内抬起时带上最后坐标。画板外中断编辑时只结束已有笔迹。
+    End(Option<(Point<Pixels>, f32)>),
     Cancel,
 }
 
@@ -34,7 +35,7 @@ enum Pad {
 impl Pad {
     fn interrupted(self) -> PadInput {
         match self {
-            Self::Editor => PadInput::End,
+            Self::Editor => PadInput::End(None),
             Self::Review => PadInput::Cancel,
         }
     }
@@ -87,6 +88,26 @@ impl GestureDraft {
         point(position.x - origin.x, position.y - origin.y)
     }
 
+    fn sample(&mut self, position: Point<Pixels>, scale: f32, last: bool) -> bool {
+        let Some(trace) = self.trace.as_mut() else {
+            return false;
+        };
+        trace.push(physical(position, scale));
+        let local = self.local(position);
+        let at_limit = self.trail.len() >= TRAIL_LIMIT;
+        if let Some(tip) = self.trail.last_mut() {
+            let (dx, dy) = (f32::from(local.x - tip.x), f32::from(local.y - tip.y));
+            if dx * dx + dy * dy < 4. || at_limit {
+                if last {
+                    *tip = local;
+                }
+                return last;
+            }
+        }
+        self.trail.push(local);
+        true
+    }
+
     /// 采样全部交给核心。只有画板可见状态变化时才请求重绘。
     fn draw(&mut self, input: PadInput) -> bool {
         match input {
@@ -97,22 +118,11 @@ impl GestureDraft {
                 self.trail.push(local);
                 self.too_short = false;
             }
-            PadInput::Move(position, scale) => {
-                let Some(trace) = self.trace.as_mut() else {
-                    return false;
-                };
-                trace.push(physical(position, scale));
-                let local = self.local(position);
-                let far = self.trail.last().is_none_or(|last| {
-                    let (dx, dy) = (f32::from(local.x - last.x), f32::from(local.y - last.y));
-                    dx * dx + dy * dy >= 4.
-                });
-                if !far || self.trail.len() >= TRAIL_LIMIT {
-                    return false;
+            PadInput::Move(position, scale) => return self.sample(position, scale, false),
+            PadInput::End(release) => {
+                if let Some((position, scale)) = release {
+                    self.sample(position, scale, true);
                 }
-                self.trail.push(local);
-            }
-            PadInput::End => {
                 let Some(trace) = self.trace.take() else {
                     return false;
                 };
@@ -287,7 +297,7 @@ impl Workspace {
         if !self.gesture_draft.draw(input) {
             return;
         }
-        if matches!(input, PadInput::End) && !self.gesture_draft.too_short() {
+        if matches!(input, PadInput::End(_)) && !self.gesture_draft.too_short() {
             self.error = None;
             self.set_trigger_mode(TriggerMode::Gesture, cx);
         } else {
@@ -423,8 +433,12 @@ impl GestureDraft {
             )
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(move |this, _: &gpui::MouseUpEvent, _, cx| {
-                    pad.dispatch(this, PadInput::End, cx)
+                cx.listener(move |this, event: &gpui::MouseUpEvent, window, cx| {
+                    pad.dispatch(
+                        this,
+                        PadInput::End(Some((event.position, window.scale_factor()))),
+                        cx,
+                    )
                 }),
             )
             .on_mouse_up_out(
@@ -447,7 +461,7 @@ mod tests {
         let start = point(px(90.), px(30.));
         let end = point(px(110.), px(30.));
         assert!(!draft.input(PadInput::Move(end, 2.)));
-        assert!(!draft.input(PadInput::End));
+        assert!(!draft.input(PadInput::End(Some((end, 2.)))));
         assert!(draft.input(PadInput::Start(start, 2.)));
         assert!(draft.is_drawing());
         assert!(!draft.input(PadInput::Move(start, 2.)));
@@ -456,7 +470,7 @@ mod tests {
             draft.trail,
             [point(px(10.), px(10.)), point(px(30.), px(10.))]
         );
-        assert!(draft.input(PadInput::End));
+        assert!(draft.input(PadInput::End(Some((end, 2.)))));
         let right = GestureShape::from_polyline(&[(0, 0), (40, 0)]).unwrap();
         assert_eq!(draft.shape, Some(right));
         assert!(!draft.is_drawing() && !draft.too_short());
@@ -467,8 +481,24 @@ mod tests {
         assert!(draft.input(PadInput::Start(start, 1.)));
         assert!(draft.shape.is_none());
         assert!(draft.input(PadInput::Move(end, 1.)));
-        assert!(draft.input(PadInput::End));
+        assert!(draft.input(PadInput::End(Some((end, 1.)))));
         assert!(draft.too_short() && draft.shape.is_none());
+    }
+
+    #[test]
+    fn release_completes_the_corner_even_without_a_final_move() {
+        let mut editor = GestureDraft::default();
+        let start = point(px(30.), px(20.));
+        let corner = point(px(19.), px(20.));
+        let end = point(px(19.), px(15.));
+        assert!(editor.draw(PadInput::Start(start, 2.)));
+        assert!(editor.draw(PadInput::Move(corner, 2.)));
+        assert!(editor.draw(PadInput::End(Some((end, 2.)))));
+        assert_eq!(editor.trail, [start, corner, end]);
+        let shape = GestureShape::from_polyline(&[(22, 10), (0, 10), (0, 0)]).unwrap();
+        assert_eq!(editor.shape, Some(shape));
+        assert!(!editor.draw(PadInput::End(Some((start, 2.)))));
+        assert_eq!(editor.shape, Some(shape));
     }
 
     #[test]
@@ -484,15 +514,19 @@ mod tests {
         assert!(review.input(Pad::Review.interrupted()));
         assert!(review.shape.is_none() && review.trail.is_empty());
         assert!(!review.too_short() && !review.is_drawing());
-        assert!(!review.input(PadInput::End));
+        assert!(!review.input(PadInput::End(None)));
 
         assert!(editor.draw(Pad::Editor.interrupted()));
         let valid = editor.shape.unwrap();
         assert!(editor.draw(start));
-        assert!(editor.draw(PadInput::End));
+        assert!(editor.draw(PadInput::End(None)));
         assert!(editor.too_short());
         assert_eq!(editor.shape, Some(valid));
-        for input in [start, down, PadInput::End] {
+        for input in [
+            start,
+            down,
+            PadInput::End(Some((point(px(10.), px(100.)), 1.))),
+        ] {
             assert!(review.input(input));
         }
         assert_eq!(review.shape, Some(valid));
