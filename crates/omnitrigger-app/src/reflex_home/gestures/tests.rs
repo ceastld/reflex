@@ -1,0 +1,273 @@
+use super::*;
+use serde_json::Value;
+
+fn draft(changes: Vec<Value>) -> Preview {
+    let dir = tempfile::tempdir().unwrap();
+    let request = Request {
+        title: "试画手势".into(),
+        base: None,
+        changes,
+    };
+    reflex::stage(&dir.path().join("bindings.json"), request, false).unwrap()
+}
+
+#[test]
+#[ignore = "独立隐藏窗口，只向试画区提交合成轨迹，不安装监听或执行动作"]
+fn isolated_gesture_review() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("bindings.json");
+    settings::use_path(path.clone()).unwrap();
+    let paths: [&[[i32; 2]]; 3] = [
+        &[[75, 0], [20, 0], [0, 30], [0, 70], [20, 100], [75, 100]],
+        &[[0, 0], [50, 100], [100, 0]],
+        &[[100, 50], [0, 50], [0, 0]],
+    ];
+    let changes = paths
+        .iter()
+        .zip([
+            ("复制", vec![162, 67]),
+            ("粘贴", vec![162, 86]),
+            ("退格", vec![8]),
+        ])
+        .map(|(shape, (name, keys))| {
+            json!({
+                "held":[], "enabled":true,"message":name,
+                "activation":{"kind":"gesture","value":{"button":{"kind":"middle"},"shape":shape}},
+                "action":{"kind":"send_shortcut","keys":keys}
+            })
+        })
+        .collect();
+    let preview = reflex::stage(
+        &path,
+        Request {
+            title: "手势试画".into(),
+            base: None,
+            changes,
+        },
+        true,
+    )
+    .unwrap();
+    let pending = path.with_file_name("bindings.json.reflex-review");
+    let record = std::fs::read(&pending).unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    Application::new()
+        .with_assets(crate::Assets)
+        .run(move |cx| {
+            crate::message_input::init(cx);
+            let options = WindowOptions {
+                show: false,
+                focus: false,
+                ..Default::default()
+            };
+            let handle = cx
+                .open_window(options, |window, cx| {
+                    let handle = gpui::Window::window_handle(&*window);
+                    cx.new(|cx| {
+                        Workspace::new(
+                            cx,
+                            StartupOptions {
+                                mouse_shortcuts: None,
+                                wheel_input_policy: WheelInputPolicy::Unfiltered,
+                                ui_smoke: false,
+                                browser_connector_settings: false,
+                                appearance_settings: false,
+                                text_history_page: false,
+                                text_history_target: None,
+                                text_history_ui_window: None,
+                                panel: false,
+                                wheel: None,
+                                overlay_launch_target: None,
+                                wheel_editor: false,
+                                listen: false,
+                                test_profile: Some("手势核对".into()),
+                                test_data: true,
+                            },
+                            handle,
+                            Err("使用系统标题栏".into()),
+                        )
+                    })
+                })
+                .unwrap();
+            let saved = handle
+                .update(cx, |v, _, cx| {
+                    assert!(!v.listen && v.backend.is_none() && v.home.trial.is_none());
+                    assert_eq!(v.home.draft.as_ref().unwrap().ids, preview.ids);
+                    v.gesture_draft.load(Some(right()));
+                    v.toggle_practice(cx);
+                    assert!(v.home.practice.is_some());
+                    v.triggers.bindings().to_vec()
+                })
+                .unwrap();
+            let draw = |cx: &mut App| {
+                AnyWindowHandle::from(handle)
+                    .update(cx, |_, window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear();
+                    })
+                    .unwrap();
+            };
+            draw(cx);
+            // 摆放位置不影响形状。先验证移动、抬起、重画，再确认离页和刷新取消试画。
+            for (route, id) in paths.into_iter().zip(&preview.ids) {
+                handle
+                    .update(cx, |v, _, cx| {
+                        let at = |[x, y]: [i32; 2]| point(px((x + 30) as f32), px((y + 20) as f32));
+                        v.review_gesture_input(PadInput::Start(at(route[0]), 1.), cx);
+                        assert!(v.practice_matches().is_empty());
+                        for &p in &route[1..] {
+                            v.review_gesture_input(PadInput::Move(at(p), 1.), cx);
+                        }
+                        v.review_gesture_input(PadInput::End, cx);
+                        let matches = v.practice_matches();
+                        assert_eq!(matches, [(*id, 1000)]);
+                        assert!(v
+                            .feedback(v.home.practice.as_ref().unwrap(), &matches)
+                            .contains(&preview.after(*id).unwrap().message));
+                        assert_eq!(v.gesture_draft.shape, Some(right()));
+                        assert!(v.home.trial.is_none() && v.hits.is_empty());
+                        assert_eq!(v.manual_run_count, 0);
+                        assert_eq!(v.triggers.bindings(), saved);
+                    })
+                    .unwrap();
+                draw(cx);
+            }
+            handle
+                .update(cx, |v, _, cx| {
+                    v.toggle_practice(cx);
+                    assert!(v.home.practice.is_none());
+                    v.toggle_practice(cx);
+                    let start = PadInput::Start(point(px(0.), px(0.)), 1.);
+                    v.review_gesture_input(start, cx);
+                    v.review_gesture_input(PadInput::End, cx);
+                    assert!(v
+                        .feedback(v.home.practice.as_ref().unwrap(), &[])
+                        .contains("太短"));
+                    v.review_gesture_input(start, cx);
+                    v.reload_home(cx);
+                    v.review_gesture_input(PadInput::End, cx);
+                    assert!(v.home.practice.is_none());
+                    v.toggle_practice(cx);
+                    v.open_page(Page::Actions, cx);
+                    assert!(v.home.practice.is_none());
+                    assert_eq!(v.triggers.bindings(), saved);
+                    assert_eq!(std::fs::read(&pending).unwrap(), record);
+                    assert_eq!(
+                        reflex::pending(&path, false).unwrap().unwrap().next,
+                        preview.next
+                    );
+                    // 只在隔离窗口内换入已保存手势的内存样本，不确认、写回或执行。
+                    v.page = Page::Home;
+                    v.home.draft = None;
+                    v.triggers.replace_bindings(preview.next.clone());
+                    v.toggle_practice(cx);
+                    v.review_gesture_input(start, cx);
+                    for (x, y) in [(50., 100.), (100., 0.)] {
+                        v.review_gesture_input(PadInput::Move(point(px(x), px(y)), 1.), cx);
+                    }
+                    v.review_gesture_input(PadInput::End, cx);
+                    assert_eq!(v.practice_matches(), [(preview.ids[1], 1000)]);
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |v, _, cx| {
+                    v.triggers.replace_bindings(saved);
+                    assert!(v.practice_matches().is_empty());
+                    v.toggle_practice(cx);
+                    assert!(v.home.practice.is_none() && v.home.trial.is_none());
+                    assert!(v.hits.is_empty() && v.backend.is_none());
+                    assert_eq!(v.manual_run_count, 0);
+                    assert_eq!(std::fs::read(&pending).unwrap(), record);
+                    send.send(()).unwrap();
+                })
+                .unwrap();
+            cx.quit();
+        });
+    recv.recv().unwrap();
+}
+
+fn right() -> GestureShape {
+    GestureShape::from_polyline(&[(0, 0), (100, 0)]).unwrap()
+}
+
+// 在归一化的水平线上，前后半段向相反方向等距偏移，得到精确的边界分数。
+fn gesture(button: &str, score: i32) -> Value {
+    let offset = 1000 - score;
+    let shape: Vec<_> = right()
+        .points()
+        .iter()
+        .map(|&(x, _)| [i32::from(x), if x < 0 { -offset } else { offset }])
+        .collect();
+    json!({
+        "message":"复制", "enabled":true, "held":[],
+        "activation":{"kind":"gesture","value":{"button":{"kind":button},"shape":shape}},
+        "action":{"kind":"send_shortcut","keys":[162,67]}
+    })
+}
+
+#[test]
+fn only_running_unprefixed_left_mouse_bindings_block_drawing() {
+    let preview = draft(vec![gesture("left", 1000)]);
+    let mut left = preview.after(preview.ids[0]).unwrap().clone();
+    let blocked = |b: &Binding| needs_pause(Listener::Listening, std::slice::from_ref(b));
+    assert!(blocked(&left));
+    assert!(!needs_pause(Listener::Paused, std::slice::from_ref(&left)));
+    left.enabled = false;
+    assert!(!blocked(&left));
+    left.enabled = true;
+    left.spec.held.push(Button::Key(162));
+    assert!(!blocked(&left));
+    left.spec.held = vec![Button::Mouse(MouseButton::Left)];
+    left.spec.activation = Activation::Press(Button::Mouse(MouseButton::Right));
+    assert!(!blocked(&left));
+}
+
+#[test]
+fn drawing_compares_direction_across_buttons_and_scopes_in_preview_order() {
+    let mut scoped = gesture("middle", 1000);
+    scoped["process_scope"] = json!({"allow":["editor.exe"]});
+    let mut preview = draft(vec![gesture("right", 1000), scoped]);
+    preview.ids.reverse();
+    assert!(has_gestures(&preview));
+    assert_eq!(
+        compare(&preview, &right()),
+        [(preview.ids[0], 1000), (preview.ids[1], 1000)]
+    );
+    let reverse = GestureShape::from_polyline(&[(100, 0), (0, 0)]).unwrap();
+    assert!(compare(&preview, &reverse).is_empty());
+}
+
+#[test]
+fn acceptance_and_distance_from_the_best_are_both_inclusive() {
+    for (best, close, outside) in [(759, 700, 699), (1000, 940, 939)] {
+        let preview = draft(vec![
+            gesture("right", close),
+            gesture("middle", outside),
+            gesture("left", best),
+        ]);
+        assert_eq!(
+            compare(&preview, &right()),
+            [
+                (preview.ids[2], best as u16),
+                (preview.ids[0], close as u16)
+            ]
+        );
+    }
+}
+
+#[test]
+fn disabled_unchanged_and_undo_gestures_are_not_offered() {
+    let mut disabled = gesture("middle", 1000);
+    disabled["enabled"] = json!(false);
+    let mut preview = draft(vec![gesture("right", 1000), disabled]);
+    assert_eq!(compare(&preview, &right()), [(preview.ids[0], 1000)]);
+    preview.undo = true;
+    assert!(!has_gestures(&preview));
+    assert!(compare(&preview, &right()).is_empty());
+
+    // 启用的手势仍在完整配置中，但本次变更只包含停用项。
+    preview.undo = false;
+    preview.ids.remove(0);
+    assert!(!has_gestures(&preview));
+    assert!(compare(&preview, &right()).is_empty());
+}

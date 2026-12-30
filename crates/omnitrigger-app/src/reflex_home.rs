@@ -7,6 +7,7 @@ mod direct;
 pub(crate) use direct::routes;
 pub(crate) use direct::WheelTrial;
 mod effects;
+mod gestures;
 mod paste;
 mod search_switch;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub(super) struct Home {
     job: Option<author::Job>,
     include_packages: bool,
     pub trial: Option<Trial>,
+    practice: Option<Box<crate::gesture_editor::GestureDraft>>,
     expanded: bool,
     limit: usize,
     scroll: gpui::ScrollHandle,
@@ -77,6 +79,7 @@ impl Home {
             job: None,
             include_packages: true,
             trial: None,
+            practice: None,
             expanded: false,
             limit: 12,
             scroll: gpui::ScrollHandle::new(),
@@ -229,6 +232,7 @@ impl Workspace {
             self.package_unavailable_reason(call)
         }) {
             Ok(preview) => {
+                self.home.practice = None;
                 self.home.draft = Some(preview);
                 self.home.invalid = None;
                 self.home.notice = None;
@@ -327,6 +331,7 @@ impl Workspace {
     }
 
     pub(super) fn finish_trial(&mut self) {
+        self.home.practice = None;
         if self.home.trial.take().is_some() {
             self.sync_bindings();
         }
@@ -468,6 +473,8 @@ impl Workspace {
         let undo = preview.undo;
         let trial = self.home.trial.is_some();
         let details = self.home.expanded;
+        let gestures = gestures::has_gestures(preview);
+        let matches = self.practice_matches();
         let mut rows = div().flex().flex_col().gap(px(10.));
         for &id in &preview.ids {
             let old = self.binding(id);
@@ -492,21 +499,19 @@ impl Workspace {
                         .items_center()
                         .gap(px(10.))
                         .child(pill(label, theme::ACCENT))
-                        .child(combo(&caps_for(&item.spec), CapSize::Small))
+                        .child(gestures::trigger(item, 46.))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .child(item.message.clone()),
-                        ),
+                        )
+                        .children(gestures::badge(&matches, id)),
                 )
                 .child(detail_line(describe(item), theme::TEXT_SOFT));
             if let (Some(before), Some(_)) = (old, new) {
-                row = row.child(detail_line(
-                    format!("原来 · {} · {}", chord(before), describe(before)),
-                    theme::TEXT_MUTED,
-                ));
+                row = row.child(gestures::previous(before, item));
             }
             let mut show_action = matches!(
                 item.action,
@@ -622,7 +627,7 @@ impl Workspace {
                 })),
             )
             .child(div().flex_1());
-        if !undo && self.listener() == Listener::Listening {
+        if !undo && !gestures && self.listener() == Listener::Listening {
             controls = controls.child(
                 button(
                     "home-try",
@@ -686,11 +691,15 @@ impl Workspace {
                     ))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(preview.title.clone()),
-                    ),
+                    )
+                    .when(gestures, |el| el.child(self.practice_button(cx))),
             )
+            .when(gestures, |el| el.children(self.practice_view(&matches, cx)))
             .child(rows)
             .children(self.direct_wheel_review(preview, cx))
             .when(self.listener() != Listener::Listening, |el| {
@@ -704,6 +713,8 @@ impl Workspace {
                     "现在去目标窗口按下组合，只显示匹配提示，命中一次或 15 秒后恢复。"
                 } else if undo {
                     "只回退上次保存的操作配置，已经发生的外部操作不会撤回。"
+                } else if gestures {
+                    "从圆点画到箭头。保存后按住对应鼠标键绘制，松开触发。"
                 } else {
                     "请核对作用范围和动作。试按只验证组合，保存后启用项才会执行。"
                 },
@@ -862,6 +873,7 @@ impl Workspace {
             && self.home.invalid.is_none()
             && self.home.wheel_batch.is_none();
         let compact = f32::from(window.viewport_size().width) < 950.;
+        let practice = self.home_idle() && self.home.practice.is_some();
         let mut header = div().flex().items_center().gap(px(8.)).child(
             div()
                 .flex_1()
@@ -869,18 +881,23 @@ impl Workspace {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("我的操作"),
         );
-        if self.home_idle() {
+        if self.home_idle() && (practice || self.triggers.bindings().iter().any(gestures::enabled))
+        {
+            header = header.child(self.practice_button(cx));
+        }
+        if self.home_idle() && !practice {
             header = header.child(
                 small(button("home-paste", "粘贴方案", Tone::Secondary, true))
                     .on_click(cx.listener(|this, _, _, cx| this.paste_home(cx))),
             );
         }
-        if free && self.home.has_undo {
+        if free && !practice && self.home.has_undo {
             header = header.child(
                 button("home-undo", "撤销上次更改", Tone::Ghost, true).on_click(cx.listener(
                     |this, _, _, cx| {
                         match reflex::pending(&settings::path(), true) {
                             Ok(draft) => {
+                                this.home.practice = None;
                                 this.home.draft = draft;
                                 this.home.notice = None;
                                 this.home.expanded = false
@@ -909,7 +926,7 @@ impl Workspace {
         if let Some(message) = &self.home.notice {
             body = body.child(detail_line(message.clone(), theme::ACCENT));
         }
-        if self.home_idle() {
+        if self.home_idle() && !practice {
             body = body.children(self.undo_retirement_entry(cx));
             body = body.children(self.local_route_entries(cx));
         }
@@ -938,7 +955,7 @@ impl Workspace {
                 ));
         } else if let Some(preview) = &self.home.draft {
             body = body.child(self.home_review(preview, cx));
-        } else {
+        } else if !practice {
             body = body
                 .children(self.search_switch_entry(cx))
                 .child(self.home_author(cx));
@@ -995,6 +1012,7 @@ impl Workspace {
             }
         }
         if !busy
+            && !practice
             && self.home.edit.is_none()
             && self.home.invalid.is_none()
             && self.home.wheel_batch.is_none()
@@ -1002,9 +1020,20 @@ impl Workspace {
             body = body.children(self.home_wheel_routes(cx));
         }
         if free {
-            let mut bindings: Vec<_> = self.triggers.bindings().iter().collect();
+            let matches = self.practice_matches();
+            if practice {
+                body = body.children(self.practice_view(&matches, cx));
+            }
+            let mut bindings: Vec<_> = self
+                .triggers
+                .bindings()
+                .iter()
+                .filter(|b| !practice || gestures::enabled(b))
+                .collect();
+            let scores: HashMap<_, _> = matches.iter().copied().collect();
             bindings.sort_by_key(|b| {
-                std::cmp::Reverse((self.triggers.stats(b.spec.id).hits, b.spec.id))
+                let score = scores.get(&b.spec.id).copied().unwrap_or_default();
+                std::cmp::Reverse((score, self.triggers.stats(b.spec.id).hits, b.spec.id))
             });
             let count = bindings.len();
             let mut rows = div().flex_none().flex().flex_col().child(
@@ -1017,21 +1046,28 @@ impl Workspace {
                             .flex_1()
                             .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("已保存的操作 · {count}")),
-                    )
-                    .child(
-                        button("home-manual", "手动录制", Tone::Secondary, true).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.open_page(Page::Triggers, cx);
-                                this.start_recording(cx)
+                            .child(if practice {
+                                format!("已启用的手势 · {count}")
+                            } else {
+                                format!("已保存的操作 · {count}")
                             }),
-                        ),
                     )
+                    .when(!practice, |row| {
+                        row.child(
+                            button("home-manual", "手动录制", Tone::Secondary, true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.open_page(Page::Triggers, cx);
+                                    this.start_recording(cx)
+                                }),
+                            ),
+                        )
+                    })
                     .child(button("home-all", "管理全部", Tone::Ghost, true).on_click(
                         cx.listener(|this, _, _, cx| this.open_page(Page::Triggers, cx)),
                     )),
             );
-            for item in bindings.into_iter().take(self.home.limit) {
+            let limit = self.home.limit.max(matches.len());
+            for item in bindings.into_iter().take(limit) {
                 let id = item.spec.id;
                 let (glyph, color) = action_look(&item.action);
                 let description = if !item.enabled {
@@ -1072,29 +1108,32 @@ impl Workspace {
                                         .child(description),
                                 ),
                         )
+                        .children(gestures::badge(&matches, id))
                         .child(
                             div()
                                 .max_w(px(if compact { 132. } else { 265. }))
                                 .overflow_hidden()
-                                .child(combo(&caps_for(&item.spec), CapSize::Small)),
+                                .child(gestures::trigger(item, if practice { 46. } else { 34. })),
                         )
                         .child(
                             small(button(("home-open", id), "编辑", Tone::Ghost, true))
                                 .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx))),
                         )
-                        .child(
-                            small(button(("home-edit", id), "用 AI 改", Tone::Secondary, true))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.edit_home(id, cx);
-                                    window.focus(&this.home.input.focus_handle(cx));
-                                })),
-                        ),
+                        .when(!practice, |row| {
+                            row.child(
+                                small(button(("home-edit", id), "用 AI 改", Tone::Secondary, true))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_home(id, cx);
+                                        window.focus(&this.home.input.focus_handle(cx));
+                                    })),
+                            )
+                        }),
                 );
             }
-            if count > self.home.limit {
+            if count > limit {
                 rows = rows.child(button("home-more", "显示更多", Tone::Ghost, true).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.home.limit += 24;
+                    cx.listener(move |this, _, _, cx| {
+                        this.home.limit = limit + 24;
                         cx.notify()
                     }),
                 ));

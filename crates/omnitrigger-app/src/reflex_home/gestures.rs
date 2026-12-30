@@ -1,0 +1,254 @@
+//! 手势试画只比较形状，不注册键鼠组合，不提交动作。
+use super::*;
+use crate::gesture_editor::{review_icon, GestureDraft, PadInput};
+use omnitrigger_core::{GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN};
+
+#[cfg(test)]
+mod tests;
+
+fn shape(binding: &Binding) -> Option<GestureShape> {
+    match binding.spec.activation {
+        Activation::Gesture { shape, .. } => Some(shape),
+        _ => None,
+    }
+}
+
+/// 保留条件、前缀键和鼠标键，只替换末尾的小轨迹键帽。
+pub(super) fn trigger(binding: &Binding, extent: f32) -> Div {
+    let mut caps = caps_for(&binding.spec);
+    let Some(route) = caps.last().and_then(|cap| cap.gesture) else {
+        return combo(&caps, CapSize::Small);
+    };
+    caps.pop();
+    combo(&caps, CapSize::Small).child(
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .child(theme::plus(CapSize::Small, theme::PLUS))
+            .child(
+                div()
+                    .size(px(extent))
+                    .rounded(px(8.))
+                    .bg(hsla(theme::ACCENT, 0.08))
+                    .child(review_icon(route, extent, rgb(theme::ACCENT).into())),
+            ),
+    )
+}
+
+pub(super) fn previous(before: &Binding, current: &Binding) -> Div {
+    if shape(before).is_some() && before.spec != current.spec {
+        return div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(detail_line("原来", theme::TEXT_MUTED))
+            .child(trigger(before, 38.))
+            .child(
+                detail_line(describe(before), theme::TEXT_MUTED)
+                    .flex_1()
+                    .min_w_0(),
+            );
+    }
+    detail_line(
+        format!("原来 · {} · {}", chord(before), describe(before)),
+        theme::TEXT_MUTED,
+    )
+}
+
+fn candidates(preview: &Preview) -> impl Iterator<Item = (u64, GestureShape)> + '_ {
+    preview.ids.iter().filter_map(move |&id| {
+        if preview.undo || preview.routes.is_some() {
+            return None;
+        }
+        let binding = preview.after(id).filter(|b| b.enabled)?;
+        Some((id, shape(binding)?))
+    })
+}
+
+pub(super) fn has_gestures(preview: &Preview) -> bool {
+    candidates(preview).next().is_some()
+}
+
+fn compare(preview: &Preview, drawn: &GestureShape) -> Vec<(u64, u16)> {
+    rank(candidates(preview), drawn)
+}
+
+pub(super) fn enabled(binding: &Binding) -> bool {
+    binding.enabled && shape(binding).is_some()
+}
+
+// 低级 Hook 先于 GPUI 收到鼠标事件。已有的单左键绑定可能在画板收到按下前触发。
+fn needs_pause(listener: Listener, bindings: &[Binding]) -> bool {
+    if matches!(
+        listener,
+        Listener::Paused | Listener::Offline | Listener::Suspended
+    ) {
+        return false;
+    }
+    bindings.iter().any(|b| {
+        let spec = &b.spec;
+        let button = match spec.activation {
+            Activation::Press(button)
+            | Activation::Hold { button, .. }
+            | Activation::Drag { button, .. }
+            | Activation::Gesture { button, .. } => button,
+            Activation::Wheel(_) => return false,
+        };
+        b.enabled && spec.held.is_empty() && button == Button::Mouse(MouseButton::Left)
+    })
+}
+
+fn rank(
+    templates: impl Iterator<Item = (u64, GestureShape)>,
+    drawn: &GestureShape,
+) -> Vec<(u64, u16)> {
+    let mut results: Vec<_> = templates
+        .map(|(id, template)| (id, template.similarity(drawn)))
+        .filter(|(_, score)| *score >= GESTURE_ACCEPT)
+        .collect();
+    results.sort_by_key(|&(_, score)| std::cmp::Reverse(score));
+    if let Some(&(_, best)) = results.first() {
+        results.retain(|&(_, score)| score + GESTURE_CLOSE_MARGIN >= best);
+    }
+    results
+}
+
+impl Workspace {
+    // 使用当前页面的绑定，避免刷新后把上一个版本的分数贴到同编号的新动作上。
+    pub(super) fn practice_matches(&self) -> Vec<(u64, u16)> {
+        let Some(drawn) = self
+            .home
+            .practice
+            .as_ref()
+            .and_then(|pad| pad.shape.as_ref())
+        else {
+            return Vec::new();
+        };
+        if let Some(preview) = &self.home.draft {
+            return compare(preview, drawn);
+        }
+        let templates = self
+            .triggers
+            .bindings()
+            .iter()
+            .filter(|b| b.enabled)
+            .filter_map(|b| Some((b.spec.id, shape(b)?)));
+        rank(templates, drawn)
+    }
+
+    fn feedback(&self, pad: &GestureDraft, matches: &[(u64, u16)]) -> String {
+        if pad.is_drawing() {
+            return "松开左键查看结果".into();
+        }
+        if pad.too_short() {
+            return "轨迹太短，请再画长一点".into();
+        }
+        if pad.shape.is_none() {
+            return "从圆点画到箭头".into();
+        }
+        match matches {
+            [] => "没有相似的手势，请按图示方向再画一次".into(),
+            [(id, score)] => {
+                let binding = match &self.home.draft {
+                    Some(preview) => preview.after(*id),
+                    None => self.binding(*id),
+                };
+                let name = binding.map_or("", |b| b.message.as_str());
+                format!("最像「{name}」 · 相似度 {}.{}%", score / 10, score % 10)
+            }
+            many => format!("有 {} 个相近的手势，请核对下方标记的组合和范围", many.len()),
+        }
+    }
+
+    fn toggle_practice(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Home {
+            return;
+        }
+        if self.home.practice.take().is_none() {
+            let available = match &self.home.draft {
+                Some(preview) => has_gestures(preview),
+                None => self.home_idle() && self.triggers.bindings().iter().any(enabled),
+            };
+            if !available {
+                return;
+            }
+            self.home.practice = Some(Box::default());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn review_gesture_input(&mut self, input: PadInput, cx: &mut Context<Self>) {
+        if self.page != Page::Home {
+            return;
+        }
+        let input = if matches!(input, PadInput::Start(..) | PadInput::End)
+            && needs_pause(self.listener(), self.triggers.bindings())
+        {
+            PadInput::Cancel
+        } else {
+            input
+        };
+        let Some(pad) = &mut self.home.practice else {
+            return;
+        };
+        if pad.input(input) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn practice_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let open = self.home.practice.is_some();
+        let saved = self.home.draft.is_none();
+        small(button(
+            "home-practice-gesture",
+            if open { "收起试画" } else { "试画手势" },
+            Tone::Secondary,
+            true,
+        ))
+        .flex_none()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if this.home.practice.is_some() == open && this.home.draft.is_none() == saved {
+                this.toggle_practice(cx)
+            }
+        }))
+    }
+
+    pub(super) fn practice_view(
+        &self,
+        matches: &[(u64, u16)],
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let pad = self.home.practice.as_ref()?;
+        if needs_pause(self.listener(), self.triggers.bindings()) {
+            return Some(detail_line(
+                "已启用单独使用左键的操作。请先暂停监听再试画，完成后恢复监听。",
+                theme::RECORD,
+            ));
+        }
+        let hint = if self.home.draft.is_some() {
+            "只按住左键试画。画板只比较本方案中启用的轨迹，不检查应用范围或执行动作。"
+        } else {
+            "只按住左键试画。画板只比较已启用的轨迹，不检查应用范围或执行动作。"
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(detail_line(hint, theme::TEXT_SOFT))
+                .child(pad.review_pad(cx))
+                .child(detail_line(self.feedback(pad, matches), theme::ACCENT)),
+        )
+    }
+}
+
+pub(super) fn badge(matches: &[(u64, u16)], id: u64) -> Option<Div> {
+    let (_, score) = matches.iter().find(|(candidate, _)| *candidate == id)?;
+    Some(pill(
+        format!("相似 {}.{}%", score / 10, score % 10),
+        theme::ACCENT,
+    ))
+}

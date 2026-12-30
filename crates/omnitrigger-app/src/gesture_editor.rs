@@ -17,6 +17,36 @@ const PAD_HEIGHT: f32 = 150.;
 /// 面板中显示已保存形状时较长一边的长度。
 const SHAPE_EXTENT: f32 = 96.;
 
+#[derive(Clone, Copy)]
+pub(crate) enum PadInput {
+    Start(Point<Pixels>, f32),
+    Move(Point<Pixels>, f32),
+    End,
+    Cancel,
+}
+
+#[derive(Clone, Copy)]
+enum Pad {
+    Editor,
+    Review,
+}
+
+impl Pad {
+    fn interrupted(self) -> PadInput {
+        match self {
+            Self::Editor => PadInput::End,
+            Self::Review => PadInput::Cancel,
+        }
+    }
+
+    fn dispatch(self, workspace: &mut Workspace, input: PadInput, cx: &mut Context<Workspace>) {
+        match self {
+            Self::Review => workspace.review_gesture_input(input, cx),
+            Self::Editor => workspace.edit_gesture_input(input, cx),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct GestureDraft {
     pub(crate) shape: Option<GestureShape>,
@@ -34,6 +64,71 @@ impl GestureDraft {
             shape,
             ..Self::default()
         };
+    }
+
+    pub(crate) fn is_drawing(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    pub(crate) fn too_short(&self) -> bool {
+        self.too_short
+    }
+
+    /// 试画只展示本次结果。编辑器重画失败时仍保留已有模板。
+    pub(crate) fn input(&mut self, input: PadInput) -> bool {
+        if matches!(input, PadInput::Start(..)) {
+            self.shape = None;
+        }
+        self.draw(input)
+    }
+
+    fn local(&self, position: Point<Pixels>) -> Point<Pixels> {
+        let origin = self.pad_origin.get();
+        point(position.x - origin.x, position.y - origin.y)
+    }
+
+    /// 采样全部交给核心。只有画板可见状态变化时才请求重绘。
+    fn draw(&mut self, input: PadInput) -> bool {
+        match input {
+            PadInput::Start(position, scale) => {
+                let local = self.local(position);
+                self.trace = Some(GestureTrace::new(physical(position, scale)));
+                self.trail.clear();
+                self.trail.push(local);
+                self.too_short = false;
+            }
+            PadInput::Move(position, scale) => {
+                let Some(trace) = self.trace.as_mut() else {
+                    return false;
+                };
+                trace.push(physical(position, scale));
+                let local = self.local(position);
+                let far = self.trail.last().is_none_or(|last| {
+                    let (dx, dy) = (f32::from(local.x - last.x), f32::from(local.y - last.y));
+                    dx * dx + dy * dy >= 4.
+                });
+                if !far || self.trail.len() >= TRAIL_LIMIT {
+                    return false;
+                }
+                self.trail.push(local);
+            }
+            PadInput::End => {
+                let Some(trace) = self.trace.take() else {
+                    return false;
+                };
+                match trace.shape() {
+                    Ok(shape) => self.shape = Some(shape),
+                    Err(_) => self.too_short = true,
+                }
+            }
+            PadInput::Cancel => {
+                if self.trace.take().is_none() {
+                    return false;
+                }
+                self.trail.clear();
+            }
+        }
+        true
     }
 }
 
@@ -149,13 +244,33 @@ fn place(shape: &GestureShape, center: Point<Pixels>, extent: f32) -> Vec<Point<
 
 /// 手势形状的小图标：带起点与末端箭头的轨迹缩略图。
 pub(crate) fn shape_icon(shape: GestureShape, extent: f32, color: Hsla) -> impl IntoElement {
+    route_icon(shape, extent, (extent / 11.).max(1.4), color, color)
+}
+
+/// 核对图比键帽更大，保留细线和对比鲜明的起点，便于辨认轨迹方向。
+pub(crate) fn review_icon(shape: GestureShape, extent: f32, color: Hsla) -> impl IntoElement {
+    route_icon(
+        shape,
+        extent,
+        (extent / 16.).clamp(2., 2.8),
+        color,
+        hsla(theme::TEXT, 1.),
+    )
+}
+
+fn route_icon(
+    shape: GestureShape,
+    extent: f32,
+    width: f32,
+    color: Hsla,
+    start_color: Hsla,
+) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let width = (extent / 11.).max(1.4);
             // 四周留出线宽与箭头的余量。
             let points = place(&shape, bounds.center(), extent - width * 5.);
-            paint_route(&points, width, color, color, true, window);
+            paint_route(&points, width, color, start_color, true, window);
         },
     )
     .size(px(extent))
@@ -168,80 +283,63 @@ impl Workspace {
         self.trigger_mode == TriggerMode::Gesture && self.gesture_draft.shape.is_none()
     }
 
-    fn gesture_local(&self, position: Point<Pixels>) -> Point<Pixels> {
-        let origin = self.gesture_draft.pad_origin.get();
-        point(position.x - origin.x, position.y - origin.y)
-    }
-
-    fn gesture_draw_start(&mut self, position: Point<Pixels>, scale: f32, cx: &mut Context<Self>) {
-        let local = self.gesture_local(position);
-        let draft = &mut self.gesture_draft;
-        draft.trace = Some(GestureTrace::new(physical(position, scale)));
-        draft.trail.clear();
-        draft.trail.push(local);
-        draft.too_short = false;
-        cx.notify();
-    }
-
-    fn gesture_draw_move(&mut self, position: Point<Pixels>, scale: f32, cx: &mut Context<Self>) {
-        let local = self.gesture_local(position);
-        let draft = &mut self.gesture_draft;
-        let Some(trace) = draft.trace.as_mut() else {
+    fn edit_gesture_input(&mut self, input: PadInput, cx: &mut Context<Self>) {
+        if !self.gesture_draft.draw(input) {
             return;
-        };
-        trace.push(physical(position, scale));
-        let far = draft.trail.last().is_none_or(|last| {
-            let (dx, dy) = (f32::from(local.x - last.x), f32::from(local.y - last.y));
-            dx * dx + dy * dy >= 4.
-        });
-        if far && draft.trail.len() < TRAIL_LIMIT {
-            draft.trail.push(local);
+        }
+        if matches!(input, PadInput::End) && !self.gesture_draft.too_short() {
+            self.error = None;
+            self.set_trigger_mode(TriggerMode::Gesture, cx);
+        } else {
             cx.notify();
         }
     }
 
-    fn gesture_draw_end(&mut self, cx: &mut Context<Self>) {
-        let Some(trace) = self.gesture_draft.trace.take() else {
-            return;
-        };
-        match trace.shape() {
-            Ok(shape) => {
-                // 所画轨迹就是手势本身：保留原样显示，保存的是它的归一化形状。
-                self.gesture_draft.shape = Some(shape);
-                self.error = None;
-                self.set_trigger_mode(TriggerMode::Gesture, cx);
-            }
-            Err(_) => {
-                self.gesture_draft.too_short = true;
-                cx.notify();
-            }
-        }
+    pub(crate) fn gesture_fields(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(self.gesture_draft.pad(Pad::Editor, cx))
+            .child(caption(
+                "按住鼠标键画出相似轨迹后松开触发，不移动仍是原点击",
+            ))
+            .child(caption("多个手势同样相似时，在指针旁列出候选供选择"))
+    }
+}
+
+impl GestureDraft {
+    pub(crate) fn review_pad(&self, cx: &mut Context<Workspace>) -> Div {
+        div().w_full().flex_none().child(self.pad(Pad::Review, cx))
     }
 
-    pub(crate) fn gesture_fields(&self, cx: &mut Context<Self>) -> Div {
-        let draft = &self.gesture_draft;
-        let drawing = draft.trace.is_some();
-        let trail = draft.trail.clone();
-        let shape = draft.shape;
-        let origin = Rc::clone(&draft.pad_origin);
+    fn pad(&self, pad: Pad, cx: &mut Context<Workspace>) -> gpui::Stateful<Div> {
+        let (id, initial, repeat) = match pad {
+            Pad::Editor => ("gesture-pad", "按住左键在此绘制手势", "重新绘制可替换"),
+            Pad::Review => ("review-gesture-pad", "按住左键试画", "可重复试画"),
+        };
+        let drawing = self.is_drawing();
+        let trail = self.trail.clone();
+        let shape = self.shape;
+        let origin = Rc::clone(&self.pad_origin);
         let color = hsla(
-            if draft.too_short {
+            if self.too_short {
                 theme::RECORD
             } else {
                 theme::ACCENT
             },
-            if draft.too_short { 0.9 } else { 1. },
+            if self.too_short { 0.9 } else { 1. },
         );
         let start_color = hsla(theme::TEXT_SOFT, 1.);
         let idle = !drawing && trail.is_empty() && shape.is_none();
         let (hint, hint_color) = if drawing {
             ("松开左键完成", theme::TEXT_MUTED)
-        } else if draft.too_short {
+        } else if self.too_short {
             ("太短了，请画长一些", theme::RECORD)
         } else if shape.is_none() {
-            ("按住左键在此绘制手势", theme::TEXT_MUTED)
+            (initial, theme::TEXT_MUTED)
         } else {
-            ("重新绘制可替换", theme::TEXT_FAINT)
+            (repeat, theme::TEXT_FAINT)
         };
         let footer = div()
             .absolute()
@@ -259,8 +357,8 @@ impl Workspace {
                     .text_color(rgb(hint_color))
                     .child(hint),
             );
-        let pad = div()
-            .id("gesture-pad")
+        div()
+            .id(id)
             .relative()
             .w_full()
             .h(px(PAD_HEIGHT))
@@ -305,42 +403,101 @@ impl Workspace {
             .child(footer)
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    this.gesture_draw_start(event.position, window.scale_factor(), cx)
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    pad.dispatch(
+                        this,
+                        PadInput::Start(event.position, window.scale_factor()),
+                        cx,
+                    )
                 }),
             )
             .on_mouse_move(
-                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                    if event.pressed_button == Some(gpui::MouseButton::Left) {
-                        this.gesture_draw_move(event.position, window.scale_factor(), cx);
-                    } else if this.gesture_draft.trace.is_some() {
-                        this.gesture_draw_end(cx);
-                    }
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
+                    let input = if event.pressed_button == Some(gpui::MouseButton::Left) {
+                        PadInput::Move(event.position, window.scale_factor())
+                    } else {
+                        pad.interrupted()
+                    };
+                    pad.dispatch(this, input, cx);
                 }),
             )
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.gesture_draw_end(cx)),
+                cx.listener(move |this, _: &gpui::MouseUpEvent, _, cx| {
+                    pad.dispatch(this, PadInput::End, cx)
+                }),
             )
             .on_mouse_up_out(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.gesture_draw_end(cx)),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(pad)
-            .child(caption(
-                "按住鼠标键画出相似轨迹后松开触发，不移动仍是原点击",
-            ))
-            .child(caption("多个手势同样相似时，在指针旁列出候选供选择"))
+                cx.listener(move |this, _: &gpui::MouseUpEvent, _, cx| {
+                    pad.dispatch(this, pad.interrupted(), cx)
+                }),
+            )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_records_physical_motion_but_draws_relative_to_the_pad() {
+        let mut draft = GestureDraft::default();
+        draft.pad_origin.set(point(px(80.), px(20.)));
+        let start = point(px(90.), px(30.));
+        let end = point(px(110.), px(30.));
+        assert!(!draft.input(PadInput::Move(end, 2.)));
+        assert!(!draft.input(PadInput::End));
+        assert!(draft.input(PadInput::Start(start, 2.)));
+        assert!(draft.is_drawing());
+        assert!(!draft.input(PadInput::Move(start, 2.)));
+        assert!(draft.input(PadInput::Move(end, 2.)));
+        assert_eq!(
+            draft.trail,
+            [point(px(10.), px(10.)), point(px(30.), px(10.))]
+        );
+        assert!(draft.input(PadInput::End));
+        let right = GestureShape::from_polyline(&[(0, 0), (40, 0)]).unwrap();
+        assert_eq!(draft.shape, Some(right));
+        assert!(!draft.is_drawing() && !draft.too_short());
+        assert!(!draft.input(PadInput::Cancel));
+        assert_eq!(draft.shape, Some(right));
+
+        // 重画同一段逻辑距离，物理长度不足时不能沿用上一笔的匹配结果。
+        assert!(draft.input(PadInput::Start(start, 1.)));
+        assert!(draft.shape.is_none());
+        assert!(draft.input(PadInput::Move(end, 1.)));
+        assert!(draft.input(PadInput::End));
+        assert!(draft.too_short() && draft.shape.is_none());
+    }
+
+    #[test]
+    fn interruption_cancels_review_but_finishes_the_editor_stroke() {
+        let mut review = GestureDraft::default();
+        let mut editor = GestureDraft::default();
+        let start = PadInput::Start(point(px(10.), px(10.)), 1.);
+        let down = PadInput::Move(point(px(10.), px(100.)), 1.);
+        for input in [start, down] {
+            assert!(review.input(input));
+            assert!(editor.draw(input));
+        }
+        assert!(review.input(Pad::Review.interrupted()));
+        assert!(review.shape.is_none() && review.trail.is_empty());
+        assert!(!review.too_short() && !review.is_drawing());
+        assert!(!review.input(PadInput::End));
+
+        assert!(editor.draw(Pad::Editor.interrupted()));
+        let valid = editor.shape.unwrap();
+        assert!(editor.draw(start));
+        assert!(editor.draw(PadInput::End));
+        assert!(editor.too_short());
+        assert_eq!(editor.shape, Some(valid));
+        for input in [start, down, PadInput::End] {
+            assert!(review.input(input));
+        }
+        assert_eq!(review.shape, Some(valid));
+        assert!(!review.too_short());
+    }
 
     #[test]
     fn shapes_are_placed_inside_the_requested_extent() {
