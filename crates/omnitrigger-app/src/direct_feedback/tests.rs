@@ -62,6 +62,31 @@ fn panel_buttons_consume_only_their_own_terminal_receipt_once() {
 }
 
 #[test]
+fn eaclip_busy_reports_the_rejected_action_without_replacing_the_first_receipt() {
+    let mut pending = Pending::default();
+    pending.host_accepted(7, 31, Verb::ClipToggle, Input);
+    let busy = SubmitError::Busy(PRIVATE);
+    for (verb, source) in [(Verb::ClipToggle, Input), (Verb::FileMenu, Wheel)] {
+        let reference = PluginActionRef::eaclip(verb);
+        check(
+            host_busy(&busy, &reference, source).unwrap(),
+            source,
+            verb.wheel_label(),
+            "上次操作还没结束，本次未执行",
+        );
+        assert!(host_busy(&SubmitError::Other(PRIVATE.into()), &reference, source).is_none());
+        assert!(host_busy(&busy, &reference, HitSource::Search).is_none());
+        assert!(host_busy(&busy, &reference, HitSource::Preview).is_none());
+    }
+    let done = host(7, 31, HostReply(Ok(PRIVATE)));
+    assert!(matches!(
+        pending.finish_host(&done, Input),
+        Some(Ok("剪贴板历史"))
+    ));
+    assert!(pending.finish_host(&done, Input).is_none());
+}
+
+#[test]
 fn ordinary_panel_bindings_report_only_direct_menu_and_clipboard_failures() {
     let source = HitSource::Panel;
     for verb in eaclip::WHEEL_VERBS.into_iter().chain(eaclip::HISTORY_VERBS) {

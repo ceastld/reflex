@@ -211,6 +211,34 @@ struct Reservations {
     entries: HashMap<u64, Reservation>,
 }
 
+/// 忙只由持有配额锁的提交路径判定。原窗口失效、队列满等拒绝不能被事后查询覆盖。
+#[derive(Debug)]
+pub(crate) enum SubmitError {
+    Busy(&'static str),
+    Other(String),
+}
+
+impl SubmitError {
+    pub(crate) fn message(self) -> String {
+        match self {
+            Self::Busy(message) => message.into(),
+            Self::Other(message) => message,
+        }
+    }
+}
+
+impl From<String> for SubmitError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for SubmitError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.into())
+    }
+}
+
 /// 无论工作线程正常结束还是 panic，都停止后续接纳；已有配额保留其未知状态。
 struct StopOnExit(Arc<AtomicBool>);
 
@@ -288,7 +316,7 @@ impl CommandExecutor {
         verb: crate::eaclip::Verb,
         target: Option<omnitrigger_windows::ShortcutTarget>,
         source: crate::HitSource,
-    ) -> Result<(u64, Option<crate::eaclip::page_link::Session>), String> {
+    ) -> Result<(u64, Option<crate::eaclip::page_link::Session>), SubmitError> {
         // 动作库的试运行没有外部目标。其余剪贴板入口不得补抓另一个窗口。
         let needs_origin =
             verb.needs_target() || (verb.is_clipboard() && source != crate::HitSource::Preview);
@@ -317,6 +345,7 @@ impl CommandExecutor {
             crate::eaclip::InvocationSource::WorkspaceButton,
         )
         .map(drop)
+        .map_err(SubmitError::message)
     }
 
     pub(crate) fn submit_panel_direct(
@@ -332,6 +361,7 @@ impl CommandExecutor {
             original,
             crate::eaclip::InvocationSource::PanelButton,
         )
+        .map_err(SubmitError::message)
     }
 
     fn submit_eaclip_target(
@@ -340,7 +370,7 @@ impl CommandExecutor {
         verb: crate::eaclip::Verb,
         original: omnitrigger_windows::ScriptTarget,
         source: crate::eaclip::InvocationSource,
-    ) -> Result<(u64, Option<crate::eaclip::page_link::Session>), String> {
+    ) -> Result<(u64, Option<crate::eaclip::page_link::Session>), SubmitError> {
         if verb.reviews_favorite() {
             // 核对可能持续数分钟。此时仍允许使用剪贴板，更新和停用则核对插件全部组。
             let (session, run) = crate::eaclip::page_link::prepare(original, verb);
@@ -461,6 +491,7 @@ impl CommandExecutor {
             None,
             Some(cancellation),
         )
+        .map_err(SubmitError::message)
     }
     /// 只设置该调用的取消标记；不删除reservation，不杀PID，不按binding扩大取消。
     pub fn cancel_shortcut(&self, invocation_id: u64) -> Result<ShortcutCancelState, String> {
@@ -522,6 +553,7 @@ impl CommandExecutor {
             Some(format!("external:{}", action.provider.to_lowercase())),
             None,
         )
+        .map_err(SubmitError::message)
     }
 
     fn submit_request(
@@ -532,6 +564,7 @@ impl CommandExecutor {
     ) -> Result<(), String> {
         self.submit_request_tracked(id, action, group, None)
             .map(|_| ())
+            .map_err(SubmitError::message)
     }
 
     fn submit_request_tracked(
@@ -540,7 +573,7 @@ impl CommandExecutor {
         action: ExecutableAction,
         group: Option<String>,
         shortcut_cancellation: Option<Arc<AtomicBool>>,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, SubmitError> {
         if shortcut_cancellation.is_some() && !matches!(&action, ExecutableAction::Shortcut(_)) {
             return Err("按调用取消仅支持快捷键发送。".into());
         }
@@ -550,7 +583,7 @@ impl CommandExecutor {
             return Err("插件并发组名称无效。".into());
         }
         if let Some(error) = &self.startup_error {
-            return Err(error.clone());
+            return Err(error.clone().into());
         }
         if self.stopping.load(Ordering::Acquire)
             || self
@@ -570,7 +603,9 @@ impl CommandExecutor {
             .values()
             .any(|entry| entry.binding_id == id && (!shortcut || !entry.shortcut))
         {
-            return Err("此触发器的上次命令仍在执行或等待处理结果。".into());
+            return Err(SubmitError::Busy(
+                "此触发器的上次命令仍在执行或等待处理结果。",
+            ));
         }
         if group.as_ref().is_some_and(|group| {
             reserved
@@ -578,7 +613,9 @@ impl CommandExecutor {
                 .values()
                 .any(|entry| entry.group.as_ref() == Some(group))
         }) {
-            return Err("此插件动作仍在执行或等待处理结果，请稍后重试。".into());
+            return Err(SubmitError::Busy(
+                "此插件动作仍在执行或等待处理结果，请稍后重试。",
+            ));
         }
         if reserved.entries.len() >= CAPACITY {
             return Err("命令执行队列已满，最多同时处理 4 项。".into());
@@ -880,7 +917,7 @@ mod tests {
                 .submit_eaclip(42, verb, None, HitSource::Preview)
                 .err()
                 .unwrap();
-            assert!(error.contains("原窗口"));
+            assert!(matches!(error, SubmitError::Other(message) if message.contains("原窗口")));
             assert!(!executor.is_running(42));
         }
         for source in [
@@ -902,7 +939,7 @@ mod tests {
                     .submit_eaclip(42, verb, None, source)
                     .err()
                     .unwrap();
-                assert!(error.contains("原窗口"));
+                assert!(matches!(error, SubmitError::Other(message) if message.contains("原窗口")));
                 assert!(!executor.is_running(42));
             }
         }
@@ -1342,6 +1379,50 @@ mod tests {
     }
 
     #[test]
+    fn eaclip_busy_rejects_repeated_triggers_until_the_first_receipt_is_read() {
+        use crate::eaclip::{GROUP, LINK_GROUP};
+        let executor = CommandExecutor::new();
+        let (started, ready) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let host = ExecutableAction::Host(
+            "EaClip",
+            Box::new(move || {
+                started.send(()).unwrap();
+                blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+                Ok("首次请求")
+            }),
+        );
+        let first = executor
+            .submit_request_tracked(1, host, Some(GROUP.into()), None)
+            .unwrap();
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let submit = |id, group: &str| {
+            executor.submit_request_tracked(
+                id,
+                ExecutableAction::Host("EaClip", Box::new(|| Ok("再次请求"))),
+                Some(group.into()),
+                None,
+            )
+        };
+        // 同键连按、另一个窗口动作、同一编号换组均不能抢占首个请求。
+        for (id, group) in [(1, GROUP), (2, GROUP), (1, LINK_GROUP)] {
+            assert!(matches!(submit(id, group), Err(SubmitError::Busy(_))));
+        }
+        assert!(!executor.is_running(2));
+        release.send(()).unwrap();
+        assert!(matches!(submit(2, GROUP), Err(SubmitError::Busy(_))));
+        assert_eq!(
+            terminal(&executor, 1),
+            ExecutionOutcome::HostReply(Ok("首次请求"))
+        );
+        assert_eq!(submit(2, GROUP).unwrap(), first + 1);
+        assert_eq!(
+            terminal(&executor, 2),
+            ExecutionOutcome::HostReply(Ok("再次请求"))
+        );
+    }
+
+    #[test]
     fn link_review_and_clipboard_reserve_independent_groups_until_their_own_receipts() {
         use crate::eaclip::{GROUP, ID, LINK_GROUP};
         let executor = CommandExecutor::new();
@@ -1687,14 +1768,15 @@ mod tests {
                 Some(Arc::new(AtomicBool::new(false))),
             )
             .unwrap();
-        assert!(executor
-            .submit_request_tracked(
+        assert!(matches!(
+            executor.submit_request_tracked(
                 7,
                 ExecutableAction::Shortcut(Box::new(|| Ok(()))),
                 None,
                 Some(Arc::new(AtomicBool::new(false)))
-            )
-            .is_err());
+            ),
+            Err(SubmitError::Other(_))
+        ));
         assert_eq!(executor.reserved.lock().unwrap().entries.len(), 1);
         assert_eq!(
             executor.cancel_shortcut(first + 1).unwrap(),

@@ -84,6 +84,23 @@ fn only_allowed_sources_get_as_far_as_focus_checks() {
 }
 
 #[test]
+fn connection_wait_keeps_the_copy_deadline_and_allows_only_unreleased_keys() {
+    use CopyFocusError::{Busy, Changed, Protected};
+    for state in [Ok(()), Err(Busy)] {
+        assert_eq!(waiting_focus(Duration::ZERO, state), Ok(()));
+        assert_eq!(waiting_focus(COPY_WINDOW, state).unwrap_err(), FOCUS);
+    }
+    assert_eq!(
+        waiting_focus(Duration::ZERO, Err(Changed)).unwrap_err(),
+        FOCUS
+    );
+    assert_eq!(
+        waiting_focus(Duration::ZERO, Err(Protected)).unwrap_err(),
+        UNSAFE
+    );
+}
+
+#[test]
 fn waits_only_for_release_and_never_retargets() {
     use CopyFocusError::{Busy, Changed, Protected};
     let mut steps = [Err(Busy), Err(Busy), Ok(())].into_iter();

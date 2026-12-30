@@ -1,6 +1,6 @@
 //! 仅在用户选择“复制选区收藏”时请求 EaClip 执行一次 Ctrl+C。
 //! 不给只读“选中收藏”加入复制回退，不传入或重读旧剪贴板。
-use super::{connect, root, Host, Verb};
+use super::{connect_checked, root, Host, Verb};
 use crate::selected_text_helper;
 use crate::selection_actions::{read_files, FileUse};
 use omnitrigger_actions::CancellationToken;
@@ -17,6 +17,7 @@ pub(crate) const FOCUS: &str = "无法核对原焦点，未请求复制。";
 pub(crate) const BUSY: &str = "请松开修饰键、C 键和鼠标按键后重试。";
 pub(crate) const HOST_VERSION: &str = "复制选区收藏需要 EaClip 0.34.9 或更新的独立桌面版，已取消。";
 pub(crate) const EMPTY: &str = "请在原窗口选中文件或一段文字，未请求复制。";
+const COPY_WINDOW: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
@@ -150,6 +151,17 @@ fn verify_selection(
     })
 }
 
+fn waiting_focus(elapsed: Duration, state: Result<(), CopyFocusError>) -> Result<(), String> {
+    if elapsed >= COPY_WINDOW {
+        return Err(FOCUS.into());
+    }
+    match state {
+        // 触发组合可能还未松开。提交前仍须通过 wait_release 和最后一次焦点核对。
+        Ok(()) | Err(CopyFocusError::Busy) => Ok(()),
+        Err(e) => Err(focus_error(e).into()),
+    }
+}
+
 pub(super) fn run(target: ScriptTarget) -> Result<(), String> {
     let started = Instant::now();
     let info = target.info().map_err(|_| FOCUS)?;
@@ -158,7 +170,9 @@ pub(super) fn run(target: ScriptTarget) -> Result<(), String> {
     }
     let origin = source(&info.process_name, info.window_role)?;
     let focus = CopyFocus::capture(&target).map_err(focus_error)?;
-    let host = connect(&root()?)?;
+    let host = connect_checked(&root()?, &|| {
+        waiting_focus(started.elapsed(), focus.check(&target))
+    })?;
     if info.process_id == host.peer.pid {
         return Err(UNSAFE.into());
     }
@@ -172,7 +186,7 @@ pub(super) fn run(target: ScriptTarget) -> Result<(), String> {
     let body = Verb::CollectCopy.request(hwnd, None)?;
     // EaClip 自行获取前台并执行复制。只在最后一次本机核对通过后提交一次。
     host.send_checked("host/verb", body, || {
-        if started.elapsed() >= Duration::from_secs(6) {
+        if started.elapsed() >= COPY_WINDOW {
             return Err(FOCUS.into());
         }
         focus.check(&target).map_err(|e| focus_error(e).into())

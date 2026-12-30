@@ -5,6 +5,58 @@ mod typed;
 
 const URL: &str = "https://example.test/文章?a=1&b=%23#section";
 
+#[test]
+fn focus_loss_during_connect_survives_return_and_sanitized_host_errors() {
+    let active = Cell::new(true);
+    let reads = Cell::new(0);
+    let result = with_original(
+        &CancellationToken::new(),
+        || active.get(),
+        |current| {
+            selection::capture_with::<()>(
+                u32::MAX,
+                "editor.exe",
+                || current().is_ok(),
+                || {
+                    reads.set(reads.get() + 1);
+                    Ok(URL.into())
+                },
+                || {
+                    current()?;
+                    active.set(false);
+                    assert!(current().is_err());
+                    active.set(true);
+                    assert!(current().is_err());
+                    Err("PRIVATE".into())
+                },
+            )
+        },
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        crate::selection_actions::MENU_TARGET_CHANGED
+    );
+    assert_eq!(reads.get(), 1);
+}
+
+#[test]
+fn cancellation_stops_capture_before_and_during_connect() {
+    let token = CancellationToken::new();
+    let result = with_original::<()>(
+        &token,
+        || true,
+        |current| {
+            current()?;
+            token.cancel();
+            assert_eq!(current().unwrap_err(), CANCELLED);
+            Err("PRIVATE".into())
+        },
+    );
+    assert_eq!(result.unwrap_err(), CANCELLED);
+    let stopped = with_original::<()>(&token, || panic!(), |_| panic!());
+    assert_eq!(stopped.unwrap_err(), CANCELLED);
+}
+
 #[derive(Default)]
 struct Fixture {
     loads: Cell<usize>,

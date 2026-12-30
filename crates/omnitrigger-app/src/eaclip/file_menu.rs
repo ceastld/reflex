@@ -1,5 +1,5 @@
 //! 在工作线程分别核对连接前后的选区。不得把启动期间的新选择交给旧请求。
-use super::{connect, file_menu_request, root, Host, InvocationSource, MENU_WRONG_WINDOW};
+use super::{connect_checked, file_menu_request, root, Host, InvocationSource, MENU_WRONG_WINDOW};
 use crate::selection_actions::{
     file_menu_selection, MenuSelection, MENU_TARGET_CHANGED, SELECTION_CHANGED,
 };
@@ -68,14 +68,14 @@ pub(super) fn run(target: ScriptTarget, source: InvocationSource) -> Result<(), 
             read_selection(own, source, || file_menu_selection(&target, &token))
         },
         || {
-            let host = connect(&root()?)?;
+            let host = connect_checked(&root()?, &check)?;
             if snapshot.process_id == host.peer.pid {
                 return Err(MENU_WRONG_WINDOW.into());
             }
             // 先完成可能需要等待的开发实例登记和数据目录复核，再取第二份选区。
             if host.peer.registration.is_some() {
                 host.check_owner()?;
-                if !host.ready()? {
+                if !host.ready_checked(&check)? {
                     return Err("EaClip 窗口尚未就绪，未发送命令。".into());
                 }
             }

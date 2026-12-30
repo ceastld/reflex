@@ -100,7 +100,19 @@ impl Workspace {
                 }
                 return Ok(());
             }
-            let (invocation, review) = self.executor.submit_eaclip(id, verb, target, source)?;
+            let (invocation, review) = match self.executor.submit_eaclip(id, verb, target, source) {
+                Ok(submitted) => submitted,
+                Err(error) => {
+                    if let Some(notice) =
+                        crate::direct_feedback::host_busy(&error, reference, source)
+                    {
+                        // 本次没有调用编号。仅提示连按，保留上一次的进行中状态和回执。
+                        self.direct_notice(notice, cx);
+                        return Ok(());
+                    }
+                    return Err(error.message());
+                }
+            };
             if let Some(session) = review {
                 self.link_review = Some((invocation, source, session));
             } else {

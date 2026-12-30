@@ -2,7 +2,7 @@
 use crate::{
     browser_actions::{BrowserCommand, BrowserEvent, BrowserOutcome},
     eaclip::{self, Verb},
-    execution::{ExecutionEvent, ExecutionOutcome},
+    execution::{ExecutionEvent, ExecutionOutcome, SubmitError},
     plugins::PluginActionRef,
     ActionSpec, Context, HitSource, Workspace,
 };
@@ -80,6 +80,17 @@ impl Issue {
             hint,
         })
     }
+}
+
+pub(crate) fn host_busy(
+    error: &SubmitError,
+    reference: &PluginActionRef,
+    source: HitSource,
+) -> Option<Notice> {
+    if !matches!(error, SubmitError::Busy(_)) {
+        return None;
+    }
+    Issue::Busy.notice(&ActionSpec::Plugin(reference.clone()), source)
 }
 
 pub(crate) fn host_rejection(reference: &PluginActionRef, source: HitSource) -> Option<Notice> {

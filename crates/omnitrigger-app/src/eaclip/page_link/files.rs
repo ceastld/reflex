@@ -1,8 +1,6 @@
 //! 只取得原资源管理器或桌面的选区。收藏的是路径，不打开文件，也不经过系统剪贴板。
-use super::{connect, root, Host};
-use crate::selection_actions::{
-    file_menu_selection, MenuSelection, MENU_TARGET_CHANGED, SELECTION_CHANGED,
-};
+use super::{capture_host, Host};
+use crate::selection_actions::{file_menu_selection, MenuSelection, SELECTION_CHANGED};
 use omnitrigger_actions::CancellationToken;
 use omnitrigger_windows::{
     stat_local_path, validate_explorer_context, validate_local_path, ExplorerContextSnapshot,
@@ -72,24 +70,19 @@ fn capture_with<T>(
 pub(super) fn capture(
     target: &ScriptTarget,
     token: &CancellationToken,
+    current: &dyn Fn() -> Result<(), String>,
 ) -> Result<(Host, Vec<String>), String> {
-    let result = capture_with(
+    capture_with(
         || {
-            target
-                .ensure_foreground()
-                .map_err(|_| MENU_TARGET_CHANGED)?;
+            current()?;
             file_menu_selection(target, token)
         },
         || {
-            let host = connect(&root()?).map_err(|_| "未能连接 EaClip，请检查扩展状态。")?;
-            if host.peer.registration.is_some() && host.ready() != Ok(true) {
+            let host = capture_host(current)?;
+            if host.peer.registration.is_some() && host.ready_checked(current) != Ok(true) {
                 return Err("EaClip 实例已变化或暂不可用，未保存。".into());
             }
             Ok(host)
         },
-    )?;
-    target
-        .ensure_foreground()
-        .map_err(|_| MENU_TARGET_CHANGED)?;
-    Ok(result)
+    )
 }

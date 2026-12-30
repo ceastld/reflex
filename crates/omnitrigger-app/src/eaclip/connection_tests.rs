@@ -22,6 +22,7 @@ fn running_before_listening_accepts_a_registered_host_only_for_actions() {
         let mut probes = Vec::new();
         let result = wait_for_listener(
             allow_registered,
+            &|| Ok(()),
             |allowed| {
                 probes.push(allowed);
                 if probes.len() < 3 {
@@ -51,6 +52,7 @@ fn cold_start_is_single_and_only_the_installed_listener_can_complete_it() {
         let mut starts = 0;
         let result = wait_for_listener(
             true,
+            &|| Ok(()),
             |allowed| {
                 probes.push(allowed);
                 if probes.len() < 4 {
@@ -87,6 +89,7 @@ fn listener_appearing_during_installation_verification_prevents_launch() {
     let mut probes = 0;
     let peer = wait_for_listener(
         true,
+        &|| Ok(()),
         |allowed| {
             probes += 1;
             if probes == 1 {
@@ -110,6 +113,7 @@ fn timeout_and_identity_errors_are_terminal() {
         let mut probes = 0;
         let result = wait_for_listener(
             true,
+            &|| Ok(()),
             |_| {
                 probes += 1;
                 match probes {
@@ -133,5 +137,115 @@ fn timeout_and_identity_errors_are_terminal() {
             result.err().as_deref(),
             Some(if timeout { "超时" } else { "身份不符" })
         );
+    }
+}
+
+#[test]
+fn losing_the_target_during_verification_prevents_even_a_background_start() {
+    let current = std::cell::Cell::new(true);
+    let result = wait_for_listener(
+        true,
+        &|| {
+            if current.get() {
+                Ok(())
+            } else {
+                Err("已切换窗口".into())
+            }
+        },
+        |_| Ok(None),
+        || Ok(false),
+        || {
+            current.set(false);
+            Ok(())
+        },
+        || panic!("校验安装时切走，不再启动宿主"),
+        || panic!("不应继续等待"),
+    );
+    assert_eq!(result.err().as_deref(), Some("已切换窗口"));
+}
+
+#[test]
+fn a_target_lost_while_waiting_for_the_port_cannot_resume_on_return() {
+    use std::cell::Cell;
+    for started_elsewhere in [false, true] {
+        let active = Cell::new(true);
+        let mut starts = 0;
+        let mut waits = 0;
+        let mut polls = 0;
+        let result = wait_for_listener(
+            true,
+            &|| {
+                if active.get() {
+                    Ok(())
+                } else {
+                    Err("原窗口已失焦".into())
+                }
+            },
+            |_| {
+                polls += 1;
+                Ok(None)
+            },
+            || Ok(started_elsewhere),
+            || Ok(()),
+            || {
+                starts += 1;
+                Ok(())
+            },
+            || {
+                waits += 1;
+                active.set(waits != 1);
+                assert!(waits < 3);
+                Ok(())
+            },
+        );
+        assert_eq!(result.err().as_deref(), Some("原窗口已失焦"));
+        assert_eq!(waits, 1);
+        assert_eq!(starts, usize::from(!started_elsewhere));
+        assert_eq!(polls, starts + 1);
+    }
+}
+
+#[test]
+fn clipboard_wait_stops_on_the_first_observed_switch_even_if_focus_returns() {
+    use std::cell::Cell;
+    for source in [
+        InvocationSource::QuickSearch,
+        InvocationSource::Action,
+        InvocationSource::PanelButton,
+    ] {
+        for verb in [
+            Verb::ClipToggle,
+            Verb::ClipShow,
+            Verb::ClipboardMenu,
+            Verb::SearchClipboard,
+        ] {
+            let foreground = Cell::new(true);
+            let mut replies = [health::State::Busy, health::State::Ready].into_iter();
+            let current = || {
+                source.check_target(verb, || {
+                    if foreground.replace(true) {
+                        Ok(())
+                    } else {
+                        Err("原窗口已切换".into())
+                    }
+                })
+            };
+            let result = health::when_free(
+                &current,
+                || Ok(replies.next().unwrap()),
+                || {
+                    foreground.set(false);
+                    Ok(())
+                },
+            );
+            let expected = if source == InvocationSource::PanelButton {
+                crate::panel_direct::TARGET_CHANGED
+            } else {
+                crate::selection_actions::MENU_TARGET_CHANGED
+            };
+            assert_eq!(result.unwrap_err(), expected);
+            assert!(foreground.get());
+            assert_eq!(replies.len(), 1);
+        }
     }
 }

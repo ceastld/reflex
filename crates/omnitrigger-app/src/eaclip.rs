@@ -563,9 +563,14 @@ impl Host {
     }
 
     fn ready(&self) -> Result<bool, String> {
+        self.ready_checked(&|| Ok(()))
+    }
+
+    fn ready_checked(&self, current: &dyn Fn() -> Result<(), String>) -> Result<bool, String> {
         // 已连接后的二次检查和诊断只给锁竞争留一个短窗口，不重新等待启动。
         let mut retries = 2;
         health::when_free(
+            current,
             || self.health(),
             || {
                 if retries == 0 {
@@ -652,14 +657,22 @@ fn launch(dir: &Path) -> Result<(), String> {
 }
 
 fn connect(dir: &Path) -> Result<Host, String> {
-    connect_host(dir, true)
+    connect_checked(dir, &|| Ok(()))
+}
+
+fn connect_checked(dir: &Path, current: &dyn Fn() -> Result<(), String>) -> Result<Host, String> {
+    connect_host(dir, true, current)
 }
 
 fn connect_installed(dir: &Path) -> Result<Host, String> {
-    connect_host(dir, false)
+    connect_host(dir, false, &|| Ok(()))
 }
 
-fn connect_host(dir: &Path, allow_registered: bool) -> Result<Host, String> {
+fn connect_host(
+    dir: &Path,
+    allow_registered: bool,
+    current: &dyn Fn() -> Result<(), String>,
+) -> Result<Host, String> {
     let mut deadline = None;
     let mut pause = || -> Result<(), String> {
         let deadline = *deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(15));
@@ -671,6 +684,7 @@ fn connect_host(dir: &Path, allow_registered: bool) -> Result<Host, String> {
     };
     let peer = wait_for_listener(
         allow_registered,
+        current,
         |allow| listener(dir, allow),
         running,
         || package::verify_installed(dir).map(drop),
@@ -679,7 +693,7 @@ fn connect_host(dir: &Path, allow_registered: bool) -> Result<Host, String> {
     )?;
     // 一旦找到监听方，后续只等该实例的窗口就绪。身份或登记发生变化立即失败。
     let host = Host::new(dir, peer);
-    while !health::when_free(|| host.health(), &mut pause)? {
+    while !health::when_free(current, || host.health(), &mut pause)? {
         pause()?;
     }
     Ok(host)
@@ -687,28 +701,36 @@ fn connect_host(dir: &Path, allow_registered: bool) -> Result<Host, String> {
 
 fn wait_for_listener(
     mut allow_registered: bool,
+    current: &dyn Fn() -> Result<(), String>,
     mut lookup: impl FnMut(bool) -> Result<Option<Peer>, String>,
     mut is_running: impl FnMut() -> Result<bool, String>,
     verify: impl FnOnce() -> Result<(), String>,
     start: impl FnOnce() -> Result<(), String>,
     mut pause: impl FnMut() -> Result<(), String>,
 ) -> Result<Peer, String> {
+    current()?;
     if let Some(peer) = lookup(allow_registered)? {
         return Ok(peer);
     }
     if !is_running()? {
+        current()?;
         verify()?;
+        // 校验安装清单可能耗时。窗口已经切走时，不能再启动宿主。
+        current()?;
         if let Some(peer) = lookup(allow_registered)? {
             return Ok(peer);
         }
         if !is_running()? {
+            current()?;
             start()?;
             allow_registered = false;
         }
     }
     // 外部宿主可能先出现进程、后开放端口。只有自行启动或验收安装时才限定发行版。
     loop {
+        current()?;
         pause()?;
+        current()?;
         if let Some(peer) = lookup(allow_registered)? {
             return Ok(peer);
         }
@@ -816,7 +838,7 @@ pub(crate) fn invoke(
         return Err("请在目标应用中用组合或轮盘触发此动作。".into());
     }
     let dir = root()?;
-    let host = connect(&dir)?;
+    let host = connect_checked(&dir, &check_target)?;
     running_host::require_draft_protection(&host, verb)?;
     let snapshot = target.snapshot()?;
     verb.check_origin(snapshot.process_id, host.peer.pid)?;
@@ -845,7 +867,7 @@ pub(crate) fn invoke(
     // 抓取选区或网页可能耗时。开发实例还须复核其登记和当前数据目录。
     if capture && host.peer.registration.is_some() {
         host.check_owner()?;
-        if !host.ready()? {
+        if !host.ready_checked(&check_target)? {
             return Err("EaClip 窗口尚未就绪，未发送命令。".into());
         }
     }

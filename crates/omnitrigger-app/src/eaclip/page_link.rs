@@ -260,6 +260,35 @@ impl Session {
     }
 }
 
+fn capture_host(current: &dyn Fn() -> Result<(), String>) -> Result<Host, String> {
+    root()
+        .and_then(|dir| super::connect_checked(&dir, current))
+        .map_err(|_| "未能连接 EaClip，请检查扩展状态。".to_owned())
+}
+
+// 只在采集原窗口内容期间检查。记住等待中观察到的失焦，即使切回也不能把它误报成连接错误。
+fn with_original<T>(
+    token: &CancellationToken,
+    foreground: impl Fn() -> bool,
+    capture: impl FnOnce(&dyn Fn() -> Result<(), String>) -> Result<T, String>,
+) -> Result<T, String> {
+    let lost = std::cell::Cell::new(false);
+    let current = || {
+        if token.is_cancelled() {
+            return Err(CANCELLED.to_owned());
+        }
+        if lost.get() || !foreground() {
+            lost.set(true);
+            return Err(crate::selection_actions::MENU_TARGET_CHANGED.to_owned());
+        }
+        Ok(())
+    };
+    current()?;
+    let result = capture(&current);
+    current()?;
+    result
+}
+
 pub(crate) fn prepare(
     target: ScriptTarget,
     verb: super::Verb,
@@ -271,41 +300,48 @@ pub(crate) fn prepare(
     let cancel = CancellationToken::new();
     let token = cancel.clone();
     let run = move || {
-        let (host, subject) = match verb {
-            super::Verb::SaveTypedLink => {
-                // 手填时未选文件夹就取消，无需为打开空表单而启动宿主。
-                let host = std::cell::LazyCell::new(|| {
-                    root()
-                        .and_then(|dir| connect(&dir))
-                        .map_err(|_| "未能连接 EaClip，请检查扩展状态。".to_owned())
-                });
-                return review_with(
-                    || host.as_ref().map_err(Clone::clone),
-                    Subject::TypedLink,
-                    show,
-                    token,
-                    Instant::now() + REVIEW_TIME,
-                );
-            }
-            super::Verb::SaveSelectedFiles => {
-                let (host, paths) = files::capture(&target, &token)?;
-                (host, Subject::Files(paths))
-            }
-            super::Verb::SaveSelectedLink => {
-                let (host, title, url) = selection::capture(&target, &token)?;
-                (host, Subject::Link { title, url })
-            }
-            super::Verb::SavePageLink => {
-                target.ensure_foreground().map_err(|_| BAD_PAGE)?;
-                let host = connect(&root()?)?;
-                target.ensure_foreground().map_err(|_| BAD_PAGE)?;
-                let (title, url) = script_browser::foreground_page(&target, PageUse::Collection)
-                    .map_err(|_| BAD_PAGE)?;
-                target.ensure_foreground().map_err(|_| BAD_PAGE)?;
-                (host, Subject::Link { title, url })
-            }
-            _ => return Err("此动作不支持收藏核对。".into()),
-        };
+        if matches!(verb, super::Verb::SaveTypedLink) {
+            // 手填时未选文件夹就取消，无需为打开空表单而启动宿主。
+            let host = std::cell::LazyCell::new(|| {
+                root()
+                    .and_then(|dir| connect(&dir))
+                    .map_err(|_| "未能连接 EaClip，请检查扩展状态。".to_owned())
+            });
+            return review_with(
+                || host.as_ref().map_err(Clone::clone),
+                Subject::TypedLink,
+                show,
+                token,
+                Instant::now() + REVIEW_TIME,
+            );
+        }
+        let snapshot = with_original(
+            &token,
+            || target.ensure_foreground().is_ok(),
+            |current| match verb {
+                super::Verb::SaveSelectedFiles => {
+                    let (host, paths) = files::capture(&target, &token, current)?;
+                    Ok((host, Subject::Files(paths)))
+                }
+                super::Verb::SaveSelectedLink => {
+                    let (host, title, url) = selection::capture(&target, &token, current)?;
+                    Ok((host, Subject::Link { title, url }))
+                }
+                super::Verb::SavePageLink => {
+                    let host = capture_host(current)?;
+                    current()?;
+                    let (title, url) =
+                        script_browser::foreground_page(&target, PageUse::Collection)
+                            .map_err(|_| BAD_PAGE)?;
+                    Ok((host, Subject::Link { title, url }))
+                }
+                _ => Err("此动作不支持收藏核对。".into()),
+            },
+        );
+        if token.is_cancelled() {
+            return Ok(CANCELLED);
+        }
+        let (host, subject) = snapshot?;
         review(&host, subject, show, token, Instant::now() + REVIEW_TIME)
     };
     (

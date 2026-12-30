@@ -117,6 +117,41 @@ fn selection_is_captured_before_connect_and_checked_again_just_before_one_send()
 }
 
 #[test]
+fn switching_away_during_host_start_does_not_read_another_selection_or_send() {
+    let mut reads = 0;
+    let active = std::cell::Cell::new(true);
+    let result = with_selection(
+        42,
+        || {
+            reads += 1;
+            Ok(folder(&[FIRST]))
+        },
+        || {
+            super::super::wait_for_listener(
+                true,
+                &|| {
+                    active
+                        .get()
+                        .then_some(())
+                        .ok_or_else(|| MENU_TARGET_CHANGED.to_owned())
+                },
+                |_| Ok(None),
+                || Ok(false),
+                || Ok(()),
+                || Ok(()),
+                || {
+                    assert!(active.replace(false));
+                    Ok(())
+                },
+            )
+        },
+        |_, _| panic!("取消后不提交菜单"),
+    );
+    assert_eq!(result.unwrap_err(), MENU_TARGET_CHANGED);
+    assert_eq!(reads, 1);
+}
+
+#[test]
 fn folder_tab_source_selection_order_and_empty_transitions_veto_the_whole_request() {
     for (before, after) in [
         (folder(&[FIRST]), folder(&[SECOND])),

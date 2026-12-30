@@ -1,5 +1,5 @@
 //! 整段选区必须是一个明确的网址。解析结果只用于默认标题，收藏保留原字符串。
-use super::{connect, root, valid_url, Host};
+use super::{capture_host, valid_url, Host};
 use crate::selection_actions;
 use omnitrigger_actions::CancellationToken;
 use omnitrigger_windows::ScriptTarget;
@@ -109,6 +109,7 @@ pub(super) fn capture_with<T>(
 pub(super) fn capture(
     target: &ScriptTarget,
     token: &CancellationToken,
+    current: &dyn Fn() -> Result<(), String>,
 ) -> Result<(Host, String, String), String> {
     let info = target.info().map_err(|_| TARGET)?;
     if !info.is_foreground {
@@ -117,10 +118,10 @@ pub(super) fn capture(
     capture_with(
         info.process_id,
         &info.process_name,
-        || !token.is_cancelled() && target.ensure_foreground().is_ok(),
+        || current().is_ok(),
         || selection_actions::read_text(target, token),
         || {
-            let host = connect(&root()?)?;
+            let host = capture_host(current)?;
             Ok((host.peer.pid, host))
         },
     )

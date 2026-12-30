@@ -38,11 +38,16 @@ pub(super) fn validate(data: &Value, pid: u32, debug: bool) -> Result<State, Str
 }
 
 pub(super) fn when_free(
+    current: &dyn Fn() -> Result<(), String>,
     mut check: impl FnMut() -> Result<State, String>,
     mut pause: impl FnMut() -> Result<(), String>,
 ) -> Result<bool, String> {
     loop {
-        match check()? {
+        // 在每次请求前后复核原窗口。失焦要保留原错误，不能混入“宿主正忙”。
+        current()?;
+        let state = check()?;
+        current()?;
+        match state {
             State::Busy => pause().map_err(|_| HOST_BUSY)?,
             State::Starting => return Ok(false),
             State::Ready => return Ok(true),
@@ -78,6 +83,7 @@ mod tests {
                 let mut sequence = [busy(), busy(), response.clone()].into_iter();
                 let mut waits = 0;
                 let outcome = when_free(
+                    &|| Ok(()),
                     || validate(&sequence.next().unwrap(), 42, debug),
                     || {
                         waits += 1;
@@ -113,6 +119,7 @@ mod tests {
             let mut sequence = [busy(), wrong].into_iter();
             let mut waits = 0;
             let result = when_free(
+                &|| Ok(()),
                 || validate(&sequence.next().unwrap(), 42, false),
                 || {
                     waits += 1;
@@ -124,15 +131,55 @@ mod tests {
         }
         let mut statuses = [Ok(State::Busy), Err("登记已切换".into())].into_iter();
         assert_eq!(
-            when_free(|| statuses.next().unwrap(), || Ok(())),
+            when_free(&|| Ok(()), || statuses.next().unwrap(), || Ok(())),
             Err("登记已切换".into())
         );
+    }
+
+    #[test]
+    fn focus_loss_is_not_retried_or_reported_as_host_busy() {
+        use std::cell::Cell;
+        for state in [State::Starting, State::Busy, State::Ready] {
+            let current = Cell::new(true);
+            let guard = || {
+                if current.get() {
+                    Ok(())
+                } else {
+                    Err("窗口已切换".into())
+                }
+            };
+            let result = when_free(
+                &guard,
+                || {
+                    current.set(false);
+                    Ok(state)
+                },
+                || panic!("检测到切窗后不能等待或重试"),
+            );
+            assert_eq!(result.unwrap_err(), "窗口已切换");
+            current.set(true);
+            let mut probes = 0;
+            let result = when_free(
+                &guard,
+                || {
+                    probes += 1;
+                    Ok(if probes == 1 { State::Busy } else { state })
+                },
+                || {
+                    current.set(false);
+                    Ok(())
+                },
+            );
+            assert_eq!(result.unwrap_err(), "窗口已切换");
+            assert_eq!(probes, 1);
+        }
     }
 
     #[test]
     fn busy_uses_the_existing_wait_budget() {
         let mut polls = 0;
         let result = when_free(
+            &|| Ok(()),
             || {
                 polls += 1;
                 Ok(State::Busy)
