@@ -6,18 +6,18 @@ use crate::{
 };
 
 impl PanelItem {
-    /// 标题与面板直连词对应，且已核实启动器。不能据此推断旧动作实际做了什么。
-    pub(super) fn legacy_direct(&self) -> Option<PanelDirect> {
+    /// 标题与直连词对应，且已核实启动器。不能据此推断旧动作实际做了什么。
+    pub(super) fn legacy_alias(&self) -> Option<Verb> {
         if !crate::legacy_wheel::calls_quicker(&self.binding.action) {
             return None;
         }
-        PanelDirect::from_query(&self.title)
+        Verb::exact_query(&self.title)
     }
 
     /// items 已按呼出时的应用和指针窗口匹配。不能再按分组、筛选词或就绪状态缩小范围。
     pub(super) fn requires_choice(&self, items: &[Self]) -> bool {
         crate::legacy_wheel::calls_quicker(&self.binding.action)
-            && (PanelDirect::from_query(&self.title).is_some()
+            && (Verb::exact_query(&self.title).is_some()
                 || items
                     .iter()
                     .any(|direct| crate::service::shadows_quicker(&direct.binding, &self.binding)))
@@ -76,8 +76,8 @@ pub(super) fn source_badge(label: &'static str) -> Div {
 }
 
 impl PanelDirect {
-    fn from_query(query: &str) -> Option<Self> {
-        match Verb::panel_query(query).or_else(|| Verb::menu_query(query))? {
+    fn from_verb(verb: Verb) -> Option<Self> {
+        match verb {
             Verb::FileMenu => Some(PanelDirect::FileMenu),
             Verb::WindowMenu => Some(PanelDirect::WindowMenu),
             Verb::TextMenu => Some(PanelDirect::TextMenu),
@@ -109,7 +109,7 @@ impl PanelContext {
         if !self.direct_queries {
             return None;
         }
-        PanelDirect::from_query(query)
+        Verb::exact_query(query).and_then(PanelDirect::from_verb)
     }
 
     pub(super) fn direct_request(&self, action: PanelDirect) -> Option<PanelRequest> {
@@ -143,11 +143,17 @@ impl TriggerPanel {
     }
 
     pub(super) fn manual_footer(&self, base: Div, item: &PanelItem) -> Div {
-        let message = match item.legacy_direct() {
-            Some(action) if self.context.direct_queries => format!(
-                "旧卡会调用 Quicker，输入 {} 可查找 EaClip 直连",
-                action.alias()
-            ),
+        let message = match item.legacy_alias() {
+            Some(verb) if self.context.direct_queries => match PanelDirect::from_verb(verb) {
+                Some(action) => format!(
+                    "旧卡会调用 Quicker，输入 {} 可查找 EaClip 直连",
+                    action.alias()
+                ),
+                None => format!(
+                    "旧卡会调用 Quicker，在快搜输入 ea:{} 可查找直连",
+                    verb.wheel_label()
+                ),
+            },
             Some(_) => "旧卡会调用 Quicker，请明确选择要运行的卡片".to_owned(),
             None => "同一输入有 EaClip 专属绑定，旧卡会调用 Quicker".to_owned(),
         };

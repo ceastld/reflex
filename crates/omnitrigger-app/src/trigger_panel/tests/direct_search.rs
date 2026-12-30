@@ -55,7 +55,7 @@ fn source_labels_distinguish_same_named_bindings_without_exposing_arguments() {
         panic!()
     };
     external.command.program = "other.exe".into();
-    assert!(menu.legacy_direct().is_none() && menu.source_label(None).is_none());
+    assert!(menu.legacy_alias().is_none() && menu.source_label(None).is_none());
     assert_eq!(menu.source_label(direct), Some("外部动作"));
     assert!(!menu.source_hint("外部动作").contains("Quicker"));
     menu.binding.action = ActionSpec::Plugin(PluginActionRef::eaclip(Verb::FileMenu));
@@ -88,6 +88,8 @@ fn source_labels_distinguish_same_named_bindings_without_exposing_arguments() {
 fn daily_aliases_select_the_header_independently_of_card_filters() {
     for (term, expected) in [
         ("文件菜单", PanelDirect::FileMenu),
+        ("打开文件菜单", PanelDirect::FileMenu),
+        (" WenJianCaiDan ", PanelDirect::FileMenu),
         ("  WjcD ", PanelDirect::FileMenu),
         ("窗口菜单", PanelDirect::WindowMenu),
         ("  CkCd ", PanelDirect::WindowMenu),
@@ -101,6 +103,8 @@ fn daily_aliases_select_the_header_independently_of_card_filters() {
         ("  SsJtB ", PanelDirect::SearchClipboard),
         (" JtBsS ", PanelDirect::SearchClipboard),
         ("剪贴板", PanelDirect::Clipboard),
+        ("独立剪贴板", PanelDirect::Clipboard),
+        (" JianTieBan ", PanelDirect::Clipboard),
         ("剪贴板历史", PanelDirect::Clipboard),
         ("切换剪贴板历史", PanelDirect::Clipboard),
         ("JTB", PanelDirect::Clipboard),
@@ -124,6 +128,11 @@ fn daily_aliases_select_the_header_independently_of_card_filters() {
     for other in [
         "",
         "剪贴",
+        "文件菜",
+        "打开文件菜单设置",
+        "独立剪贴板设置",
+        "wenjiancaidanx",
+        "jiantieban 1",
         "文件菜单设置",
         "动作 wjcd",
         "jtb1",
@@ -297,6 +306,8 @@ fn matching_gesture_uses_the_same_scoped_guard_for_a_renamed_card() {
 fn old_file_and_clipboard_cards_are_never_implicit_targets_or_skipped_over() {
     for title in [
         "文件菜单",
+        "打开文件菜单",
+        " WenJianCaiDan ",
         "窗口菜单",
         "文本菜单",
         "剪贴板菜单",
@@ -309,6 +320,8 @@ fn old_file_and_clipboard_cards_are_never_implicit_targets_or_skipped_over() {
         " CkCd ",
         "JTBCD",
         "剪贴板",
+        "独立剪贴板",
+        " JianTieBan ",
         "打开剪贴板历史",
         "打开剪贴板",
         "剪贴板历史",
@@ -318,7 +331,7 @@ fn old_file_and_clipboard_cards_are_never_implicit_targets_or_skipped_over() {
         "dkjtb",
     ] {
         let mut cards = old_pair(title);
-        assert!(cards[0].legacy_direct().is_some());
+        assert!(cards[0].legacy_alias().is_some());
         assert_eq!(first_ready(&cards, &[0, 1]), Some(0));
         assert_eq!(automatic_choice(&cards, &[0, 1]), None);
         assert_eq!(enter_target(&cards, &[0, 1], None, title), None);
@@ -337,6 +350,40 @@ fn old_file_and_clipboard_cards_are_never_implicit_targets_or_skipped_over() {
         enter_target(&old_pair("文件菜单"), &[1], None, "文件"),
         Some(72)
     );
+}
+
+#[test]
+fn quick_search_only_aliases_protect_old_cards_without_running_tools_or_copying() {
+    let context = direct_context();
+    for title in [
+        "切换聚合搜索",
+        " JhSs ",
+        "收藏网页链接",
+        "xzlj",
+        "新建笔记",
+        "sssc",
+        "打开收藏",
+        "书签菜单",
+        "cklb",
+        "只读文字收藏",
+        "复制选区收藏",
+        "FZSC",
+        "收藏选中文件",
+        "手动收藏网址",
+    ] {
+        let cards = old_pair(title);
+        assert!(context.exact(title).is_none(), "{title}");
+        assert!(cards[0].legacy_alias().is_some(), "{title}");
+        assert_eq!(automatic_choice(&cards, &[0, 1]), None, "{title}");
+        assert_eq!(enter_target(&cards, &[0, 1], None, title), None, "{title}");
+        assert_eq!(enter_target(&cards, &[0, 1], Some(0), title), Some(71));
+        assert_eq!(automatic_choice(&cards, &[1, 0]), Some(0));
+    }
+    for title in ["文件菜", "剪贴", "聚合", "收藏", "fzsc 1", "剪贴板设置"] {
+        let cards = old_pair(title);
+        assert!(cards[0].legacy_alias().is_none(), "{title}");
+        assert_eq!(automatic_choice(&cards, &[0, 1]), Some(0));
+    }
 }
 
 #[test]
@@ -386,11 +433,15 @@ fn check_legacy_choices(
 ) {
     for (title, partial, expected) in [
         ("文件菜单", "文件菜", PanelDirect::FileMenu),
+        ("打开文件菜单", "打开文件", PanelDirect::FileMenu),
+        ("WenJianCaiDan", "wenjian", PanelDirect::FileMenu),
         ("窗口菜单", "窗口菜", PanelDirect::WindowMenu),
         ("文本菜单", "文本菜", PanelDirect::TextMenu),
         ("剪贴板菜单", "剪贴板菜", PanelDirect::ClipboardMenu),
         ("搜索剪贴板", "搜索剪贴", PanelDirect::SearchClipboard),
         ("剪贴板", "剪贴", PanelDirect::Clipboard),
+        ("独立剪贴板", "独立剪", PanelDirect::Clipboard),
+        ("JianTieBan", "jiantie", PanelDirect::Clipboard),
         ("打开剪贴板历史", "打开剪", PanelDirect::ClipShow),
     ] {
         let cards = old_pair(title);
@@ -410,8 +461,8 @@ fn check_legacy_choices(
             press(panel, "enter", false, window, cx);
             assert!(panel.is_visible() && rx.try_recv().is_err());
             assert_eq!(
-                panel.manual_choice().and_then(PanelItem::legacy_direct),
-                Some(expected)
+                panel.manual_choice().and_then(PanelItem::legacy_alias),
+                Some(expected.verb())
             );
             assert!(panel.selected.is_none());
             drop(panel.footer(true));
@@ -442,8 +493,8 @@ fn check_legacy_choices(
                 panel.present(window, cx);
                 type_query(panel, partial, cx);
                 assert_eq!(
-                    panel.manual_choice().and_then(PanelItem::legacy_direct),
-                    Some(expected)
+                    panel.manual_choice().and_then(PanelItem::legacy_alias),
+                    Some(expected.verb())
                 );
                 type_query(panel, title, cx);
                 assert!(panel.manual_choice().is_none());

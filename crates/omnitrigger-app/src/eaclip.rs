@@ -119,10 +119,16 @@ impl Verb {
     /// 触发面板与普通快搜共用的精确别名。是否可用由各入口按当前配置核对。
     pub(crate) fn panel_query(query: &str) -> Option<Self> {
         let query = query.trim();
-        if query == "文件菜单" || query.eq_ignore_ascii_case("wjcd") {
+        if matches!(query, "文件菜单" | "打开文件菜单")
+            || query.eq_ignore_ascii_case("wjcd")
+            || query.eq_ignore_ascii_case("wenjiancaidan")
+        {
             Some(Self::FileMenu)
-        } else if matches!(query, "剪贴板" | "剪贴板历史" | "切换剪贴板历史")
-            || query.eq_ignore_ascii_case("jtb")
+        } else if matches!(
+            query,
+            "剪贴板" | "独立剪贴板" | "剪贴板历史" | "切换剪贴板历史"
+        ) || query.eq_ignore_ascii_case("jtb")
+            || query.eq_ignore_ascii_case("jiantieban")
         {
             Some(Self::ClipToggle)
         } else if matches!(query, "打开剪贴板" | "打开剪贴板历史")
@@ -139,7 +145,25 @@ impl Verb {
         }
     }
 
-    /// 只在普通快搜中匹配。不得在只读入口不可用时改为发送复制命令。
+    /// 完整别名也用于识别面板中需要用户明确选择的旧卡。只有页眉支持的动作能直接回车。
+    pub(crate) fn exact_query(query: &str) -> Option<Self> {
+        Self::panel_query(query)
+            .or_else(|| Self::menu_query(query))
+            .or_else(|| Self::collection_query(query))
+            .or_else(|| match query.trim().to_ascii_lowercase().as_str() {
+                "聚合搜索" | "切换聚合搜索" | "jhss" => Some(Self::SearchToggle),
+                "收藏网页链接" | "wysc" => Some(Self::SavePageLink),
+                "收藏选中网址" | "xzlj" => Some(Self::SaveSelectedLink),
+                "新建笔记" | "xjbj" => Some(Self::NewNote),
+                "搜索收藏" | "sssc" => Some(Self::SearchFavorites),
+                "打开收藏" | "dksc" => Some(Self::OpenFavorites),
+                "书签菜单" | "sqcd" => Some(Self::Bookmarks),
+                "重开列表" | "cklb" => Some(Self::ReopenList),
+                _ => None,
+            })
+    }
+
+    /// 不得在只读入口不可用时改为发送复制命令。
     pub(crate) fn collection_query(query: &str) -> Option<Self> {
         let query = query.trim();
         if matches!(query, "选中收藏" | "只读文字收藏") || query.eq_ignore_ascii_case("xzsc")

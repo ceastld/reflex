@@ -104,23 +104,12 @@ impl EaClipShortcuts {
     }
 
     pub(super) fn direct_query(query: &str) -> Option<Verb> {
-        let query = query.trim();
-        Verb::panel_query(query)
-            .or_else(|| Verb::menu_query(query))
-            .or_else(|| Verb::collection_query(query))
-            .or_else(|| match query.to_ascii_lowercase().as_str() {
-                "文件菜" | "打开文件菜单" | "wenjiancaidan" => Some(Verb::FileMenu),
-                "剪贴" | "独立剪贴板" | "jiantieban" => Some(Verb::ClipToggle),
-                "聚合搜索" | "切换聚合搜索" | "jhss" => Some(Verb::SearchToggle),
-                "收藏网页链接" | "wysc" => Some(Verb::SavePageLink),
-                "收藏选中网址" | "xzlj" => Some(Verb::SaveSelectedLink),
-                "新建笔记" | "xjbj" => Some(Verb::NewNote),
-                "搜索收藏" | "sssc" => Some(Verb::SearchFavorites),
-                "打开收藏" | "dksc" => Some(Verb::OpenFavorites),
-                "书签菜单" | "sqcd" => Some(Verb::Bookmarks),
-                "重开列表" | "cklb" => Some(Verb::ReopenList),
-                _ => None,
-            })
+        // 两个简短片段只在快搜中提前显示结果，面板仍允许继续筛选。
+        match query.trim() {
+            "文件菜" => Some(Verb::FileMenu),
+            "剪贴" => Some(Verb::ClipToggle),
+            term => Verb::exact_query(term),
+        }
     }
 
     pub(super) fn protected_query(&self, query: &str) -> Option<Verb> {
@@ -683,8 +672,12 @@ mod tests {
         let index = shortcut_index(&plugins, false);
         for (query, verb) in [
             ("\u{3000}文件菜单 ", Verb::FileMenu),
+            ("打开文件菜单", Verb::FileMenu),
+            ("  WenJianCaiDan ", Verb::FileMenu),
             (" WjCd\t", Verb::FileMenu),
             ("剪贴板", Verb::ClipToggle),
+            ("独立剪贴板", Verb::ClipToggle),
+            ("JianTieBan", Verb::ClipToggle),
             (" 剪贴板历史", Verb::ClipToggle),
             ("切换剪贴板历史 ", Verb::ClipToggle),
             ("\tJtB\u{3000}", Verb::ClipToggle),
@@ -707,7 +700,9 @@ mod tests {
             "  ",
             "文件",
             "剪贴",
-            "打开文件菜单",
+            "文件菜",
+            "wenjiancaidanx",
+            "jiantieban 1",
             "剪贴板查看器",
             "剪贴板 历史",
             "打开剪贴板设置",
@@ -1040,7 +1035,6 @@ mod tests {
             ("独立剪贴板", Verb::ClipToggle),
             ("JianTieBan", Verb::ClipToggle),
         ] {
-            assert_eq!(Verb::panel_query(term), None);
             let mut index = shortcut_index(&plugins, false);
             let old = package("legacy", term.trim());
             index.actions.insert(0, SearchAction::from_package(&old));
