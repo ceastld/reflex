@@ -415,7 +415,7 @@ fn run_input_thread(
             if more_commands || message_count == MESSAGE_BATCH {
                 continue;
             }
-            let (timer_handle, hold_active, shell_poll, release_wait) = STATE.with(|slot| {
+            let (timer_handle, hold_active, context_wait, release_wait) = STATE.with(|slot| {
                 let slot = slot.borrow();
                 let state = slot.as_ref().expect("输入状态存在");
                 (
@@ -429,17 +429,14 @@ fn run_input_thread(
                         || state.replay.busy()
                         || !state.pending_drag_cancels.is_empty()
                         || (foreground_events.is_none() && state.engine.needs_process_context()),
-                    state.needs_shell_poll() || state.engine.needs_pointer_context(),
+                    state.context_wait_ms(Instant::now()),
                     state.release_wait_ms(),
                 )
             });
             let handles = timer_handle.map(|handle| [handle]);
-            let timeout = input_wait_timeout_ms(hold_active, shutdown_deadline).min(release_wait);
-            let timeout = if shell_poll {
-                timeout.min(125)
-            } else {
-                timeout
-            };
+            let timeout = input_wait_timeout_ms(hold_active, shutdown_deadline)
+                .min(release_wait)
+                .min(context_wait);
             let result = unsafe {
                 MsgWaitForMultipleObjectsEx(
                     handles.as_ref().map(|handles| handles.as_slice()),
@@ -569,7 +566,7 @@ fn refresh_process_context() {
         let mut slot = slot.borrow_mut();
         let state = slot.as_mut()?;
         state.check_foreground();
-        state.process_context_probe()
+        state.process_context_probe(Instant::now())
     });
     let Some((identity, epoch, cached_name)) = probe else {
         return;
@@ -755,6 +752,7 @@ struct ThreadState {
     /// 当前窗口的原始映像文件名。核心和角色判定各自去掉一次 .exe，不能复用已规范化的名称。
     foreground_image: Option<String>,
     process_resolved: bool,
+    failed_context_probes: u8,
     last_context_probe: Option<Instant>,
     pointer_context: Option<pointer_context::Snapshot>,
     overflow_reported: bool,
@@ -864,6 +862,7 @@ impl ThreadState {
             foreground_epoch: 0,
             foreground_image: None,
             process_resolved: false,
+            failed_context_probes: 0,
             last_context_probe: None,
             pointer_context: None,
             overflow_reported: false,
@@ -1255,6 +1254,7 @@ impl ThreadState {
             }) {
                 Ok(cancelled) => {
                     self.process_resolved = false;
+                    self.failed_context_probes = 0;
                     self.hold_specs = hold_specs;
                     if has_gesture {
                         self.ensure_gesture_trail();
@@ -1482,12 +1482,50 @@ impl ThreadState {
                 || self.engine.foreground_process() == Some("explorer"))
     }
 
-    fn process_context_probe(&self) -> Option<(foreground_context::Identity, u64, Option<String>)> {
-        let due = !self.process_resolved
-            || (self.needs_shell_poll()
-                && self
-                    .last_context_probe
-                    .is_none_or(|time| time.elapsed() >= Duration::from_millis(250)));
+    // 第一次查询失败后只主动唤醒三次。长期不可访问的进程只在输入循环
+    // 因其他事件醒来时复查，并限制频率。查询始终留在 Hook 回调外。
+    fn retry_wait_ms(&self, now: Instant) -> u32 {
+        let delay: u32 = match self.failed_context_probes {
+            0 => return 0,
+            1 => 50,
+            2 => 200,
+            3 => 1000,
+            _ => 5000,
+        };
+        let elapsed = self.last_context_probe.map_or(0, |last| {
+            now.saturating_duration_since(last)
+                .as_millis()
+                .min(u128::from(delay)) as u32
+        });
+        delay - elapsed
+    }
+
+    fn context_wait_ms(&self, now: Instant) -> u32 {
+        let mut wait = if (self.process_resolved && self.needs_shell_poll())
+            || self.engine.needs_pointer_context()
+        {
+            125
+        } else {
+            INFINITE
+        };
+        if (1..=3).contains(&self.failed_context_probes) && self.engine.needs_process_context() {
+            wait = wait.min(self.retry_wait_ms(now));
+        }
+        wait
+    }
+
+    fn process_context_probe(
+        &self,
+        now: Instant,
+    ) -> Option<(foreground_context::Identity, u64, Option<String>)> {
+        let due = if !self.process_resolved {
+            self.retry_wait_ms(now) == 0
+        } else {
+            self.needs_shell_poll()
+                && self.last_context_probe.is_none_or(|time| {
+                    now.saturating_duration_since(time) >= Duration::from_millis(250)
+                })
+        };
         (due && self.engine.needs_process_context()).then(|| {
             (
                 foreground_context::Identity {
@@ -1529,6 +1567,7 @@ impl ThreadState {
             self.foreground_epoch = self.foreground_epoch.wrapping_add(1);
             self.foreground_image = None;
             self.process_resolved = false;
+            self.failed_context_probes = 0;
             self.last_context_probe = None;
             self.pointer_context = None;
             let _ = self.with_engine(|engine| {
@@ -1551,19 +1590,26 @@ impl ThreadState {
             return;
         }
         let first_resolution = !self.process_resolved;
-        self.process_resolved = true;
         self.last_context_probe = Some(Instant::now());
         let previous = (
             self.engine.foreground_process().map(str::to_owned),
             self.engine.foreground_window_role(),
         );
-        if let Ok(cancelled) = self.with_engine(|engine| {
+        let result = self.with_engine(|engine| {
             if first_resolution {
                 engine.resolve_foreground_context(name, role)
             } else {
                 engine.set_foreground_context(name, role)
             }
-        }) {
+        });
+        self.process_resolved = name.is_some() && result.is_ok();
+        if self.process_resolved {
+            self.failed_context_probes = 0;
+        } else {
+            self.failed_context_probes = self.failed_context_probes.saturating_add(1);
+            self.foreground_image = None;
+        }
+        if let Ok(cancelled) = result {
             self.foreground_image = name.map(str::to_owned);
             if previous.0.as_deref() == self.engine.foreground_process()
                 && previous.1 == self.engine.foreground_window_role()
@@ -3029,6 +3075,10 @@ mod drag_tests;
 #[cfg(test)]
 #[path = "gesture_platform_tests.rs"]
 mod gesture_tests;
+
+#[cfg(test)]
+#[path = "gesture_resolution_tests.rs"]
+mod gesture_resolution_tests;
 
 #[cfg(test)]
 #[path = "region_platform_tests.rs"]

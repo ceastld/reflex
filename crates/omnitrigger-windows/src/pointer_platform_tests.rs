@@ -145,7 +145,7 @@ fn fallback_policy_reloads_raw_image_names_and_drops_them_on_window_change() {
         },
     };
     state.command(configure());
-    let (identity, epoch, cached) = state.process_context_probe().unwrap();
+    let (identity, epoch, cached) = state.process_context_probe(Instant::now()).unwrap();
     assert!(cached.is_none());
     let image = "Demo.EXE.exe";
     state.apply_process_context(identity, epoch, Some(image), WindowRole::Application);
@@ -155,7 +155,7 @@ fn fallback_policy_reloads_raw_image_names_and_drops_them_on_window_change() {
 
     // 重下发时原窗口未变，角色识别与核心均须拿到完整的原始文件名。
     state.command(configure());
-    let (window, generation, cached) = state.process_context_probe().unwrap();
+    let (window, generation, cached) = state.process_context_probe(Instant::now()).unwrap();
     assert_eq!(cached.as_deref(), Some(image));
     state.apply_process_context(
         window,
@@ -181,7 +181,11 @@ fn fallback_policy_reloads_raw_image_names_and_drops_them_on_window_change() {
         ..identity
     });
     state.apply_process_context(identity, epoch, Some(image), WindowRole::Application);
-    assert!(state.process_context_probe().unwrap().2.is_none());
+    assert!(state
+        .process_context_probe(Instant::now())
+        .unwrap()
+        .2
+        .is_none());
     assert!(state.pointer_context.is_none());
 }
 

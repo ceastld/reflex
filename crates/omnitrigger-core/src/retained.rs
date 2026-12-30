@@ -41,8 +41,8 @@ impl Engine {
         name: Option<&str>,
         role: crate::WindowRole,
     ) -> Result<Decision, crate::ProcessScopeError> {
-        // 同一窗口的进程名可能在鼠标已划出一段后才返回。仅续接已认领的纯全局手势，
-        // 保留原按下时的候选和轨迹。真实切窗仍由 switch_foreground 无条件取消。
+        // 同一窗口的进程名可能在按下鼠标后才返回。仅续接纯全局手势，
+        // 候选、轨迹和截止点都按原按下时确定。实际切窗仍无条件取消。
         if self.process_name.is_none()
             && self.window_role == crate::WindowRole::Unknown
             && name.is_some()
@@ -52,7 +52,14 @@ impl Engine {
             let result = self.set_foreground_context(name, role);
             // 名称校验失败时核心还未取消按压，仍须归还原会话。
             if result.is_ok() {
-                self.pressed.insert(gesture.button, PressState::Consumed);
+                let state = if gesture.started {
+                    PressState::Consumed
+                } else {
+                    // 仅还原已核验的单次按下，继续等位移、松开或原超时。
+                    self.pending.push(InputKind::Down(gesture.button));
+                    PressState::Pending
+                };
+                self.pressed.insert(gesture.button, state);
                 self.terminal_presses.insert(gesture.button);
             }
             self.gesture = Some(gesture);
@@ -83,12 +90,20 @@ impl Engine {
     fn take_global_gesture(&mut self) -> Option<super::GestureSession> {
         let gesture = self.gesture.as_ref()?;
         let button = gesture.button;
-        if !gesture.started
+        let isolated = match self.pressed.get(&button) {
+            Some(PressState::Pending) => {
+                !gesture.started && self.pending.as_slice() == [InputKind::Down(button)]
+            }
+            Some(PressState::Consumed) => gesture.started && self.pending.is_empty(),
+            _ => false,
+        };
+        if !isolated
             || gesture.blocked.is_active()
+            || self.hold.is_some()
+            || self.drag.is_some()
             || self.retained.is_some()
             || self.held_retained_prefix.is_some()
             || self.pressed.len() != 1
-            || self.pressed.get(&button) != Some(&PressState::Consumed)
             || !self.terminal_presses.contains(&button)
             || !self.excluded_applications.names().is_empty()
         {
