@@ -1,7 +1,9 @@
-//! 只用固定的本地定义配置 Chrome。新轮盘不复制源轮盘的动作、应用或触发器。
+//! 从目录配置 Chrome，可显式沿用当前轮盘的通用格。独立新轮盘不复制源轮盘配置。
 mod catalog;
 mod entry;
 pub(crate) use entry::{eaclip_request, supports_eaclip, ChromeTarget};
+#[cfg(test)]
+mod inherit_tests;
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -74,6 +76,7 @@ pub(crate) struct Picker {
     input: String,
     test_data: bool,
     separate: bool,
+    inherit_common: bool,
     first_group: Option<&'static str>,
     // 两个目标分别保留勾选、搜索站点和网页收藏类型。
     choices: [Rc<[Choice]>; 2],
@@ -101,6 +104,7 @@ impl Picker {
             test_data,
             choices: [choices.clone(), choices],
             separate: false,
+            inherit_common: false,
             first_group: None,
             selected: [current, defaults],
         }
@@ -110,9 +114,22 @@ impl Picker {
         self.source.override_for_process(Some(CHROME)).is_some()
     }
 
+    fn inheriting(&self) -> bool {
+        self.inherit_common && !self.separate && !self.has_layout()
+    }
+
+    fn set_inherit(&mut self, include: bool) {
+        if !self.separate && !self.has_layout() {
+            self.inherit_common = include;
+        }
+    }
+
     fn original(&self) -> &[WheelSlot] {
         if self.separate {
             return &[];
+        }
+        if self.inheriting() {
+            return &self.source.slots;
         }
         self.source
             .override_for_process(Some(CHROME))
@@ -127,8 +144,16 @@ impl Picker {
         &self.selected[usize::from(self.separate)]
     }
 
+    // 沿用通用格时仅遮住已有动作，不改动原勾选。切回「仅用所选」时保持用户的选择。
+    fn additions(&self) -> impl Iterator<Item = &Choice> {
+        self.choices()
+            .iter()
+            .zip(self.picks())
+            .filter_map(|(choice, &picked)| (picked && !self.present(choice)).then_some(choice))
+    }
+
     fn count(&self) -> usize {
-        self.picks().iter().filter(|&&picked| picked).count()
+        self.additions().count()
     }
 
     fn present(&self, choice: &Choice) -> bool {
@@ -203,7 +228,7 @@ impl Picker {
         };
         let target = usize::from(self.separate);
         update(&mut Rc::make_mut(&mut self.choices[target])[index]);
-        if self.present(&self.choices()[index]) {
+        if !self.inheriting() && self.present(&self.choices()[index]) {
             self.selected[target][index] = false;
         }
     }
@@ -342,10 +367,8 @@ impl Workspace {
             {
                 return Err(CHANGED.to_string());
             }
-            for (choice, &selected) in shown.choices().iter().zip(shown.picks()) {
-                if selected {
-                    self.can_choose_chrome_action(choice)?;
-                }
+            for choice in shown.additions() {
+                self.can_choose_chrome_action(choice)?;
             }
             shown.proposal(&self.wheels, self.triggers.bindings())
         })();
@@ -370,6 +393,11 @@ impl Workspace {
                 return;
             }
             self.select_wheel(id, cx);
+        } else if shown.inheriting() {
+            self.status = format!(
+                "已为 Chrome 沿用通用布局并新增 {} 格。以后可单独编辑。",
+                shown.count()
+            );
         } else {
             self.status = format!("已在 Chrome 布局添加 {} 个动作。", shown.count());
         }

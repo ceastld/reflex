@@ -100,6 +100,8 @@ impl Workspace {
         assert_eq!(self.wheel_scope, Some(WheelScope::App(process)));
         let shown = self.chrome_picker.clone().unwrap();
         assert!(shown.has_layout());
+        self.switch_chrome_mode(&shown, ui::Mode::Inherit, cx);
+        assert!(self.picker_shown(&shown));
         assert_eq!(shown.count(), 1);
         let preview = shown.slots().unwrap();
         assert!(preview.starts_with(shown.original()));
@@ -145,8 +147,25 @@ impl Workspace {
         assert_choices(&opened, &opened.slots().unwrap(), &[12, 13]);
         assert_eq!(ui::display_groups(&opened)[0].0, 12);
         drop(self.render_chrome_picker(&opened, 340., cx));
-        self.open_page(Page::Actions, cx);
+        self.switch_chrome_mode(&opened, ui::Mode::Inherit, cx);
+        let inherited = self.chrome_picker.clone().unwrap();
+        assert!(inherited.inheriting());
+        assert_eq!(inherited.original(), source.wheels[0].slots);
+        drop(self.render_chrome_picker(&inherited, 340., cx));
+        // 原模式留下的保存事件不可覆盖当前预览。
         self.save_chrome_picker(&opened, cx);
+        assert!(self.picker_shown(&inherited));
+        assert_eq!(self.wheels, source);
+        self.switch_chrome_mode(&inherited, ui::Mode::Separate, cx);
+        let independent = self.chrome_picker.clone().unwrap();
+        assert!(independent.separate && independent.original().is_empty());
+        assert_choices(&independent, &independent.slots().unwrap(), &[12, 13]);
+        self.switch_chrome_mode(&independent, ui::Mode::Current, cx);
+        let reopened = self.chrome_picker.clone().unwrap();
+        assert!(!reopened.inheriting());
+        assert_eq!(reopened.slots(), opened.slots());
+        self.open_page(Page::Actions, cx);
+        self.save_chrome_picker(&reopened, cx);
         assert!(self.chrome_picker.is_none());
         let favorites = eaclip_request("sqcd dksc sssc xjbj xzlj sdscwz wjcd xzsc").unwrap();
         self.open_chrome_wheel(&fresh, &favorites, cx).unwrap();

@@ -10,6 +10,13 @@ use crate::{
 use gpui::{div, prelude::*, px, FontWeight};
 use std::rc::Rc;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Current,
+    Separate,
+    Inherit,
+}
+
 // 只调整显示顺序。勾选、事件和排位仍使用目录中的原始索引。
 pub(super) fn display_groups(picker: &Picker) -> Vec<(usize, &[Choice])> {
     let mut groups = Vec::new();
@@ -47,15 +54,55 @@ impl Workspace {
         }
     }
 
+    fn chrome_picker_mode(picker: &Picker) -> Mode {
+        if picker.separate {
+            Mode::Separate
+        } else if picker.inheriting() {
+            Mode::Inherit
+        } else {
+            Mode::Current
+        }
+    }
+
+    pub(super) fn switch_chrome_mode(
+        &mut self,
+        shown: &Rc<Picker>,
+        mode: Mode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.recording
+            || !self.picker_shown(shown)
+            || (mode == Mode::Inherit && shown.has_layout())
+        {
+            return;
+        }
+        if let Some(picker) = self.chrome_picker.as_mut() {
+            let picker = Rc::make_mut(picker);
+            picker.separate = mode == Mode::Separate;
+            picker.set_inherit(mode == Mode::Inherit);
+            self.wheel_hover = None;
+            self.error = None;
+            self.smooth_scroll.reset(SCROLL);
+            cx.notify();
+        }
+    }
+
     fn chrome_picker_modes(&self, picker: &Rc<Picker>, cx: &mut Context<Self>) -> Div {
         let current = if picker.has_layout() {
             "补到空位"
         } else {
-            "添加专属布局"
+            "仅用所选"
         };
         let mut bar = div().flex().flex_none().gap(px(6.));
-        for (separate, title) in [(false, current), (true, "独立新轮盘")] {
-            let active = separate == picker.separate;
+        for (mode, title) in [
+            (Mode::Current, current),
+            (Mode::Inherit, "沿用通用格"),
+            (Mode::Separate, "独立新轮盘"),
+        ] {
+            if mode == Mode::Inherit && picker.has_layout() {
+                continue;
+            }
+            let active = Self::chrome_picker_mode(picker) == mode;
             let shown = picker.clone();
             let tone = if active {
                 Tone::Primary
@@ -63,25 +110,13 @@ impl Workspace {
                 Tone::Secondary
             };
             bar = bar.child(
-                small(button(
-                    ("chrome-mode", usize::from(separate)),
-                    title,
-                    tone,
-                    true,
-                ))
-                .flex_1()
-                .when(!active, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.recording && this.picker_shown(&shown) {
-                            if let Some(picker) = this.chrome_picker.as_mut() {
-                                Rc::make_mut(picker).separate = separate;
-                                this.error = None;
-                                this.smooth_scroll.reset(SCROLL);
-                                cx.notify();
-                            }
-                        }
-                    }))
-                }),
+                small(button(("chrome-mode", mode as usize), title, tone, true))
+                    .flex_1()
+                    .when(!active, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            this.switch_chrome_mode(&shown, mode, cx);
+                        }))
+                    }),
             );
         }
         bar
@@ -150,8 +185,8 @@ impl Workspace {
             let mut grid = div().grid().grid_cols(2).gap(px(6.));
             for (offset, choice) in choices.iter().enumerate() {
                 let index = start + offset;
-                let picked = picker.picks()[index];
                 let present = picker.present(choice);
+                let picked = picker.picks()[index] && !present;
                 let unavailable = self.can_choose_chrome_action(choice).err();
                 if group == COMMON && setup.is_none() && common_error.is_none() {
                     common_error = unavailable.clone();
@@ -305,11 +340,8 @@ impl Workspace {
         position_slots(&mut view.slots);
         let reason = problem.or_else(|| {
             picker
-                .choices()
-                .iter()
-                .zip(picker.picks())
-                .filter(|(_, picked)| **picked)
-                .find_map(|(choice, _)| self.can_choose_chrome_action(choice).err())
+                .additions()
+                .find_map(|choice| self.can_choose_chrome_action(choice).err())
         });
         let can_save = !self.recording
             && self.wheels_error.is_none()
@@ -317,14 +349,24 @@ impl Workspace {
             && picker.count() > 0;
         let status = if picker.separate {
             "新轮盘的 Chrome 布局只放所选动作，需另设呼出组合。通用布局为复制、粘贴、全选和撤销。"
+                .to_owned()
         } else if picker.has_layout() {
-            "只向空位添加。原动作和场景格保留，同名格也不会替换。左侧只展示普通格。"
+            "只向空位添加。原动作和场景格保留，同名格也不会替换。左侧只展示普通格。".to_owned()
+        } else if picker.inheriting() {
+            let inherited = picker.original();
+            let scenes = inherited.iter().filter(|s| s.scene.is_some()).count();
+            let common = inherited.len() - scenes;
+            if picker.count() == 0 && picker.picks().contains(&true) {
+                "通用格已包含所选动作。请勾选其他动作，或切回「仅用所选」。".to_owned()
+            } else {
+                format!("复制通用布局的 {common} 个普通格和 {scenes} 个场景格，所选动作补到空位。预览只显示普通格，保存后独立编辑。")
+            }
         } else {
-            "为当前轮盘添加 Chrome 布局。原有呼出范围和其他布局不变。"
+            "保存后 Chrome 只显示所选动作。要保留原有动作，请选「沿用通用格」。".to_owned()
         };
         let verb = if picker.separate {
             "新建轮盘"
-        } else if picker.has_layout() {
+        } else if picker.has_layout() || picker.inheriting() {
             "补充动作"
         } else {
             "添加布局"
@@ -373,6 +415,15 @@ impl Workspace {
             needs_connector && !self.browser_connector_ui.installed(),
             |el| el.child(caption("灰色网页动作需连接 Chrome 后使用。").max_w(px(stage))),
         );
+        if picker.inheriting()
+            && picker
+                .original()
+                .iter()
+                .any(|s| chrome_links::layout_mismatch(Some(super::CHROME), &s.action).is_some())
+        {
+            preview = preview
+                .child(caption("部分通用动作不适用于 Chrome，保存后仍保留原格。").max_w(px(stage)));
+        }
         let shown = picker.clone();
         let cancel = picker.clone();
         let options = div()

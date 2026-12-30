@@ -111,7 +111,7 @@ pub(crate) fn eaclip_request(term: &str) -> Option<Vec<Verb>> {
 
 impl Picker {
     /// 指定动作时只勾选请求的项目。已有动作不占第二格，独立新轮盘仍可选择。
-    fn preselect_eaclip(
+    pub(super) fn preselect_eaclip(
         &mut self,
         requested: &[Verb],
         ready: impl Fn(&super::Choice) -> Result<(), String>,
