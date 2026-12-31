@@ -340,7 +340,16 @@ fn a_blocked_complete_stroke_does_not_retry_as_the_shorter_gesture() {
 }
 
 #[test]
-fn protected_release_candidate_prevents_an_ambiguous_retry_from_becoming_a_launcher() {
+fn protected_complete_gesture_prevents_an_ambiguous_retry_from_becoming_a_launcher() {
+    for full in [
+        [(0, 0), (8, 14), (16, 0), (16, 4)],
+        [(0, 4), (0, 0), (8, 14), (16, 0)],
+    ] {
+        check_protected_correction(full);
+    }
+}
+
+fn check_protected_correction(full: [(i32, i32); 4]) {
     let gesture = |id, points: &[(i32, i32)]| {
         rule(
             id,
@@ -351,7 +360,6 @@ fn protected_release_candidate_prevents_an_ambiguous_retry_from_becoming_a_launc
             },
         )
     };
-    let full = [(0, 0), (8, 14), (16, 0), (16, 4)];
     let unavailable = specific(&gesture(3, &full));
     let left = gesture(1, &[(0, 0), (40, 100), (100, 0)]);
     let right = gesture(2, &[(0, 0), (60, 100), (100, 0)]);

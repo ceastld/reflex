@@ -1,8 +1,12 @@
 //! 手势试画只比较形状，不注册键鼠组合，不提交动作。
+use self::advice::Feedback;
 use super::*;
 use crate::gesture_editor::{review_icon, GestureDraft, PadInput};
-use omnitrigger_core::{GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN};
+use omnitrigger_core::{
+    GestureCorrection, GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN, GESTURE_MIN_LENGTH_PX,
+};
 
+mod advice;
 #[cfg(test)]
 mod replacement_tests;
 #[cfg(test)]
@@ -59,22 +63,31 @@ pub(super) fn previous(before: &Binding, current: &Binding) -> Div {
     )
 }
 
-fn candidates(preview: &Preview) -> impl Iterator<Item = (u64, GestureShape)> + '_ {
-    preview.ids.iter().filter_map(move |&id| {
-        if preview.undo || preview.routes.is_some() {
-            return None;
-        }
-        let binding = preview.after(id).filter(|b| b.enabled)?;
-        Some((id, shape(binding)?))
-    })
+/// 排名、松手复核和未命中提示只查看同一组画法。预览不混入未改动的手势。
+fn templates<'a>(
+    preview: Option<&'a Preview>,
+    saved: &'a [Binding],
+) -> impl Iterator<Item = (&'a Binding, GestureShape)> {
+    let live = if preview.is_none() { saved } else { &[] };
+    preview
+        .into_iter()
+        .filter(|p| !p.undo && p.routes.is_none())
+        .flat_map(|p| p.ids.iter().filter_map(|&id| p.after(id)))
+        .chain(live)
+        .filter(|b| b.enabled)
+        .filter_map(|b| Some((b, shape(b)?)))
 }
 
 pub(super) fn has_gestures(preview: &Preview) -> bool {
-    candidates(preview).next().is_some()
+    templates(Some(preview), &[]).next().is_some()
 }
 
+#[cfg(test)]
 fn compare(preview: &Preview, drawn: &GestureShape) -> Vec<(u64, u16)> {
-    rank(candidates(preview), drawn)
+    rank(
+        templates(Some(preview), &[]).map(|(b, s)| (b.spec.id, s)),
+        drawn,
+    )
 }
 
 pub(super) fn enabled(binding: &Binding) -> bool {
@@ -297,49 +310,40 @@ impl Workspace {
         let Some(drawn) = pad.shape.as_ref() else {
             return Vec::new();
         };
-        let saved = || {
-            self.triggers
-                .bindings()
-                .iter()
-                .filter(|b| b.enabled)
-                .filter_map(|b| Some((b.spec.id, shape(b)?)))
+        let candidates = || {
+            templates(self.home.draft.as_ref(), self.triggers.bindings())
+                .map(|(b, s)| (b.spec.id, s))
         };
-        let full = match &self.home.draft {
-            Some(preview) => compare(preview, drawn),
-            None => rank(saved(), drawn),
-        };
-        let Some(variant) = pad.release_variant.as_ref().filter(|_| full.is_empty()) else {
+        let full = rank(candidates(), drawn);
+        let Some(correction) = pad.correction.as_ref().filter(|_| full.is_empty()) else {
             return full;
         };
-        let score = |template: &GestureShape| template.release_score(variant);
-        match &self.home.draft {
-            Some(preview) => rank_by(candidates(preview), score),
-            None => rank_by(saved(), score),
-        }
+        rank_by(candidates(), |template| correction.score(template))
     }
 
-    fn feedback(&self, pad: &GestureDraft, matches: &[(u64, u16)]) -> String {
+    fn feedback(&self, pad: &GestureDraft, matches: &[(u64, u16)]) -> Feedback {
         if pad.is_drawing() {
-            return "松开左键查看结果".into();
+            return Feedback::plain("松开左键查看结果");
         }
         if pad.too_short() {
-            return "轨迹太短，请再画长一点".into();
+            return Feedback::plain(format!(
+                "轨迹太短，请画长一点，至少 {GESTURE_MIN_LENGTH_PX} 个物理像素"
+            ));
         }
         let Some(drawn) = pad.shape.as_ref() else {
-            return "从圆点画到箭头".into();
+            return Feedback::plain("从圆点画到箭头");
         };
         let binding = |id| match &self.home.draft {
             Some(preview) => preview.after(id),
             None => self.binding(id),
         };
         let result = match matches {
-            [] if self.home.draft.is_none() => {
-                format!(
-                    "没有手势达到 {}%，可以重画或选下方操作调整。",
-                    GESTURE_ACCEPT / 10
+            [] => {
+                return advice::miss(
+                    templates(self.home.draft.as_ref(), self.triggers.bindings()),
+                    drawn,
                 )
             }
-            [] => "没有相似的手势，请按图示方向再画一次".into(),
             [(id, score)] => {
                 let name = binding(*id).map_or("", |b| b.message.as_str());
                 format!("最像「{name}」 · 相似度 {}.{}%", score / 10, score % 10)
@@ -352,17 +356,18 @@ impl Workspace {
                 }
             }
         };
-        let corrected = pad.release_variant.is_some()
-            && matches
+        let correction = pad.correction.as_ref().filter(|_| {
+            matches
                 .first()
                 .and_then(|&(id, _)| binding(id))
                 .and_then(shape)
-                .is_some_and(|template| template.match_score(drawn) < GESTURE_ACCEPT);
-        if corrected {
-            format!("{result}（已忽略松手偏移）")
-        } else {
-            result
-        }
+                .is_some_and(|template| template.match_score(drawn) < GESTURE_ACCEPT)
+        });
+        Feedback::plain(match correction {
+            Some(GestureCorrection::Start(_)) => format!("{result}（已忽略起笔偏移）"),
+            Some(GestureCorrection::Release(_)) => format!("{result}（已忽略松手偏移）"),
+            None => result,
+        })
     }
 
     fn toggle_practice(&mut self, cx: &mut Context<Self>) {
@@ -435,6 +440,8 @@ impl Workspace {
             "只按住左键试画。画板只比较本方案中启用的轨迹，不检查应用范围或执行动作。"
         } else if editable.is_some() && pad.keep_original {
             "选「添加这笔」保留原手势。新画法沿用原按键、范围和动作，保存后两条可分别编辑。"
+        } else if editable.is_some() && matches.is_empty() {
+            "可直接重画。想保留原手势并增加这笔，选「保留两种」，再到对应操作点「添加这笔」。"
         } else if editable.is_some() {
             "在下方选择「改用这笔」，核对新旧轨迹后确认。鼠标键、范围和动作保持不变。"
         } else {
@@ -465,7 +472,17 @@ impl Workspace {
                 })
                 .child(match &pad.issue {
                     Some(reason) => detail_line(reason.clone(), theme::RECORD),
-                    None => detail_line(self.feedback(pad, matches), theme::ACCENT),
+                    None => {
+                        let feedback = self.feedback(pad, matches);
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .when_some(feedback.reference, |el, route| {
+                                el.child(review_icon(route, 44., rgb(theme::ACCENT).into()))
+                            })
+                            .child(detail_line(feedback.text, theme::ACCENT).flex_1().min_w_0())
+                    }
                 }),
         )
     }

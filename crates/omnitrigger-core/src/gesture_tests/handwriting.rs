@@ -318,6 +318,14 @@ fn extra_turns_require_their_own_binding() {
         check(&extra, &[]);
         let original = GestureShape::from_polyline(simple).unwrap();
         let separate = GestureShape::from_polyline(&extra).unwrap();
+        assert_eq!(
+            original.compare_stroke(&separate),
+            Err(GestureMismatch::ExtraTurn)
+        );
+        assert_eq!(
+            separate.compare_stroke(&original),
+            Err(GestureMismatch::MissingTurn)
+        );
         let score = original.match_score(&separate);
         assert!(score < GESTURE_ACCEPT, "{extra:?} {score}");
         assert_eq!(score, separate.match_score(&original));
@@ -403,6 +411,76 @@ fn check_release_packets(mut engine: Engine, points: &[(i32, i32)], expected: &[
         input(&mut engine, InputKind::Up(MIDDLE), now + 1),
         Decision::default()
     );
+}
+
+#[test]
+fn sudden_offset_on_press_preserves_the_full_shape_and_only_retries_on_a_miss() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    for (points, id) in [
+        ([(0, 4), (0, 0), (8, 14), (16, 0)], 2),
+        ([(17, 12), (20, 12), (0, 12), (0, 0)], 3),
+    ] {
+        let mut stroke = GestureTrace::new(points[0]);
+        for &p in &points[1..] {
+            stroke.push(p);
+        }
+        let full = GestureShape::from_polyline(&points).unwrap();
+        assert_eq!(stroke.shape(), Ok(full));
+        assert!(
+            templates
+                .iter()
+                .all(|t| t.match_score(&full) < GESTURE_ACCEPT)
+        );
+        let expected = GestureShape::from_polyline(&points[1..]).unwrap();
+        assert_eq!(
+            stroke.correction(),
+            Some(GestureCorrection::Start(expected))
+        );
+        check_release_packets(middle_engine(templates), &points, &[id]);
+        let [copy, paste, back] = templates;
+        check_release_packets(middle_engine([copy, paste, back, full]), &points, &[4]);
+        assert_eq!(stroke.origin(), points[0]);
+        assert_eq!(stroke.shape(), Ok(full));
+    }
+}
+
+#[test]
+fn start_correction_keeps_the_original_corner_and_final_mouse_packet() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    for (points, id) in [
+        ([(0, 4), (0, 0), (7, 13), (8, 15), (16, 0)], 2),
+        ([(17, 12), (20, 12), (0, 12), (0, 2), (0, 0)], 3),
+    ] {
+        let mut stroke = GestureTrace::new(points[0]);
+        for &p in &points[1..] {
+            stroke.push(p);
+        }
+        assert!(matches!(
+            stroke.correction(),
+            Some(GestureCorrection::Start(_))
+        ));
+        check_release_packets(middle_engine(templates), &points, &[id]);
+    }
+}
+
+#[test]
+fn start_correction_skips_tiny_bodies_straight_lines_and_deliberate_leading_strokes() {
+    for points in [
+        &[(17, 10), (20, 10), (0, 10), (0, 0)][..],
+        &[(47, 20), (50, 20), (0, 20), (0, 0)],
+        &[(24, 12), (20, 12), (0, 12), (0, 0)],
+        &[(15, 12), (20, 12), (0, 12), (0, 0)],
+        &[(0, 5), (0, 2), (0, 0), (8, 14), (16, 0)],
+        &[(18, 9), (20, 9), (20, 12), (0, 12), (0, 0)],
+        &[(20, 20), (20, 16), (20, 12), (0, 12), (0, 0)],
+        &[(0, 4), (0, 0), (20, 0), (40, 0)],
+    ] {
+        let mut stroke = GestureTrace::new(points[0]);
+        for &p in &points[1..] {
+            stroke.push(p);
+        }
+        assert_eq!(stroke.correction(), None, "{points:?}");
+    }
 }
 
 #[test]
@@ -507,6 +585,8 @@ fn sharp_v_and_round_u_stay_distinct_even_above_the_duplicate_threshold() {
         let v = GestureShape::from_polyline(sharp).unwrap();
         let u = GestureShape::from_polyline(&round).unwrap();
         assert_eq!(v.similarity(&u), raw);
+        assert_eq!(v.compare_stroke(&u), Err(GestureMismatch::TooRound));
+        assert_eq!(u.compare_stroke(&v), Err(GestureMismatch::TooSharp));
         assert!(!v.same_template(&u) && !u.same_template(&v));
         assert!(v.match_score(&u) < GESTURE_ACCEPT);
         assert_eq!(v.match_score(&u), u.match_score(&v));
@@ -630,6 +710,10 @@ fn a_returning_arc_must_not_become_a_left_then_up_corner() {
     let corner = GestureShape::from_polyline(BACKSPACE).unwrap();
     let curve = GestureShape::from_polyline(&arc).unwrap();
     assert!(corner.similarity(&curve) >= GESTURE_ACCEPT);
+    assert_eq!(
+        corner.compare_stroke(&curve),
+        Err(GestureMismatch::DifferentEndpoints)
+    );
     assert!(corner.match_score(&curve) < GESTURE_ACCEPT);
     assert_eq!(corner.match_score(&curve), curve.match_score(&corner));
     check(&arc, &[]);
@@ -638,6 +722,10 @@ fn a_returning_arc_must_not_become_a_left_then_up_corner() {
 #[test]
 fn reversed_strokes_straight_lines_and_wrong_turns_stay_unmatched() {
     for original in [COPY, PASTE, BACKSPACE] {
+        let template = GestureShape::from_polyline(original).unwrap();
+        assert_eq!(template.reversed().reversed(), template);
+        assert_eq!(template.compare_stroke(&template), Ok(1000));
+        assert!(template.match_score(&template.reversed()) < GESTURE_ACCEPT);
         check(&original.iter().rev().copied().collect::<Vec<_>>(), &[]);
     }
     for end in [(0, 100), (200, 100), (100, 0), (100, 200), (0, 0)] {

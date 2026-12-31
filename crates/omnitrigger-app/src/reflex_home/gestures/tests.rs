@@ -88,14 +88,17 @@ fn isolated_gesture_review() {
                     })
                 })
                 .unwrap();
-            let saved = handle
+            let (saved, initial_feedback) = handle
                 .update(cx, |v, _, cx| {
                     assert!(!v.listen && v.backend.is_none() && v.home.trial.is_none());
                     assert_eq!(v.home.draft.as_ref().unwrap().ids, preview.ids);
                     v.gesture_draft.load(Some(right()));
                     v.toggle_practice(cx);
                     assert!(v.home.practice.is_some());
-                    v.triggers.bindings().to_vec()
+                    let pad = v.home.practice.as_ref().unwrap();
+                    let feedback = v.feedback(pad, &[]);
+                    assert!(feedback.reference.is_none());
+                    (v.triggers.bindings().to_vec(), feedback.text)
                 })
                 .unwrap();
             let draw = |cx: &mut App| {
@@ -111,21 +114,13 @@ fn isolated_gesture_review() {
             for (route, id) in paths.into_iter().zip(&preview.ids) {
                 handle
                     .update(cx, |v, _, cx| {
-                        let at = |[x, y]: [i32; 2]| point(px((x + 30) as f32), px((y + 20) as f32));
-                        v.review_gesture_input(PadInput::Start(at(route[0]), 1.), cx);
-                        assert!(v.practice_matches().is_empty());
-                        // 快速划动的末点可能只有松手事件携带。
-                        let (&end, moves) = route[1..].split_last().unwrap();
-                        for &p in moves {
-                            v.review_gesture_input(PadInput::Move(at(p), 1.), cx);
-                        }
-                        v.review_gesture_input(PadInput::End(Some((at(end), 1.))), cx);
+                        draw_review_stroke(v, route, cx);
                         let matches = v.practice_matches();
                         assert_eq!(matches, [(*id, 1000)]);
                         assert!(v.replacement_stroke().is_none());
-                        assert!(v
-                            .feedback(v.home.practice.as_ref().unwrap(), &matches)
-                            .contains(&preview.after(*id).unwrap().message));
+                        let feedback = v.feedback(v.home.practice.as_ref().unwrap(), &matches);
+                        assert!(feedback.text.contains(&preview.after(*id).unwrap().message));
+                        assert!(feedback.reference.is_none());
                         assert_eq!(v.gesture_draft.shape, Some(right()));
                         assert!(v.home.trial.is_none() && v.hits.is_empty());
                         assert_eq!(v.manual_run_count, 0);
@@ -134,15 +129,80 @@ fn isolated_gesture_review() {
                     .unwrap();
                 draw(cx);
             }
+            // 试画提示只解释这一笔，不生成命中、替换手势或改动待确认方案。
+            let paste = shape(preview.after(preview.ids[1]).unwrap()).unwrap();
+            let w = [[0, 0], [25, 100], [50, 50], [75, 100], [100, 0]];
+            let round = [
+                [0, 0],
+                [3, 38],
+                [10, 71],
+                [22, 92],
+                [35, 100],
+                [48, 92],
+                [60, 71],
+                [67, 38],
+                [70, 0],
+            ];
+            let reversed = [[100, 0], [50, 100], [0, 0]];
+            for (route, reason) in [
+                (&w[..], "折返"),
+                (&round[..], "偏圆"),
+                (&reversed[..], "反了"),
+            ] {
+                handle
+                    .update(cx, |v, _, cx| {
+                        draw_review_stroke(v, route, cx);
+                        let matches = v.practice_matches();
+                        assert!(matches.is_empty(), "{route:?} {matches:?}");
+                        let feedback = v.feedback(v.home.practice.as_ref().unwrap(), &matches);
+                        assert!(
+                            feedback.text.contains(reason),
+                            "{route:?} {}",
+                            feedback.text
+                        );
+                        assert_eq!(feedback.reference, Some(paste));
+                        assert!(v.replacement_stroke().is_none());
+                        assert_eq!(v.gesture_draft.shape, Some(right()));
+                        assert_eq!(v.home.draft.as_ref().unwrap().next, preview.next);
+                        assert_eq!(v.triggers.bindings(), saved);
+                        assert_eq!(std::fs::read(&pending).unwrap(), record);
+                    })
+                    .unwrap();
+                draw(cx);
+            }
+            let start_drift = [[0, 4], [0, 0], [8, 14], [16, 0]];
             handle
                 .update(cx, |v, _, cx| {
+                    v.review_gesture_input(PadInput::Start(point(px(30.), px(20.)), 1.), cx);
+                    v.review_gesture_input(PadInput::Cancel, cx);
+                    let pad = v.home.practice.as_ref().unwrap();
+                    assert!(pad.shape.is_none() && v.practice_matches().is_empty());
+                    let feedback = v.feedback(pad, &[]);
+                    assert_eq!(feedback.text, initial_feedback);
+                    assert!(feedback.reference.is_none());
                     // 预览与已保存列表都按物理坐标复核。此处 2 倍缩放，抬起偏移 4 px。
                     draw_short_v(v, cx);
                     let matches = v.practice_matches();
                     assert_eq!(matches.len(), 1);
                     assert_eq!(matches[0].0, preview.ids[1]);
                     let pad = v.home.practice.as_ref().unwrap();
-                    assert!(v.feedback(pad, &matches).contains("已忽略松手偏移"));
+                    let feedback = v.feedback(pad, &matches);
+                    assert!(feedback.text.contains("已忽略松手偏移"));
+                    assert!(feedback.reference.is_none());
+                    assert!(v.replacement_stroke().is_none());
+                    assert_eq!(std::fs::read(&pending).unwrap(), record);
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |v, _, cx| {
+                    draw_review_stroke(v, &start_drift, cx);
+                    let matches = v.practice_matches();
+                    assert_eq!(matches.len(), 1);
+                    assert_eq!(matches[0].0, preview.ids[1]);
+                    let feedback = v.feedback(v.home.practice.as_ref().unwrap(), &matches);
+                    assert!(feedback.text.contains("已忽略起笔偏移"));
+                    assert!(feedback.reference.is_none());
                     assert!(v.replacement_stroke().is_none());
                     assert_eq!(std::fs::read(&pending).unwrap(), record);
                 })
@@ -157,9 +217,9 @@ fn isolated_gesture_review() {
                     let release = PadInput::End(Some((point(px(0.), px(0.)), 1.)));
                     v.review_gesture_input(start, cx);
                     v.review_gesture_input(release, cx);
-                    assert!(v
-                        .feedback(v.home.practice.as_ref().unwrap(), &[])
-                        .contains("太短"));
+                    let feedback = v.feedback(v.home.practice.as_ref().unwrap(), &[]);
+                    assert!(feedback.text.contains("太短"));
+                    assert!(feedback.reference.is_none());
                     v.review_gesture_input(start, cx);
                     v.reload_home(cx);
                     v.review_gesture_input(release, cx);
@@ -202,32 +262,31 @@ fn isolated_gesture_review() {
                         .input
                         .update(cx, |i, cx| i.set_text("未提交的需求", cx));
                     v.toggle_practice(cx);
+                    draw_review_stroke(v, &w, cx);
+                    let matches = v.practice_matches();
+                    assert!(matches.is_empty());
+                    let feedback = v.feedback(v.home.practice.as_ref().unwrap(), &matches);
+                    assert!(feedback.text.contains("折返"));
+                    assert_eq!(feedback.reference, Some(paste));
+                    let points = w.map(|[x, y]| (x, y));
+                    let stroke = GestureShape::from_polyline(&points).unwrap();
+                    assert_eq!(v.replacement_stroke(), Some(stroke));
+                    assert_eq!(settings::load_from(&path).unwrap(), preview.next);
+                    assert!(!pending.exists());
                     draw_short_v(v, cx);
                     let full =
                         GestureShape::from_polyline(&[(0, 0), (8, 14), (16, 0), (16, 4)]).unwrap();
-                    assert_eq!(v.replacement_stroke(), Some(full));
-                    let matches = v.practice_matches();
-                    assert_eq!(matches.len(), 1);
-                    assert_eq!(matches[0].0, preview.ids[1]);
-                    // 完整尾笔有自己的绑定时，不能混入忽略尾笔后的候选。
-                    let mut live = preview.next.clone();
-                    let mut extra = preview.after(preview.ids[1]).unwrap().clone();
-                    extra.spec.id = 1000;
-                    let Activation::Gesture { shape, .. } = &mut extra.spec.activation else {
-                        panic!("夹具应为手势");
-                    };
-                    *shape = full;
-                    live.push(extra);
-                    v.triggers.replace_bindings(live);
-                    let exact = v.practice_matches();
-                    assert_eq!(exact, [(1000, 1000)]);
-                    let pad = v.home.practice.as_ref().unwrap();
-                    assert!(!v.feedback(pad, &exact).contains("忽略松手"));
-                    v.triggers.replace_bindings(preview.next.clone());
+                    check_saved_paste_correction(v, &preview, full, "已忽略松手偏移");
+                    draw_review_stroke(v, &start_drift, cx);
+                    let points = start_drift.map(|[x, y]| (x, y));
+                    let full = GestureShape::from_polyline(&points).unwrap();
+                    check_saved_paste_correction(v, &preview, full, "已忽略起笔偏移");
+                    assert_eq!(settings::load_from(&path).unwrap(), preview.next);
+                    assert!(!pending.exists());
                     let start = PadInput::Start(point(px(0.), px(0.)), 1.);
                     let end = PadInput::End(Some((point(px(100.), px(0.)), 1.)));
                     v.review_gesture_input(start, cx);
-                    assert!(v.home.practice.as_ref().unwrap().release_variant.is_none());
+                    assert!(v.home.practice.as_ref().unwrap().correction.is_none());
                     assert!(v.replacement_stroke().is_none());
                     v.review_gesture_input(PadInput::Move(point(px(50.), px(100.)), 1.), cx);
                     v.review_gesture_input(end, cx);
@@ -369,6 +428,18 @@ fn isolated_gesture_review() {
     recv.recv().unwrap();
 }
 
+fn draw_review_stroke(v: &mut Workspace, route: &[[i32; 2]], cx: &mut Context<Workspace>) {
+    let at = |[x, y]: [i32; 2]| point(px((x + 30) as f32), px((y + 20) as f32));
+    v.review_gesture_input(PadInput::Start(at(route[0]), 1.), cx);
+    assert!(v.practice_matches().is_empty());
+    // 快速划动的末点可能只有松手事件携带。
+    let (&end, moves) = route[1..].split_last().unwrap();
+    for &p in moves {
+        v.review_gesture_input(PadInput::Move(at(p), 1.), cx);
+    }
+    v.review_gesture_input(PadInput::End(Some((at(end), 1.))), cx);
+}
+
 fn draw_short_v(v: &mut Workspace, cx: &mut Context<Workspace>) {
     for input in [
         PadInput::Start(point(px(0.), px(0.)), 2.),
@@ -378,6 +449,40 @@ fn draw_short_v(v: &mut Workspace, cx: &mut Context<Workspace>) {
     ] {
         v.review_gesture_input(input, cx);
     }
+}
+
+fn check_saved_paste_correction(
+    v: &mut Workspace,
+    preview: &Preview,
+    full: GestureShape,
+    hint: &str,
+) {
+    let paste = preview.ids[1];
+    assert_eq!(v.replacement_stroke(), Some(full));
+    let matches = v.practice_matches();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].0, paste);
+    let feedback = v.feedback(v.home.practice.as_ref().unwrap(), &matches);
+    assert!(feedback.text.contains(hint), "{}", feedback.text);
+    assert!(feedback.reference.is_none());
+
+    // 完整笔迹有自己的绑定时，不能混入忽略起笔或松手偏移后的候选。
+    let mut live = preview.next.clone();
+    let mut extra = preview.after(paste).unwrap().clone();
+    extra.spec.id = 1000;
+    let Activation::Gesture { shape, .. } = &mut extra.spec.activation else {
+        panic!("夹具应为手势");
+    };
+    *shape = full;
+    live.push(extra);
+    v.triggers.replace_bindings(live);
+    let exact = v.practice_matches();
+    assert_eq!(exact, [(1000, 1000)]);
+    let feedback = v.feedback(v.home.practice.as_ref().unwrap(), &exact);
+    assert!(!feedback.text.contains("忽略"));
+    assert!(feedback.reference.is_none());
+    assert_eq!(v.replacement_stroke(), Some(full));
+    v.triggers.replace_bindings(preview.next.clone());
 }
 
 fn draw_corner(v: &mut Workspace, width: f32, cx: &mut Context<Workspace>) {
@@ -467,6 +572,61 @@ fn acceptance_and_distance_from_the_best_are_both_inclusive() {
             ]
         );
     }
+}
+
+#[test]
+fn near_miss_shows_the_actual_score_and_only_the_current_reference() {
+    let mut preview = draft(vec![gesture("right", 699), gesture("middle", 630)]);
+    let target = shape(preview.after(preview.ids[0]).unwrap()).unwrap();
+    let feedback = advice::miss(templates(Some(&preview), &[]), &right());
+    assert_eq!(feedback.reference, Some(target));
+    assert!(feedback.text.contains("69.9%"));
+    assert!(feedback.text.contains("70%"));
+    assert!(compare(&preview, &right()).is_empty());
+
+    let saved = preview.next.clone();
+    preview.ids.remove(0);
+    let feedback = advice::miss(templates(Some(&preview), &saved), &right());
+    assert!(feedback.text.contains("63.0%"));
+    preview.undo = true;
+    let feedback = advice::miss(templates(Some(&preview), &saved), &right());
+    assert!(feedback.reference.is_none());
+    let feedback = advice::miss(templates(None, &saved), &right());
+    assert_eq!(feedback.reference, Some(target));
+}
+
+#[test]
+fn another_action_just_below_the_example_cutoff_still_makes_advice_ambiguous() {
+    let mut paste = gesture("middle", 579);
+    paste["action"]["keys"] = json!([162, 86]);
+    let preview = draft(vec![gesture("right", 630), paste]);
+    let feedback = advice::miss(templates(Some(&preview), &[]), &right());
+    assert!(feedback.reference.is_none());
+}
+
+#[test]
+fn close_examples_require_the_same_shortcut_and_timing_not_just_a_name() {
+    let preview = draft(vec![gesture("middle", 1000), gesture("right", 1000)]);
+    let mut live = preview.next;
+    let reverse = right().reversed();
+    let explain = |saved: &[Binding]| advice::miss(templates(None, saved), &reverse);
+    let feedback = explain(&live);
+    assert_eq!(feedback.reference, Some(right()));
+    assert!(feedback.text.contains("反了"));
+    live.reverse();
+    assert_eq!(explain(&live).text, feedback.text);
+    let ActionSpec::SendShortcut(keys) = &mut live[0].action else {
+        unreachable!()
+    };
+    keys.timing.key_down_delay_ms = 10;
+    assert!(explain(&live).reference.is_none());
+    live[0].enabled = false;
+    assert_eq!(explain(&live).reference, Some(right()));
+
+    let down = GestureShape::from_polyline(&[(0, 0), (0, 100)]).unwrap();
+    let unrelated = advice::miss(templates(None, &live), &down);
+    assert!(unrelated.reference.is_none());
+    assert!(!unrelated.text.contains("复制"));
 }
 
 #[test]

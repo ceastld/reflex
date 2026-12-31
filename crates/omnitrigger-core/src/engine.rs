@@ -867,9 +867,9 @@ impl Engine {
         // 整笔先和所有候选比较。完整命中、候选选择和受限动作都不得被复核覆盖。
         let result = self.recognize_shape(gesture, |template| template.match_score(&drawn));
         if matches!(result, Recognition::None)
-            && let Some(shorter) = trace.release_variant()
+            && let Some(correction) = trace.correction()
         {
-            let retry = self.recognize_shape(gesture, |template| template.release_score(&shorter));
+            let retry = self.recognize_shape(gesture, |template| correction.score(template));
             // 仅复核即将派发的回退编号。按下时未生效的专属规则、其他普通动作不受影响。
             let blocked = |id| {
                 self.guards.blocks_retry(id, |i, spec| {

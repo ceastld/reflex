@@ -126,6 +126,16 @@ impl fmt::Display for GestureShapeError {
 
 impl std::error::Error for GestureShapeError {}
 
+/// 仅凭距离无法区分的形状差异。方向均相对于模板描述实际画出的轨迹。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GestureMismatch {
+    ExtraTurn,
+    MissingTurn,
+    TooRound,
+    TooSharp,
+    DifferentEndpoints,
+}
+
 /// 归一化的手势形状：沿路径等距的 [`GESTURE_SHAPE_POINTS`] 个点，较长一边占满 ±1000。
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub struct GestureShape {
@@ -177,6 +187,13 @@ impl GestureShape {
         &self.points
     }
 
+    /// 试画时核对起笔方向，保留原有采样点。正常匹配不会倒转轨迹。
+    #[must_use]
+    pub fn reversed(mut self) -> Self {
+        self.points.reverse();
+        self
+    }
+
     /// 与另一形状的相似度（千分比）：对应点平均距离为 0 时是 1000，
     /// 达到归一化半边长（方向大致垂直）时降到 0。
     pub fn similarity(&self, other: &Self) -> u16 {
@@ -198,15 +215,21 @@ impl GestureShape {
     pub fn same_template(&self, other: &Self) -> bool {
         let direct = self.similarity(other);
         direct >= GESTURE_DUPLICATE
-            && self.score_with_similarity(other, direct) >= GESTURE_DUPLICATE
+            && self.score_with_similarity(other, direct).unwrap_or(0) >= GESTURE_DUPLICATE
     }
 
     /// 对一次实际绘制的评分，额外允许手写时的宽高和倾斜变化。
     pub fn match_score(&self, drawn: &Self) -> u16 {
+        self.compare_stroke(drawn).unwrap_or(0)
+    }
+
+    /// 返回与运行时相同的评分，保留因形状差异被判零的原因。
+    /// 得分仍需与 [`GESTURE_ACCEPT`] 比较。
+    pub fn compare_stroke(&self, drawn: &Self) -> Result<u16, GestureMismatch> {
         self.score_with_similarity(drawn, self.similarity(drawn))
     }
 
-    /// 复核松手偏移时只和有明确转折的模板比较，避免把短折线改派给直线。
+    /// 松手后复核偏移时只和有明确转折的模板比较，避免把短折线改派给直线。
     pub fn release_score(&self, variant: &Self) -> u16 {
         if self.turn_profile().is_none() {
             return 0;
@@ -214,33 +237,37 @@ impl GestureShape {
         self.match_score(variant)
     }
 
-    fn score_with_similarity(&self, drawn: &Self, direct: u16) -> u16 {
+    fn score_with_similarity(&self, drawn: &Self, direct: u16) -> Result<u16, GestureMismatch> {
         if !(100..1000).contains(&direct) {
-            return direct;
+            return Ok(direct);
         }
-        let score = self.bend_score(drawn, direct);
+        let score = self.bend_score(drawn, direct)?;
         // 逐点距离和宽高补偿都可能略过额外的折返。只复核可能派发的候选。
         if score >= GESTURE_ACCEPT
             && let (Some(a), Some(b)) = (self.turn_profile(), drawn.turn_profile())
-            && (a.has_extra_turn(&b) || b.has_extra_turn(&a))
         {
-            return 0;
+            if a.has_extra_turn(&b) {
+                return Err(GestureMismatch::MissingTurn);
+            }
+            if b.has_extra_turn(&a) {
+                return Err(GestureMismatch::ExtraTurn);
+            }
         }
-        score
+        Ok(score)
     }
 
-    fn bend_score(&self, drawn: &Self, direct: u16) -> u16 {
+    fn bend_score(&self, drawn: &Self, direct: u16) -> Result<u16, GestureMismatch> {
         // 分差恰好等于候选间距也会询问。补偿不能干扰达到判重线的直接命中。
         const LIMIT: u16 = GESTURE_DUPLICATE - GESTURE_CLOSE_MARGIN - 1;
         let (Some(a), Some(b)) = (Bend::new(self), Bend::new(drawn)) else {
-            return direct;
+            return Ok(direct);
         };
         // 即使多数采样点贴近，末段明显折返的弧线也不能触发横穿整幅的折线。
         if direct < LIMIT && a.opposite_endings(&b) {
-            return 0;
+            return Err(GestureMismatch::DifferentEndpoints);
         }
         if a.area.signum() != b.area.signum() {
-            return direct;
+            return Ok(direct);
         }
         let area_diff = a.area.abs_diff(b.area);
         // 双向比较避免某段被单方面略过。面积差限制圆弧与尖角互相借分，
@@ -253,14 +280,16 @@ impl GestureShape {
             score = direct.max(scaled.min(LIMIT));
         }
         // 窄 U 和窄 V 的逐点距离可能小到超过判重线。高分也须核实转弯形状。
-        if score >= GESTURE_ACCEPT && a.distinct_tips(&b) {
-            return 0;
+        if score >= GESTURE_ACCEPT
+            && let Some(reason) = a.tip_mismatch(&b)
+        {
+            return Err(reason);
         }
         // 仅对仍未命中、整体轮廓有一定相似度的轨迹复核。
         if score < GESTURE_ACCEPT && direct >= 300 {
             score = score.max(a.chord_score(&b, direct));
         }
-        score
+        Ok(score)
     }
 
     /// 以首尾连线为弦，叉积表示各点到弦的有向距离乘以弦长。
@@ -423,7 +452,7 @@ impl<'a> Bend<'a> {
             })
     }
 
-    fn distinct_tips(&self, other: &Self) -> bool {
+    fn tip_mismatch(&self, other: &Self) -> Option<GestureMismatch> {
         // 两笔都沿同一轴跨过至少四分之三，在另一轴折回一半以上。
         // 横向的 C 与尖括号同理。普通的直角转向不在此处判别。
         let returns = |bend: &Self, axis: usize| {
@@ -432,13 +461,14 @@ impl<'a> Bend<'a> {
             along >= 3 * lost && back >= drift
         };
         if !(0..2).any(|axis| returns(self, axis) && returns(other, axis)) {
-            return false;
+            return None;
         }
-        let (Some(a), Some(b)) = (self.chord_profile(), other.chord_profile()) else {
-            return false;
-        };
         // 只分开明显的圆弧与尖角，给手写的小圆角留出中间带。
-        a.ratio.min(b.ratio) <= 700 && a.ratio.max(b.ratio) >= 900
+        match (self.chord_profile()?.ratio, other.chord_profile()?.ratio) {
+            (900.., ..=700) => Some(GestureMismatch::TooRound),
+            (..=700, 900..) => Some(GestureMismatch::TooSharp),
+            _ => None,
+        }
     }
 
     fn same_travel(&self, other: &Self) -> bool {
@@ -594,6 +624,21 @@ fn resample(points: &[(i32, i32)]) -> Option<[(i64, i64); GESTURE_SHAPE_POINTS]>
     Some(output)
 }
 
+/// 完整轨迹未命中时的备选画法。一笔至多复核一端。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GestureCorrection {
+    Start(GestureShape),
+    Release(GestureShape),
+}
+
+impl GestureCorrection {
+    pub fn score(&self, template: &GestureShape) -> u16 {
+        match self {
+            Self::Start(shape) | Self::Release(shape) => template.release_score(shape),
+        }
+    }
+}
+
 /// 固定容量的轨迹记录器；只接收显式提供的物理坐标。
 #[derive(Clone, Debug)]
 pub struct GestureTrace {
@@ -607,6 +652,8 @@ pub struct GestureTrace {
     // 仅用于收笔复核。保留间距内首个达到 2 px 的中间点，避免抹掉小拐角。
     pending_step: Option<(i32, i32)>,
     last_step: Option<(i32, i32)>,
+    // 起笔转向前后如果还有间距内的小步，就不能认定是一次突然偏移。
+    start_has_substeps: bool,
     started: bool,
     points: [(i32, i32); TRACE_POINTS],
     len: usize,
@@ -625,6 +672,7 @@ impl GestureTrace {
             clipped: None,
             pending_step: None,
             last_step: None,
+            start_has_substeps: false,
             started: false,
             points,
             len: 1,
@@ -659,6 +707,9 @@ impl GestureTrace {
         let last = self.points[self.len - 1];
         let (dx, dy) = delta(last);
         if dx.abs() < self.spacing && dy.abs() < self.spacing {
+            if self.len <= 2 && (dx, dy) != (0, 0) {
+                self.start_has_substeps = true;
+            }
             if (dx, dy) == (0, 0) {
                 self.corner = None;
                 self.rounded = None;
@@ -717,7 +768,39 @@ impl GestureTrace {
 
     /// 当前轨迹的形状；总长不足 [`GESTURE_MIN_LENGTH_PX`] 时返回错误。
     pub fn shape(&self) -> Result<GestureShape, GestureShapeError> {
-        self.finish(&self.points[..self.len], self.tip)
+        self.finish(0, self.len, self.tip)
+    }
+
+    /// 仅在完整轨迹没有任何候选时使用。保留原有收笔复核的优先级，不叠加修正。
+    pub fn correction(&self) -> Option<GestureCorrection> {
+        self.release_variant()
+            .map(GestureCorrection::Release)
+            .or_else(|| self.start_variant().map(GestureCorrection::Start))
+    }
+
+    fn start_variant(&self) -> Option<GestureShape> {
+        if self.len < 4 || self.spacing != TRACE_SPACING_PX || self.start_has_substeps {
+            return None;
+        }
+        let [origin, start, next, after, ..] = self.points;
+        let (dot, cross, span) = turn(origin, start, next);
+        // 只复核按下后突然偏移 3～4 px、随即明显转向的短笔。
+        if !(3..=4).contains(&span) || 2 * dot > cross.abs() {
+            return None;
+        }
+        // 紧跟着的短段须与后续笔画方向一致，避免把连续的小折角删成单折线。
+        let (forward, side, step) = turn(start, next, after);
+        if step <= 6 && forward <= 2 * side.abs() {
+            return None;
+        }
+        let length = path_length(&self.points[1..self.len])
+            + path_length(&[self.points[self.len - 1], self.tip]);
+        if length > 2 * i64::from(GESTURE_MIN_LENGTH_PX) * FIXED {
+            return None;
+        }
+        let variant = self.finish(1, self.len, self.tip).ok()?;
+        variant.turn_profile()?;
+        Some(variant)
     }
 
     /// 仅在完整轨迹没有任何匹配（包括被保护的候选）时复核短笔的收尾。
@@ -768,7 +851,7 @@ impl GestureTrace {
         if path_length(body) > 2 * i64::from(GESTURE_MIN_LENGTH_PX) * FIXED {
             return None;
         }
-        let variant = self.finish(body, anchor).ok()?;
+        let variant = self.finish(0, last, anchor).ok()?;
         // 主体须有明确转折，不能把短尾手势改派给一条直线。
         variant.turn_profile()?;
         Some(variant)
@@ -776,9 +859,11 @@ impl GestureTrace {
 
     fn finish(
         &self,
-        samples: &[(i32, i32)],
+        start: usize,
+        end: usize,
         tip: (i32, i32),
     ) -> Result<GestureShape, GestureShapeError> {
+        let samples = &self.points[start..end];
         let len = samples.len();
         let mut points = [(0, 0); TRACE_POINTS + 1];
         points[..len].copy_from_slice(samples);
@@ -787,11 +872,12 @@ impl GestureTrace {
         let minimum = i64::from(GESTURE_MIN_LENGTH_PX) * FIXED;
         let total = path_length(points);
         if total < minimum {
-            let Some((index, corner)) = self.clipped.filter(|(i, _)| i + 1 < len) else {
+            let Some((index, corner)) = self.clipped.filter(|(i, _)| *i > start && i + 1 < end)
+            else {
                 return Err(GestureShapeError::TooShort);
             };
             // 只替换一个采样点，不把往返抖动累加到长度里，复测仍须达到原门槛。
-            points[index] = corner;
+            points[index - start] = corner;
             if path_length(points) < minimum {
                 return Err(GestureShapeError::TooShort);
             }

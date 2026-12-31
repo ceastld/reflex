@@ -6,7 +6,7 @@ use gpui::{
     canvas, div, fill, point, prelude::*, px, size, Bounds, Context, Div, Hsla, PathBuilder,
     Pixels, Point, Window,
 };
-use omnitrigger_core::{GestureShape, GestureTrace};
+use omnitrigger_core::{GestureCorrection, GestureShape, GestureTrace};
 
 use crate::theme::{self, hsla, rgb};
 use crate::{caption, TriggerMode, Workspace};
@@ -52,7 +52,7 @@ impl Pad {
 pub(crate) struct GestureDraft {
     pub(crate) shape: Option<GestureShape>,
     /// 仅供试画未命中时复核，编辑和保存仍使用 shape。
-    pub(crate) release_variant: Option<GestureShape>,
+    pub(crate) correction: Option<GestureCorrection>,
     /// 只关联画板上的这一笔，重画或关闭画板后失效。
     pub(crate) issue: Option<String>,
     /// 试画时保留原绑定，另外提出一条新手势。关闭画板即重置。
@@ -119,7 +119,7 @@ impl GestureDraft {
     fn draw(&mut self, input: PadInput) -> bool {
         match input {
             PadInput::Start(position, scale) => {
-                self.release_variant = None;
+                self.correction = None;
                 let local = self.local(position);
                 self.trace = Some(GestureTrace::new(physical(position, scale)));
                 self.trail.clear();
@@ -137,7 +137,7 @@ impl GestureDraft {
                 match trace.shape() {
                     Ok(shape) => {
                         self.shape = Some(shape);
-                        self.release_variant = trace.release_variant();
+                        self.correction = trace.correction();
                     }
                     Err(_) => self.too_short = true,
                 }
