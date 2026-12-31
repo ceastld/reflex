@@ -418,6 +418,17 @@ fn isolated_gesture_review() {
                         }
                     }
                     check_round(v, paste_id, 4, 4);
+                    for route in [
+                        [[0, 0], [56, 60], [80, 21]],
+                        [[0, 24], [24, 60], [80, 0]],
+                        [[0, 30], [15, 100], [100, 0]],
+                    ] {
+                        draw_review_stroke(v, &route, cx);
+                        assert_eq!(v.practice_matches(), [(paste_id, GESTURE_ACCEPT)]);
+                        check_round_feedback(v, "两边不等长的尖角");
+                        assert!(v.practice_suggestion().is_none());
+                    }
+                    check_round(v, paste_id, 7, 7);
                     let back = preview.ids[2];
                     v.set_practice_target(Some(back), cx);
                     for height in [24, 32] {
@@ -445,6 +456,27 @@ fn isolated_gesture_review() {
                         assert!(v.practice_suggestion().is_none());
                     }
                     check_round(v, copy, 2, 2);
+                    draw_review_stroke(
+                        v,
+                        &[
+                            [98, 40],
+                            [87, 17],
+                            [66, 2],
+                            [40, 0],
+                            [17, 11],
+                            [2, 32],
+                            [0, 58],
+                            [11, 81],
+                            [32, 96],
+                            [58, 98],
+                            [81, 87],
+                        ],
+                        cx,
+                    );
+                    assert_eq!(v.practice_matches(), [(copy, GESTURE_ACCEPT)]);
+                    check_round_feedback(v, "倾斜的弧线开口");
+                    check_round(v, copy, 3, 3);
+                    assert!(v.practice_suggestion().is_none());
                     assert!(v.home.draft.is_none() && !pending.exists());
                     check_compact_practice(v, copy, cx);
                     for next in [paste_id, preview.ids[0]] {

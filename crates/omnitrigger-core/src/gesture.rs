@@ -235,10 +235,7 @@ impl GestureShape {
         let (Some(template), Some(arc)) = (Bend::new(self), Bend::new(drawn)) else {
             return false;
         };
-        template.same_open_arc(&arc)
-            && arc
-                .chord_profile()
-                .is_some_and(|profile| profile.ratio <= 750 && profile.single_peak().is_some())
+        template.same_open_arc(&arc) && arc.round_single_peak()
     }
 
     /// 返回与运行时相同的评分，保留因形状差异被判零的原因。
@@ -483,19 +480,52 @@ impl<'a> Bend<'a> {
     /// 只对同向、同轴的开口弧线放宽端点回缩限制。封闭面积至少占外包框
     /// 的六成，排除直角和尖角。主轴首尾相隔至少一半，另一轴只允许小幅错位。
     fn same_open_arc(&self, other: &Self) -> bool {
-        let direction = |b: &Self, axis: usize| {
-            let (gap, rest) = b.travel[axis];
-            let (drift, back) = b.travel[1 - axis];
-            if gap < rest || 2 * drift > back {
-                return 0;
-            }
-            let (x, y) = b.original.points[0];
-            let (u, v) = b.original.points[GESTURE_SHAPE_POINTS - 1];
-            [u - x, v - y][axis].signum()
-        };
         self.area.signum() == other.area.signum()
             && self.area.abs().min(other.area.abs()) >= 600
-            && (0..2).any(|axis| direction(self, axis) * direction(other, axis) > 0)
+            && (0..2).any(|axis| self.arc_direction(axis) * other.arc_direction(axis) > 0)
+    }
+
+    fn arc_direction(&self, axis: usize) -> i16 {
+        let (gap, rest) = self.travel[axis];
+        let (drift, back) = self.travel[1 - axis];
+        if gap < rest || 2 * drift > back {
+            return 0;
+        }
+        let (x, y) = self.original.points[0];
+        let (u, v) = self.original.points[GESTURE_SHAPE_POINTS - 1];
+        [u - x, v - y][axis].signum()
+    }
+
+    fn round_single_peak(&self) -> bool {
+        self.chord_profile()
+            .is_some_and(|profile| profile.ratio <= 750 && profile.single_peak().is_some())
+    }
+
+    // 圆弧两端略倾斜时，开口的投影不足一半，实际距离仍可能达到半幅。
+    // 只在主轴开口达到 45% 且另一轴错位不超过三分之一时检查完整距离。
+    fn tilted_arc(&self) -> Option<(usize, i16)> {
+        let axis = (0..2).find(|&axis| {
+            let (gap, rest) = self.travel[axis];
+            let (drift, back) = self.travel[1 - axis];
+            gap < rest && 11 * gap >= 9 * rest && 2 * drift <= back
+        })?;
+        let (x, y) = self.points[0];
+        let (u, v) = self.points[GESTURE_SHAPE_POINTS - 1];
+        let (dx, dy) = (i32::from(u - x), i32::from(v - y));
+        if dx * dx + dy * dy < 1000 * 1000 || self.area.abs() < 650 {
+            return None;
+        }
+        // 两轴按各自跨度缩放后，整笔须沿圆周同向前进。排除方框、内折和回钩。
+        let on_arc = self.points.iter().all(|&(x, y)| {
+            let (x, y) = (i32::from(x), i32::from(y));
+            (750 * 750..=1200 * 1200).contains(&(x * x + y * y))
+        });
+        let forward = self.points.windows(2).all(|p| {
+            let (x, y) = p[0];
+            let (u, v) = p[1];
+            (i32::from(x) * i32::from(v) - i32::from(y) * i32::from(u)) * self.area.signum() > 0
+        });
+        (on_arc && forward).then_some((axis, [u - x, v - y][axis].signum()))
     }
 
     /// 快速画开口弧时两端可能错开。沿开口方向分摊横向偏移，保留原来的轴和绕行方向。
@@ -579,6 +609,45 @@ impl<'a> Bend<'a> {
         if span < 9 * rest || 3 * drift > back || !(350..=590).contains(&self.area.abs()) {
             return None;
         }
+        self.tip_position(axis)
+    }
+
+    // 一边较短的 V。两端相差超过高度的四分之一，短边仍须跨过一半以上。
+    fn uneven_tip(&self, axis: usize) -> Option<i32> {
+        let (span, rest) = self.travel[axis];
+        let (drift, back) = self.travel[1 - axis];
+        if span < 9 * rest
+            || 3 * drift <= back
+            || 8 * drift > 7 * back
+            || !(300..=550).contains(&self.area.abs())
+        {
+            return None;
+        }
+        let tip = self.tip_position(axis)?;
+        // 两端各看三个采样间隔，要求沿主轴至少走过 3%，另一轴走过 5%。
+        // 在原比例下排除近乎直立的笔画。观察过长会混入紧跟着的斜段。
+        const WINDOW: usize = 3;
+        let edge = |i: usize| {
+            let (x, y) = self.original.points[i];
+            let (u, v) = self.original.points[i + WINDOW];
+            let delta = [i32::from(u - x), i32::from(v - y)];
+            let along = delta[axis] * tip.signum();
+            let across = delta[1 - axis];
+            if 6 * along < across.abs()
+                || 100 * along < 3 * span
+                || 20 * across.abs() < drift + back
+            {
+                return 0;
+            }
+            across.signum()
+        };
+        ((120..=880).contains(&tip.abs()) && edge(0) * edge(GESTURE_SHAPE_POINTS - 1 - WINDOW) < 0)
+            .then_some(tip)
+    }
+
+    fn tip_position(&self, axis: usize) -> Option<i32> {
+        let (span, _) = self.travel[axis];
+        let (drift, back) = self.travel[1 - axis];
         let profile = self.chord_profile()?;
         if !(900..=1100).contains(&profile.ratio) {
             return None;
@@ -871,7 +940,9 @@ pub enum GestureCorrection {
     Start(GestureShape),
     Release(GestureShape),
     OffCenter(GestureShape),
+    UnevenTip(GestureShape),
     AlignedArc(GestureShape),
+    TiltedArc(GestureShape),
     ShortFirst {
         drawn: GestureShape,
         directions: [GestureDirection; 2],
@@ -886,6 +957,48 @@ impl GestureCorrection {
     pub fn score(&self, template: &GestureShape) -> u16 {
         match self {
             Self::Start(shape) | Self::Release(shape) => template.release_score(shape),
+            Self::TiltedArc(drawn) => {
+                let (Some(a), Some(b)) = (Bend::new(template), Bend::new(drawn)) else {
+                    return 0;
+                };
+                let Some((axis, direction)) = b.tilted_arc() else {
+                    return 0;
+                };
+                let direct = template.similarity(drawn);
+                if a.area.signum() == b.area.signum()
+                    && a.area.abs() >= 600
+                    && a.arc_direction(axis) == direction
+                    && direct >= 500
+                    && a.round_single_peak()
+                    && a.scaled_score(&b, direct, a.area.abs_diff(b.area)) >= GESTURE_ACCEPT
+                {
+                    GESTURE_ACCEPT
+                } else {
+                    0
+                }
+            }
+            Self::UnevenTip(drawn) => {
+                let (Some(a), Some(b)) = (Bend::new(template), Bend::new(drawn)) else {
+                    return 0;
+                };
+                let same_tip = (0..2).any(|axis| {
+                    let (Some(normal), Some(uneven)) = (a.pointed_turn(axis), b.uneven_tip(axis))
+                    else {
+                        return false;
+                    };
+                    (250..=750).contains(&normal.abs())
+                        && normal.abs_diff(uneven) <= 400
+                        && normal.signum() == uneven.signum()
+                });
+                if a.area.signum() == b.area.signum()
+                    && same_tip
+                    && (550..GESTURE_ACCEPT).contains(&template.match_score(drawn))
+                {
+                    GESTURE_ACCEPT
+                } else {
+                    0
+                }
+            }
             Self::AlignedArc(aligned) => {
                 let (Some(a), Some(b)) = (Bend::new(template), Bend::new(aligned)) else {
                     return 0;
@@ -1185,10 +1298,18 @@ impl GestureTrace {
                         directions,
                     });
                 }
-                (0..2)
-                    .any(|axis| bend.pointed_turn(axis).is_some())
-                    .then_some(GestureCorrection::OffCenter(*full))
-                    .or_else(|| bend.aligned_arc().map(GestureCorrection::AlignedArc))
+                if (0..2).any(|axis| bend.pointed_turn(axis).is_some()) {
+                    return Some(GestureCorrection::OffCenter(*full));
+                }
+                if let Some(aligned) = bend.aligned_arc() {
+                    return Some(GestureCorrection::AlignedArc(aligned));
+                }
+                if (0..2).any(|axis| bend.uneven_tip(axis).is_some() && self.keeps_direction(axis))
+                {
+                    return Some(GestureCorrection::UnevenTip(*full));
+                }
+                bend.tilted_arc()
+                    .map(|_| GestureCorrection::TiltedArc(*full))
             })
             .or_else(|| {
                 self.short_last_directions()
@@ -1197,6 +1318,18 @@ impl GestureTrace {
                         directions,
                     })
             })
+    }
+
+    // 等距重采样可能跨过短折返。沿 V 的主轴检查实收点，保留一个采样间隔以内的抖动。
+    fn keeps_direction(&self, axis: usize) -> bool {
+        let at = |(x, y): (i32, i32)| i64::from([x, y][axis]);
+        let direction = (at(self.tip) - at(self.origin)).signum();
+        let mut furthest = at(self.origin) * direction;
+        self.points[..self.len].iter().chain([&self.tip]).all(|&p| {
+            let next = at(p) * direction;
+            furthest = furthest.max(next);
+            furthest - next < TRACE_SPACING_PX
+        })
     }
 
     // 短的第二段在 32 点模板里可能只剩四五个点。改用物理坐标找离首尾连线
@@ -1264,6 +1397,8 @@ impl GestureTrace {
             GestureCorrection::Release(variant) => Some(variant),
             GestureCorrection::Start(_)
             | GestureCorrection::OffCenter(_)
+            | GestureCorrection::UnevenTip(_)
+            | GestureCorrection::TiltedArc(_)
             | GestureCorrection::AlignedArc(_)
             | GestureCorrection::ShortFirst { .. }
             | GestureCorrection::ShortLast { .. } => None,

@@ -439,6 +439,8 @@ impl Workspace {
             Some(GestureCorrection::Start(_)) => format!("{result}（已忽略起笔偏移）"),
             Some(GestureCorrection::Release(_)) => format!("{result}（已忽略松手偏移）"),
             Some(GestureCorrection::OffCenter(_)) => format!("{result}（已识别偏斜尖角）"),
+            Some(GestureCorrection::UnevenTip(_)) => format!("{result}（已识别两边不等长的尖角）"),
+            Some(GestureCorrection::TiltedArc(_)) => format!("{result}（已识别倾斜的弧线开口）"),
             Some(GestureCorrection::AlignedArc(_)) => format!("{result}（已对齐弧线两端）"),
             Some(GestureCorrection::ShortFirst { .. }) => format!("{result}（已识别较短的第一段）"),
             Some(GestureCorrection::ShortLast { .. }) => format!("{result}（已识别较短的第二段）"),

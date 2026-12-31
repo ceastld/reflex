@@ -1,5 +1,8 @@
 use super::*;
 
+mod tilted_c;
+mod uneven_v;
+
 const COPY: &[(i32, i32)] = &[
     (70, 8),
     (48, 0),
