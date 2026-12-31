@@ -1,9 +1,10 @@
-//! 手势试画只比较形状，不注册键鼠组合，不提交动作。
+//! 手势试画核对起笔和形状，不注册键鼠组合，不提交动作。
 use self::advice::Feedback;
 use super::*;
-use crate::gesture_editor::{review_icon, GestureDraft, PadInput};
+use crate::gesture_editor::{review_icon, GestureDraft, PadInput, StrokeStart};
 use omnitrigger_core::{
     GestureCorrection, GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN, GESTURE_MIN_LENGTH_PX,
+    GESTURE_START_MS, GESTURE_START_PX,
 };
 
 mod advice;
@@ -238,8 +239,30 @@ fn compare_stroke<I: Iterator<Item = (u64, GestureShape)>>(
     candidates: impl Fn() -> I,
     drawn: &GestureShape,
     correction: Option<&GestureCorrection>,
+    start: StrokeStart,
 ) -> (Vec<(u64, u16)>, bool) {
+    if matches!(start, StrokeStart::TooSmall | StrokeStart::Late) {
+        return (Vec::new(), false);
+    }
     let full = rank(candidates(), drawn);
+    if start == StrokeStart::CompactArc {
+        // 先检查整笔的近候选，再检查小弧线。不同画法即使发同一个快捷键也不能合并。
+        // 试画跨范围比较，没有前台优先级，同形的多条绑定仍一起展示。
+        // 同形判断不具传递性，逐对核对，避免列表顺序改变结果。
+        let mut checked = Vec::new();
+        for (_, route) in candidates().filter(|(id, _)| full.iter().any(|(hit, _)| hit == id)) {
+            if checked.contains(&route) {
+                continue;
+            }
+            if !route.matches_compact_arc(drawn)
+                || checked.iter().any(|other| !route.same_template(other))
+            {
+                return (Vec::new(), false);
+            }
+            checked.push(route);
+        }
+        return (full, false);
+    }
     let Some(correction) = correction.filter(|_| full.is_empty()) else {
         return (full, false);
     };
@@ -347,7 +370,7 @@ impl Workspace {
             templates(self.home.draft.as_ref(), self.triggers.bindings())
                 .map(|(b, s)| (b.spec.id, s))
         };
-        compare_stroke(candidates, drawn, pad.correction.as_ref()).0
+        compare_stroke(candidates, drawn, pad.correction.as_ref(), pad.start).0
     }
 
     fn feedback(&self, practice: &Practice, matches: &[(u64, u16)]) -> Feedback {
@@ -356,8 +379,13 @@ impl Workspace {
         if pad.is_drawing() {
             return Feedback::plain("松开左键查看结果");
         }
+        let prefix = if round.is_some() { "未命中 · " } else { "" };
+        if pad.start == StrokeStart::Late {
+            return Feedback::plain(format!(
+                "{prefix}起笔太慢，按下后请在 {GESTURE_START_MS} 毫秒内移出 {GESTURE_START_PX} 个物理像素"
+            ));
+        }
         if pad.too_short() {
-            let prefix = if round.is_some() { "未命中 · " } else { "" };
             return Feedback::plain(format!(
                 "{prefix}轨迹太短，请画长一点，至少 {GESTURE_MIN_LENGTH_PX} 个物理像素"
             ));
@@ -365,6 +393,11 @@ impl Workspace {
         let Some(drawn) = pad.shape.as_ref() else {
             return Feedback::plain("从圆点画到箭头");
         };
+        if matches.is_empty() && pad.start != StrokeStart::Normal {
+            return Feedback::plain(format!(
+                "{prefix}请画大一点，至少离开按下点 {GESTURE_START_PX} 个物理像素，避免被当成点击"
+            ));
+        }
         let binding = |id| self.practice_binding(id);
         let result = match matches {
             [] => {
@@ -376,7 +409,7 @@ impl Workspace {
             }
             [(id, score)] => {
                 let name = binding(*id).map_or("", |b| b.message.as_str());
-                // 偏斜尖角和短首段复核只返回门槛分，不把它显示成实测相似度。
+                // 偏斜尖角和短边复核只返回门槛分，不把它显示成实测相似度。
                 if *score == GESTURE_ACCEPT {
                     format!("匹配「{name}」")
                 } else {
@@ -408,6 +441,7 @@ impl Workspace {
             Some(GestureCorrection::OffCenter(_)) => format!("{result}（已识别偏斜尖角）"),
             Some(GestureCorrection::AlignedArc(_)) => format!("{result}（已对齐弧线两端）"),
             Some(GestureCorrection::ShortFirst { .. }) => format!("{result}（已识别较短的第一段）"),
+            Some(GestureCorrection::ShortLast { .. }) => format!("{result}（已识别较短的第二段）"),
             None => result,
         })
     }
@@ -503,6 +537,8 @@ impl Workspace {
             }
         } else if self.home.draft.is_some() {
             "按住左键试画，或选下方「练习」统计命中。只比较本方案中启用的画法，不执行动作。"
+        } else if editable.is_some() && matches.is_empty() && pad.start != StrokeStart::Normal {
+            "按下后立即移动，把手势画大一点。修改画法不会改变起笔时限和距离。"
         } else if editable.is_some() && practice.keep_original {
             "选「添加这笔」保留原手势。新画法沿用原按键、范围和动作，保存后两条可分别编辑。"
         } else if editable.is_some() && matches.is_empty() {
@@ -510,7 +546,7 @@ impl Workspace {
         } else if editable.is_some() {
             "在下方选择「改用这笔」，核对新旧轨迹后确认。鼠标键、范围和动作保持不变。"
         } else {
-            "按住左键试画，或选下方「练习」统计命中。这里只比较形状，不执行动作。"
+            "按住左键试画，或选下方「练习」统计命中。这里只检查起笔和形状，不执行动作。"
         };
         Some(
             div()

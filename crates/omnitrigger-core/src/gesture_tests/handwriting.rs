@@ -1195,6 +1195,103 @@ fn tall_left_then_up_retries_only_when_the_full_stroke_has_no_match() {
 }
 
 #[test]
+fn short_last_leg_retries_only_after_a_complete_miss() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    let back = templates[2];
+    let straight = shape(&[Left]);
+    for (width, height) in [
+        (120, 20),
+        (120, 18),
+        (120, 16),
+        (150, 20),
+        (160, 20),
+        (96, 12),
+    ] {
+        let points = [(width, height), (0, height), (0, 0)];
+        let stroke = trace(&points);
+        let full = stroke.shape().unwrap();
+        assert!(back.match_score(&full) < GESTURE_ACCEPT, "{points:?}");
+        let retry = stroke.correction().unwrap();
+        assert!(matches!(
+            retry,
+            GestureCorrection::ShortLast {
+                directions: [Left, Up],
+                ..
+            }
+        ));
+        assert_eq!(retry.score(&back), GESTURE_ACCEPT);
+        assert_eq!(retry.score(&straight), 0);
+        // 快速划过只收到一个拐点，抬起包才带来第二段。
+        check_release_packets(middle_engine(templates), &points, &[3]);
+        // 用户单独设置了长横短竖的手势，或整笔本已能触发直线时，不应改派或询问。
+        check_release_packets(middle_engine([back, full]), &points, &[2]);
+        check_release_packets(middle_engine([back, straight]), &points, &[2]);
+    }
+    // 横段和竖段分别偏离 1 px，方向和单调性仍然明确。
+    let wobble = [(120, 16), (81, 15), (42, 16), (0, 16), (-1, 9), (0, 0)];
+    check_release_packets(middle_engine(templates), &wobble, &[3]);
+    check_release_packets(
+        middle_engine(templates),
+        &[(120, 23), (0, 20), (-2, 0)],
+        &[3],
+    );
+}
+
+#[test]
+fn short_last_leg_cannot_bypass_an_unavailable_full_stroke() {
+    let points = [(120, 16), (0, 16), (0, 0)];
+    let gesture = |id, path: &[(i32, i32)]| {
+        spec(
+            id,
+            &[],
+            Activation::Gesture {
+                button: MIDDLE,
+                shape: GestureShape::from_polyline(path).unwrap(),
+            },
+        )
+    };
+    let mut unavailable = gesture(2, &points);
+    unavailable.process_scope.allow.push("chrome".into());
+    for (process, expected) in [("chrome", &[][..]), ("editor", &[1][..])] {
+        let mut engine = Engine::new(vec![]).unwrap();
+        engine
+            .replace_with_fallback_policy(
+                vec![gesture(1, BACKSPACE)],
+                ExcludedApplications::default(),
+                FallbackPolicy {
+                    unavailable: vec![unavailable.clone()],
+                    protected: [1].into(),
+                },
+            )
+            .unwrap();
+        engine.set_foreground_process(Some(process)).unwrap();
+        check_release_packets(engine, &points, expected);
+    }
+}
+
+#[test]
+fn short_last_leg_requires_distinct_axes_sufficient_travel_and_no_reversals() {
+    let back = GestureShape::from_polyline(BACKSPACE).unwrap();
+    for points in [
+        &[(120, 0), (0, 0)][..],
+        &[(120, 16), (0, 0)],
+        &[(120, 4), (0, 4), (0, 0)],
+        &[(80, 11), (0, 11), (0, 0)],
+        &[(120, 12), (0, 12), (0, 0)],
+        &[(120, 16), (0, 16), (5, 0)],
+        &[(120, 16), (0, 16), (0, 32)],
+        &[(0, 0), (0, 16), (120, 16)],
+        &[(120, 16), (120, 0), (0, 0)],
+        &[(120, 16), (40, 16), (52, 16), (0, 16), (0, 0)],
+        &[(120, 16), (0, 16), (0, 8), (0, 12), (0, 0)],
+        &[(120, 16), (0, 16), (3, 9), (0, 0)],
+        &[(120, 16), (0, 16), (0, 0), (0, 4)],
+    ] {
+        check_release_packets(middle_engine([back]), points, &[]);
+    }
+}
+
+#[test]
 fn tall_corner_retry_preserves_direction_turn_order_and_minimum_length() {
     let wide = GestureShape::from_polyline(BACKSPACE).unwrap();
     for points in [

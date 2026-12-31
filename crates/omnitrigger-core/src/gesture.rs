@@ -225,8 +225,10 @@ impl GestureShape {
         self.compare_stroke(drawn).unwrap_or(0)
     }
 
-    /// 未越过起步半径时，不能只靠拉伸或倾斜补偿取代点击。
-    pub(crate) fn matches_compact_arc(&self, drawn: &Self) -> bool {
+    /// 检查未越过起步半径的小弧线是否与模板同向且足够相似。
+    /// 只在 [`GestureTrace::compact_candidate`] 返回整笔且完整匹配只有一个候选时使用。
+    /// 不能只靠拉伸或倾斜补偿取代点击。
+    pub fn matches_compact_arc(&self, drawn: &Self) -> bool {
         if self.similarity(drawn) < GESTURE_ACCEPT + GESTURE_CLOSE_MARGIN {
             return false;
         }
@@ -874,6 +876,10 @@ pub enum GestureCorrection {
         drawn: GestureShape,
         directions: [GestureDirection; 2],
     },
+    ShortLast {
+        drawn: GestureShape,
+        directions: [GestureDirection; 2],
+    },
 }
 
 impl GestureCorrection {
@@ -890,7 +896,7 @@ impl GestureCorrection {
                     0
                 }
             }
-            Self::ShortFirst { drawn, directions } => {
+            Self::ShortFirst { drawn, directions } | Self::ShortLast { drawn, directions } => {
                 // 只和第一段较长的同向直角复核，保持原有判重分数和候选顺序。
                 if let Some((pivot, legs)) = Bend::new(template).and_then(|b| b.axis_corner())
                     && legs == *directions
@@ -960,13 +966,22 @@ impl Opening {
 }
 
 /// 中间点须沿线段单调前进，允许坐标取整带来的不足 1 px 的偏差。
-/// 参照向量从终点指向起点，因此前进时点积从 0 递减，到终点取 limit。
 fn follows_segment(from: (i32, i32), steps: &[(i32, i32)], to: (i32, i32)) -> bool {
+    follows_segment_with_tolerance(from, steps, to, 1)
+}
+
+/// 参照向量从终点指向起点，因此前进时点积从 0 递减，到终点取 limit。
+fn follows_segment_with_tolerance(
+    from: (i32, i32),
+    steps: &[(i32, i32)],
+    to: (i32, i32),
+    tolerance_px: i64,
+) -> bool {
     let (limit, _, span) = turn(to, from, to);
     let mut previous = 0;
     for &point in steps {
         let (dot, cross, _) = turn(to, from, point);
-        if cross.abs() >= span || dot >= previous || dot <= limit {
+        if cross.abs() >= tolerance_px * span || dot >= previous || dot <= limit {
             return false;
         }
         previous = dot;
@@ -1026,8 +1041,10 @@ impl GestureTrace {
         self.started
     }
 
-    /// 弧线两端都可能靠近按下点。只在松开时核对整笔跨度，不提前抢走点击。
-    pub(crate) fn compact_candidate(&self) -> Option<GestureShape> {
+    /// 在起步时限内松开时，筛出未越过起步半径但长度和跨度足够的整笔轨迹。
+    /// 仍须比较所有模板，再用 [`GestureShape::matches_compact_arc`] 检查唯一候选。
+    /// 此方法不判断时间，也不提前认领点击。
+    pub fn compact_candidate(&self) -> Option<GestureShape> {
         if self.started || self.len < 4 || self.spacing != TRACE_SPACING_PX {
             return None;
         }
@@ -1173,6 +1190,49 @@ impl GestureTrace {
                     .then_some(GestureCorrection::OffCenter(*full))
                     .or_else(|| bend.aligned_arc().map(GestureCorrection::AlignedArc))
             })
+            .or_else(|| {
+                self.short_last_directions()
+                    .map(|directions| GestureCorrection::ShortLast {
+                        drawn: *full,
+                        directions,
+                    })
+            })
+    }
+
+    // 短的第二段在 32 点模板里可能只剩四五个点。改用物理坐标找离首尾连线
+    // 最远的拐角，不能靠归一化把几像素的松手抖动放大成一段有意的动作。
+    fn short_last_directions(&self) -> Option<[GestureDirection; 2]> {
+        use GestureDirection::{Down, Left, Right, Up};
+        let end = self.len - usize::from(self.points[self.len - 1] == self.tip);
+        let steps = self.points.get(1..end)?;
+        let (i, &corner) = steps
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, p)| turn(self.origin, **p, self.tip).1.abs())?;
+        let leg = |(x, y): (i32, i32), (u, v): (i32, i32)| {
+            let dx = i64::from(x.abs_diff(u));
+            let dy = i64::from(y.abs_diff(v));
+            if dx >= dy {
+                (if u < x { Left } else { Right }, dx, dy)
+            } else {
+                (if v < y { Up } else { Down }, dy, dx)
+            }
+        };
+        let (first, long, drift) = leg(self.origin, corner);
+        let (last, short, side) = leg(corner, self.tip);
+        let horizontal = |d| matches!(d, Left | Right);
+        // 两段须沿不同轴单调前进。以短边限制两段的偏斜，排除直划和斜钩。
+        if horizontal(first) == horizontal(last)
+            || short < i64::from(GESTURE_START_PX)
+            || !(4 * short..=8 * short).contains(&long)
+            || 4 * drift.max(side) > short
+            // 允许取整以外再偏 1 px，仍须向前，不能略过中途折返。
+            || !follows_segment_with_tolerance(self.origin, &steps[..i], corner, 2)
+            || !follows_segment_with_tolerance(corner, &steps[i + 1..], self.tip, 2)
+        {
+            return None;
+        }
+        Some([first, last])
     }
 
     fn start_variant(&self) -> Option<GestureShape> {
@@ -1205,7 +1265,8 @@ impl GestureTrace {
             GestureCorrection::Start(_)
             | GestureCorrection::OffCenter(_)
             | GestureCorrection::AlignedArc(_)
-            | GestureCorrection::ShortFirst { .. } => None,
+            | GestureCorrection::ShortFirst { .. }
+            | GestureCorrection::ShortLast { .. } => None,
         }
     }
 

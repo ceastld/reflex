@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::Value;
 
-fn draft(changes: Vec<Value>) -> Preview {
+pub(super) fn draft(changes: Vec<Value>) -> Preview {
     let dir = tempfile::tempdir().unwrap();
     let request = Request {
         title: "试画手势".into(),
@@ -427,6 +427,10 @@ fn isolated_gesture_review() {
                         assert!(v.practice_suggestion().is_none());
                     }
                     check_round(v, back, 2, 2);
+                    draw_review_stroke(v, &[[120, 20], [0, 20], [0, 0]], cx);
+                    assert_eq!(v.practice_matches(), [(back, GESTURE_ACCEPT)]);
+                    check_round_feedback(v, "较短的第二段");
+                    check_round(v, back, 3, 3);
                     let copy = preview.ids[0];
                     v.set_practice_target(Some(copy), cx);
                     for route in [
@@ -442,6 +446,7 @@ fn isolated_gesture_review() {
                     }
                     check_round(v, copy, 2, 2);
                     assert!(v.home.draft.is_none() && !pending.exists());
+                    check_compact_practice(v, copy, cx);
                     for next in [paste_id, preview.ids[0]] {
                         draw_paste_misses(v, paste_id, cx);
                         let stale = v.practice_suggestion().unwrap();
@@ -638,6 +643,61 @@ fn isolated_gesture_review() {
 const PASTE_MISSES: [[[i32; 2]; 3]; 2] =
     [[[0, 0], [4, 100], [100, 0]], [[0, 0], [4, 100], [100, 5]]];
 
+pub(super) const SMALL_C: [[i32; 2]; 8] = [
+    [10, 4],
+    [7, 0],
+    [3, 0],
+    [0, 4],
+    [0, 9],
+    [4, 13],
+    [9, 13],
+    [12, 12],
+];
+
+fn check_compact_practice(v: &mut Workspace, copy: u64, cx: &mut Context<Workspace>) {
+    v.set_practice_target(Some(copy), cx);
+    // 两笔归一化后都接近目标，但实际没有起笔，不能靠新增画法解决。
+    for x in [17, 16] {
+        draw_review_stroke(v, &[[10, 4], [7, 0], [0, 0], [0, 9], [8, 13], [x, 13]], cx);
+        assert!(v.practice_matches().is_empty());
+        check_round_feedback(v, "未命中 · 请画大一点");
+        assert!(v.practice_suggestion().is_none());
+    }
+    check_round(v, copy, 0, 2);
+    // 轨迹已足长，外包框仅有 11 × 11。只比较形状会误报命中。
+    let small = [[10, 3], [7, 0], [0, 0], [0, 9], [3, 11], [8, 11], [11, 9]];
+    draw_review_stroke(v, &small, cx);
+    let pad = &v.home.practice.as_ref().unwrap().pad;
+    assert_eq!(pad.start, StrokeStart::TooSmall);
+    assert!(
+        shape(v.binding(copy).unwrap())
+            .unwrap()
+            .match_score(&pad.shape.unwrap())
+            >= GESTURE_ACCEPT
+    );
+    assert!(v.practice_matches().is_empty());
+    check_round_feedback(v, "请画大一点");
+    check_round(v, copy, 0, 3);
+    draw_review_stroke(v, &SMALL_C, cx);
+    assert_eq!(
+        v.home.practice.as_ref().unwrap().pad.start,
+        StrokeStart::CompactArc
+    );
+    check_round_feedback(v, "命中");
+    check_round(v, copy, 1, 4);
+    draw_review_stroke(v, &small.map(|[x, y]| [x * 3, y * 3]), cx);
+    assert_eq!(
+        v.home.practice.as_ref().unwrap().pad.start,
+        StrokeStart::Normal
+    );
+    check_round_feedback(v, "命中");
+    check_round(v, copy, 2, 5);
+    v.set_practice_target(None, cx);
+    draw_review_stroke(v, &small, cx);
+    check_round_feedback(v, "请画大一点");
+    assert!(v.replacement_stroke().is_some());
+}
+
 fn draw_paste_misses(v: &mut Workspace, target: u64, cx: &mut Context<Workspace>) {
     v.set_practice_target(Some(target), cx);
     for (index, route) in PASTE_MISSES.iter().enumerate() {
@@ -756,7 +816,7 @@ fn right() -> GestureShape {
 }
 
 // 在归一化的水平线上，前后半段向相反方向等距偏移，得到精确的边界分数。
-fn gesture(button: &str, score: i32) -> Value {
+pub(super) fn gesture(button: &str, score: i32) -> Value {
     let offset = 1000 - score;
     let shape: Vec<_> = right()
         .points()
@@ -800,6 +860,26 @@ fn drawing_compares_direction_across_buttons_and_scopes_in_preview_order() {
     );
     let reverse = GestureShape::from_polyline(&[(100, 0), (0, 0)]).unwrap();
     assert!(compare(&preview, &reverse).is_empty());
+}
+
+#[test]
+fn compact_arc_checks_all_close_shapes_in_any_order() {
+    let drawn = GestureShape::from_polyline(&SMALL_C.map(|[x, y]| (x, y))).unwrap();
+    let [a, b, c] = [75, 84, 93].map(|w| {
+        GestureShape::from_polyline(&[(w, 0), (20, 0), (0, 30), (0, 70), (20, 100), (w, 100)])
+            .unwrap()
+    });
+    assert!(a.same_template(&b) && b.same_template(&c) && !a.same_template(&c));
+    let check = |routes: &[GestureShape]| {
+        let candidates = || (1..).zip(routes.iter().copied());
+        assert_eq!(rank(candidates(), &drawn).len(), routes.len());
+        compare_stroke(candidates, &drawn, None, StrokeStart::CompactArc).0
+    };
+    assert_eq!(check(&[a, a, b]).len(), 3);
+    assert_eq!(check(&[b, c]).len(), 2);
+    for routes in [[a, b, c], [b, a, c], [c, b, a]] {
+        assert!(check(&routes).is_empty());
+    }
 }
 
 #[test]

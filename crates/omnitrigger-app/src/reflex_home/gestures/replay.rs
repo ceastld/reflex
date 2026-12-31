@@ -16,6 +16,7 @@ pub(super) struct Suggestion {
 
 struct Attempt {
     drawn: Option<GestureShape>,
+    start: StrokeStart,
     correction: Option<GestureCorrection>,
     outcome: Outcome,
     empty: bool,
@@ -36,10 +37,24 @@ struct Baseline<'a> {
 impl Baseline<'_> {
     // 多一个候选只会提高最高分，原来落在选择范围之外的候选不会再次入围。
     // 新画法若直接命中，整笔优先，原先通过纠偏入围的所有候选均作废。
-    fn with_extra(&self, id: u64, template: GestureShape) -> Vec<(u64, u16)> {
+    fn with_extra(&self, id: u64, template: GestureShape, live: &[Binding]) -> Vec<(u64, u16)> {
         let Some(drawn) = self.attempt.drawn else {
             return Vec::new();
         };
+        if self.attempt.start == StrokeStart::CompactArc {
+            // 新画法可能使原先唯一命中的小弧线产生歧义，不能直接合并同快捷键。
+            return compare_stroke(
+                || {
+                    templates(None, live)
+                        .map(|(b, route)| (b.spec.id, route))
+                        .chain([(id, template)])
+                },
+                &drawn,
+                None,
+                self.attempt.start,
+            )
+            .0;
+        }
         let mut score = template.match_score(&drawn);
         if self.corrected {
             if score >= GESTURE_ACCEPT {
@@ -63,7 +78,11 @@ impl Round {
             self.replay.recent.pop_front();
         }
         self.replay.recent.push_back(Attempt {
-            drawn: pad.shape,
+            // 没有及时起笔或跨度不足的漏判计入总数，不用来推荐新画法。
+            drawn: pad
+                .shape
+                .filter(|_| !empty || pad.start == StrokeStart::Normal),
+            start: pad.start,
             correction: pad.correction,
             outcome,
             empty,
@@ -133,7 +152,8 @@ impl Round {
             let Some(drawn) = &attempt.drawn else {
                 continue;
             };
-            let (matches, corrected) = compare_stroke(current, drawn, attempt.correction.as_ref());
+            let (matches, corrected) =
+                compare_stroke(current, drawn, attempt.correction.as_ref(), attempt.start);
             if matches.is_empty() != attempt.empty
                 || self.outcome(&matches, lookup) != attempt.outcome
             {
@@ -162,7 +182,7 @@ impl Round {
                 }
                 let mut after = 0;
                 for sample in &baseline {
-                    let result = sample.with_extra(extra, drawn);
+                    let result = sample.with_extra(extra, drawn, live);
                     let hit = self.outcome(&result, lookup) == Outcome::Hit;
                     // 不损失原有命中，也不抢走其他操作或改变原有的选择结果。
                     if sample.attempt.outcome == Outcome::Hit {
@@ -271,12 +291,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adding_an_alias_can_prevent_a_compact_arc_from_starting() {
+        use super::super::tests::{draft, gesture, SMALL_C};
+        let mut item = gesture("middle", 1000);
+        item["activation"]["value"]["shape"] =
+            json!([[75, 0], [20, 0], [0, 30], [0, 70], [20, 100], [75, 100]]);
+        let preview = draft(vec![item]);
+        let id = preview.ids[0];
+        let live = &preview.next;
+        let wide = GestureShape::from_polyline(&[
+            (120, 10),
+            (80, 0),
+            (30, 8),
+            (3, 27),
+            (0, 53),
+            (5, 80),
+            (40, 96),
+            (80, 100),
+            (120, 90),
+            (135, 72),
+        ])
+        .unwrap();
+        let drawn = GestureShape::from_polyline(&SMALL_C.map(|[x, y]| (x, y))).unwrap();
+        let start = StrokeStart::CompactArc;
+        let (matches, corrected) = compare_stroke(
+            || templates(None, live).map(|(b, route)| (b.spec.id, route)),
+            &drawn,
+            None,
+            start,
+        );
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].0, id);
+        assert!(wide.match_score(&drawn) >= GESTURE_ACCEPT && !wide.matches_compact_arc(&drawn));
+        assert!(
+            compare_stroke(|| [(id, wide)].into_iter(), &drawn, None, start)
+                .0
+                .is_empty()
+        );
+        let attempt = Attempt {
+            drawn: Some(drawn),
+            start,
+            correction: None,
+            outcome: Outcome::Hit,
+            empty: false,
+        };
+        let baseline = Baseline {
+            attempt: &attempt,
+            matches,
+            corrected,
+        };
+        assert!(baseline.with_extra(id + 1, wide, live).is_empty());
+        assert_eq!(
+            baseline.with_extra(id + 1, wide.reversed(), live),
+            baseline.matches
+        );
+    }
+
+    #[test]
     fn incremental_replay_matches_a_fresh_comparison_including_corrections() {
         let v = GestureShape::from_polyline(&[(0, 0), (8, 14), (16, 0)]).unwrap();
         let full = GestureShape::from_polyline(&[(0, 0), (8, 14), (16, 0), (16, 4)]).unwrap();
         let other = v.reversed();
         let attempt = Attempt {
             drawn: Some(full),
+            start: StrokeStart::Normal,
             correction: Some(GestureCorrection::Release(v)),
             outcome: Outcome::Hit,
             empty: false,
@@ -286,6 +364,7 @@ mod tests {
                 || [(7, original)].into_iter(),
                 &full,
                 attempt.correction.as_ref(),
+                attempt.start,
             );
             let baseline = Baseline {
                 attempt: &attempt,
@@ -297,8 +376,9 @@ mod tests {
                     || [(7, original), (8, extra)].into_iter(),
                     &full,
                     attempt.correction.as_ref(),
+                    attempt.start,
                 );
-                assert_eq!(baseline.with_extra(8, extra), expected);
+                assert_eq!(baseline.with_extra(8, extra, &[]), expected);
             }
         }
     }

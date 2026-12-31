@@ -1,12 +1,16 @@
 //! 手势形状编辑：在面板中按住左键绘制，所画轨迹经与运行时相同的规则化为形状模板。
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     canvas, div, fill, point, prelude::*, px, size, Bounds, Context, Div, Hsla, PathBuilder,
     Pixels, Point, Window,
 };
-use omnitrigger_core::{GestureCorrection, GestureShape, GestureTrace};
+use omnitrigger_core::{GestureCorrection, GestureShape, GestureTrace, GESTURE_START_MS};
 
 use crate::theme::{self, hsla, rgb};
 use crate::{caption, TriggerMode, Workspace};
@@ -48,9 +52,21 @@ impl Pad {
     }
 }
 
+/// 归一化后会丢失起笔距离和时间。只有试画需要判断这一笔能否触发。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StrokeStart {
+    #[default]
+    Normal,
+    CompactArc,
+    TooSmall,
+    Late,
+}
+
 #[derive(Default)]
 pub(crate) struct GestureDraft {
     pub(crate) shape: Option<GestureShape>,
+    pub(crate) start: StrokeStart,
+    review_deadline: Option<Instant>,
     /// 仅供试画未命中时复核，编辑和保存仍使用 shape。
     pub(crate) correction: Option<GestureCorrection>,
     trace: Option<GestureTrace>,
@@ -79,10 +95,33 @@ impl GestureDraft {
 
     /// 试画只展示本次结果。编辑器重画失败时仍保留已有模板。
     pub(crate) fn input(&mut self, input: PadInput) -> bool {
-        if matches!(input, PadInput::Start(..)) {
-            self.shape = None;
+        self.input_at(input, Instant::now())
+    }
+
+    fn input_at(&mut self, input: PadInput, now: Instant) -> bool {
+        match input {
+            PadInput::Start(..) => {
+                self.shape = None;
+                self.start = StrokeStart::Normal;
+                self.review_deadline =
+                    Some(now + Duration::from_millis(u64::from(GESTURE_START_MS)));
+            }
+            PadInput::Move(..) | PadInput::End(_) => {
+                // 引擎先处理超时，再接收本次坐标。及时起笔后，收笔没有时限。
+                if self.review_deadline.is_some_and(|deadline| now >= deadline)
+                    && self.trace.as_ref().is_some_and(|trace| !trace.started())
+                {
+                    self.start = StrokeStart::Late;
+                }
+            }
+            PadInput::Cancel if self.is_drawing() => self.start = StrokeStart::Normal,
+            PadInput::Cancel => {}
         }
-        self.draw(input)
+        let changed = self.draw(input);
+        if !self.is_drawing() {
+            self.review_deadline = None;
+        }
+        changed
     }
 
     fn local(&self, position: Point<Pixels>) -> Point<Pixels> {
@@ -129,7 +168,18 @@ impl GestureDraft {
                 let Some(trace) = self.trace.take() else {
                     return false;
                 };
-                match trace.shape_with_correction() {
+                let result = if self.start == StrokeStart::Late {
+                    trace.shape().map(|shape| (shape, None))
+                } else if self.review_deadline.is_none() || trace.started() {
+                    trace.shape_with_correction()
+                } else if let Some(shape) = trace.compact_candidate() {
+                    self.start = StrokeStart::CompactArc;
+                    Ok((shape, None))
+                } else {
+                    self.start = StrokeStart::TooSmall;
+                    trace.shape().map(|shape| (shape, None))
+                };
+                match result {
                     Ok((shape, correction)) => {
                         self.shape = Some(shape);
                         self.correction = correction;
@@ -489,6 +539,35 @@ mod tests {
         assert!(draft.input(PadInput::Move(end, 1.)));
         assert!(draft.input(PadInput::End(Some((end, 1.)))));
         assert!(draft.too_short() && draft.shape.is_none());
+    }
+
+    #[test]
+    fn review_times_only_the_first_physical_displacement_including_release() {
+        let mut pad = GestureDraft::default();
+        let down = Instant::now();
+        let deadline = down + Duration::from_millis(u64::from(GESTURE_START_MS));
+        let before = deadline - Duration::from_millis(1);
+        let at = |x| point(px(x), px(0.));
+        let start = PadInput::Start(at(0.), 2.);
+        let end = PadInput::End(Some((at(20.), 2.)));
+        for (when, expected) in [(before, StrokeStart::Normal), (deadline, StrokeStart::Late)] {
+            pad.input_at(start, down);
+            pad.input_at(end, when);
+            assert!(pad.shape.is_some());
+            assert_eq!(pad.start, expected);
+        }
+        for (distance, expected) in [(5., StrokeStart::Late), (6., StrokeStart::Normal)] {
+            pad.input_at(start, down);
+            pad.input_at(PadInput::Move(at(distance), 2.), before);
+            pad.input_at(PadInput::Move(at(12.), 2.), deadline);
+            pad.input_at(end, deadline + Duration::from_secs(2));
+            assert_eq!(pad.start, expected);
+        }
+        pad.input_at(start, down);
+        pad.input_at(PadInput::Move(at(20.), 2.), deadline);
+        pad.input_at(PadInput::Cancel, deadline);
+        assert_eq!(pad.start, StrokeStart::Normal);
+        assert!(pad.shape.is_none());
     }
 
     #[test]
