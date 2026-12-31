@@ -350,6 +350,105 @@ fn other_input_before_start_replays_press_first_and_after_start_drains_release()
 }
 
 #[test]
+fn tiny_vertical_wheel_packets_pass_through_during_each_plain_middle_gesture() {
+    let mut engine = v_engine(MIDDLE, &[]);
+    for start in [0, 100] {
+        begin_v(&mut engine, MIDDLE, start);
+        // 两次真实滚动的绝对值之和为 9。注入不计入本次，上一笔也不占用下一笔。
+        for (delta, injected) in [(4, false), (9, true), (-5, false)] {
+            let event = InputEvent {
+                kind: InputKind::Wheel {
+                    axis: Axis::Vertical,
+                    delta,
+                },
+                injected,
+            };
+            assert_eq!(engine.process_at(event, start + 2), Decision::default());
+            assert_eq!(engine.gesture_session(), Some((MIDDLE, true)));
+        }
+        assert_eq!(
+            engine.pointer_moved((100, 0), start + 3),
+            Decision::default()
+        );
+        let up = input(&mut engine, InputKind::Up(MIDDLE), start + 4);
+        assert!(up.consume && up.replay.is_empty());
+        assert_eq!(up.triggered, [1]);
+        assert_eq!(engine.gesture_session(), None);
+    }
+}
+
+#[test]
+fn wheel_interruptions_still_drain_started_gestures_and_restore_pending_clicks() {
+    use Axis::{Horizontal, Vertical};
+    for (button, held, axis, deltas) in [
+        (MIDDLE, &[][..], Vertical, &[6, -4][..]),
+        (MIDDLE, &[], Vertical, &[10]),
+        (MIDDLE, &[], Vertical, &[i32::MIN]),
+        (MIDDLE, &[], Horizontal, &[1]),
+        (MIDDLE, &[CAPS], Vertical, &[1]),
+        (RIGHT, &[], Vertical, &[1]),
+    ] {
+        let mut engine = v_engine(button, held);
+        for &key in held {
+            assert!(input(&mut engine, InputKind::Down(key), 0).consume);
+        }
+        begin_v(&mut engine, button, 0);
+        for &delta in deltas {
+            assert_eq!(engine.gesture_session(), Some((button, true)));
+            assert_eq!(
+                input(&mut engine, InputKind::Wheel { axis, delta }, 2),
+                Decision::default()
+            );
+        }
+        assert_eq!(engine.gesture_session(), None);
+        engine.pointer_moved((100, 0), 3);
+        let up = input(&mut engine, InputKind::Up(button), 4);
+        assert!(up.consume && up.triggered.is_empty() && up.replay.is_empty());
+        for &key in held {
+            let up = input(&mut engine, InputKind::Up(key), 5);
+            assert!(up.consume && up.triggered.is_empty() && up.replay.is_empty());
+        }
+    }
+
+    // 尚未认领手势时，先交还原始中键按下，再放行滚轮和后续抬起。
+    let mut engine = v_engine(MIDDLE, &[]);
+    engine.pointer_moved((0, 0), 0);
+    assert!(input(&mut engine, InputKind::Down(MIDDLE), 0).consume);
+    assert_eq!(engine.gesture_session(), Some((MIDDLE, false)));
+    let wheel = input(
+        &mut engine,
+        InputKind::Wheel {
+            axis: Vertical,
+            delta: 1,
+        },
+        1,
+    );
+    assert!(!wheel.consume && wheel.triggered.is_empty());
+    assert_eq!(wheel.replay, [InputKind::Down(MIDDLE)]);
+    assert_eq!(engine.gesture_session(), None);
+    assert_eq!(
+        input(&mut engine, InputKind::Up(MIDDLE), 2),
+        Decision::default()
+    );
+}
+
+fn v_engine(button: Button, held: &[Button]) -> Engine {
+    let shape = GestureShape::from_polyline(&[(0, 0), (50, 100), (100, 0)]).unwrap();
+    Engine::new(vec![spec(1, held, Activation::Gesture { button, shape })]).unwrap()
+}
+
+fn begin_v(engine: &mut Engine, button: Button, now: u64) {
+    engine.pointer_moved((0, 0), now);
+    let down = input(engine, InputKind::Down(button), now);
+    assert!(down.consume && down.triggered.is_empty() && down.replay.is_empty());
+    assert_eq!(
+        engine.pointer_moved((50, 100), now + 1),
+        Decision::default()
+    );
+    assert_eq!(engine.gesture_session(), Some((button, true)));
+}
+
+#[test]
 fn cancel_and_injected_events_never_finish_a_gesture() {
     let mut engine = Engine::new(vec![gesture(1, &[Right])]).unwrap();
     engine.pointer_moved((0, 0), 0);

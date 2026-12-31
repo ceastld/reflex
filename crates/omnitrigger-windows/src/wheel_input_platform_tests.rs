@@ -1,8 +1,9 @@
 //! 与 mouse_hook 共用 process_mouse_packet_at；不安装 Hook，不启动回放 worker。
+use super::gesture_trail::TrailEvent;
 use super::*;
 use omnitrigger_core::{
-    Activation, KeyboardPolicy, PointerRegion, ProcessScope, ScreenEdge, TriggerCondition,
-    WheelDirection, WheelPolicy, WindowRole,
+    Activation, GestureShape, KeyboardPolicy, PointerRegion, ProcessScope, ScreenEdge,
+    TriggerCondition, WheelDirection, WheelPolicy, WindowRole,
 };
 
 const SIDE: Button = Button::Mouse(MouseButton::X1);
@@ -147,6 +148,118 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         clear_input_state();
     }
+}
+
+const MIDDLE: Button = Button::Mouse(MouseButton::Middle);
+const PASTE: [(i32, i32); 4] = [(0, 0), (15, 30), (50, 100), (100, 0)];
+const BACKSPACE: [(i32, i32); 4] = [(200, 100), (160, 100), (0, 100), (0, 0)];
+
+fn middle_fixture(policy: WheelInputPolicy) -> Fixture {
+    let specs = [(7, PASTE), (8, BACKSPACE)].map(|(id, [start, _, bend, end])| TriggerSpec {
+        id,
+        activation: Activation::Gesture {
+            button: MIDDLE,
+            shape: GestureShape::from_polyline(&[start, bend, end]).unwrap(),
+        },
+        held: vec![],
+        wheel: Default::default(),
+        keyboard: Default::default(),
+        conditions: vec![],
+        process_scope: Default::default(),
+        pointer_scope: Default::default(),
+    });
+    let fixture = Fixture::new(policy, specs.into());
+    fixture.change(|state| {
+        state.test_foreground = Some(foreground_context::Identity { hwnd: 100, pid: 10 });
+        state.gesture_trail = Some(GestureTrail::default());
+    });
+    fixture
+}
+
+#[test]
+fn wheel_live_middle_gestures_keep_wheel_packet_corners_and_the_original_gate_clock() {
+    for policy in [
+        WheelInputPolicy::Unfiltered,
+        WheelInputPolicy::SmallVertical150ms,
+    ] {
+        let fixture = middle_fixture(policy);
+        assert!(!fixture.injected(1, 1000, true, REPLAY_TAG));
+        let send = |kind, point, ms| fixture.send(kind, point, 1000 + ms as i64, ms);
+        for (id, [start, first, bend, end], t) in [(7, PASTE, 10), (8, BACKSPACE, 60)] {
+            assert!(send(Some(InputKind::Down(MIDDLE)), start, t));
+            assert!(!send(None, first, t + 10));
+            // 拐点只在轮包上出现，正负增量的绝对值之和为 9，下一笔重新计数。
+            assert!(!send(Some(wheel(5)), bend, t + 20));
+            assert!(!send(Some(wheel(-4)), bend, t + 30));
+            fixture.inspect(|s| {
+                assert_eq!(s.pointer.load(), Some(bend));
+                assert_eq!(s.engine.gesture_session(), Some((MIDDLE, true)));
+                assert!(!s.replay.busy());
+            });
+            assert!(fixture.hits().is_empty());
+            assert!(send(Some(InputKind::Up(MIDDLE)), end, t + 40));
+            assert_eq!(fixture.hits(), [id]);
+            fixture.inspect(|s| {
+                assert!(!s.replay.busy() && s.owned_press.is_empty());
+                assert!(!s.wheel_session.get().is_active());
+                let trail = s.gesture_trail.as_ref().unwrap().events();
+                assert!(trail.contains(&TrailEvent::Point(bend)));
+                assert_eq!(
+                    trail.last(),
+                    Some(&TrailEvent::End {
+                        matched: true,
+                        point: end
+                    })
+                );
+            });
+        }
+        assert_eq!(fixture.diagnostics().wheel_input_observed, 5);
+        assert_eq!(fixture.diagnostics().wheel_input_passthrough, 0);
+        if policy == WheelInputPolicy::SmallVertical150ms {
+            // 两笔手势中的微滚都不能更新或清空 1000ms 的原始历史。
+            assert!(!fixture.scroll(1, 1149, 149));
+            assert_eq!(fixture.diagnostics().wheel_input_passthrough, 1);
+            assert!(!fixture.scroll(1, 1150, 150));
+            assert_eq!(fixture.diagnostics().wheel_input_passthrough, 1);
+        }
+    }
+}
+
+#[test]
+fn wheel_live_middle_gesture_cancels_at_ten_or_on_horizontal_or_full_notch() {
+    let horizontal = InputKind::Wheel {
+        axis: Axis::Horizontal,
+        delta: 1,
+    };
+    for interrupt in [wheel(-6), horizontal, wheel(120)] {
+        let fixture = middle_fixture(WheelInputPolicy::Unfiltered);
+        let [start, first, bend, end] = PASTE;
+        assert!(fixture.send(Some(InputKind::Down(MIDDLE)), start, 1000, 0));
+        assert!(!fixture.send(None, first, 1010, 10));
+        assert!(!fixture.send(Some(wheel(4)), bend, 1020, 20));
+        assert_eq!(
+            fixture.inspect(|s| s.engine.gesture_session()),
+            Some((MIDDLE, true))
+        );
+        assert!(!fixture.send(Some(interrupt), bend, 1030, 30));
+        assert_eq!(fixture.inspect(|s| s.engine.gesture_session()), None);
+        assert!(fixture.send(Some(InputKind::Up(MIDDLE)), end, 1040, 40));
+        assert!(fixture.hits().is_empty());
+        fixture.inspect(|s| assert!(!s.replay.busy() && s.owned_press.is_empty()));
+    }
+}
+
+#[test]
+fn wheel_live_before_middle_gesture_start_still_queues_replay() {
+    let fixture = middle_fixture(WheelInputPolicy::SmallVertical150ms);
+    assert!(fixture.send(Some(InputKind::Down(MIDDLE)), POINT, 1000, 0));
+    assert!(fixture.scroll(1, 1010, 10));
+    fixture.inspect(|s| {
+        assert_eq!(s.engine.gesture_session(), None);
+        assert!(s.replay.busy() && s.gesture_trail.as_ref().unwrap().events().is_empty());
+    });
+    assert!(fixture.send(Some(InputKind::Up(MIDDLE)), POINT, 1020, 20));
+    assert!(fixture.hits().is_empty());
 }
 
 #[test]

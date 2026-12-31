@@ -1,6 +1,9 @@
 //! 显式可选的滚轮输入归一化。适配器提供时间与鼠标会话快照；不读取平台状态。
 use crate::{Axis, Decision, Engine, InputEvent, InputKind};
 
+/// 垂直滚轮小增量的上界（不含）。监听流按单包判断，中键手势按整笔累计。
+pub(crate) const SMALL_VERTICAL_LIMIT: u32 = 10;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum WheelInputPolicy {
     /// 缺省保留输入，不改变既有Packet/Notch或录制结果。
@@ -73,7 +76,7 @@ impl WheelInputNormalizer {
             axis: Axis::Vertical,
             delta,
         } = event.kind
-            && (-9..=9).contains(&delta)
+            && delta.unsigned_abs() < SMALL_VERTICAL_LIMIT
             && !session.is_active()
         {
             // 用宽整数计算差值，避免调用方极端时间戳使有界路径溢出。

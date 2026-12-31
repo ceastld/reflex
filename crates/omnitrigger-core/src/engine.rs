@@ -90,6 +90,8 @@ struct GestureSession {
     deadline_ms: u64,
     /// 已认领本次按压：原按下不再回放，松开时识别。
     started: bool,
+    /// 中键起笔后垂直滚动量的绝对值之和。抬起或取消时随会话丢弃。
+    wheel_motion: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -704,11 +706,15 @@ impl Engine {
         {
             self.tap_restore = None;
         }
+        let pass_wheel = matches!(
+            event.kind,
+            InputKind::Wheel { axis: Axis::Vertical, delta } if self.keep_middle_gesture(delta)
+        );
         let interrupts_press = match event.kind {
             InputKind::Down(button) => !self.pressed.contains_key(&button),
             // 释放由 up 按原 Pending/Consumed 语义回放并收尾，避免先转 Passed。
             InputKind::Up(_) => false,
-            InputKind::Wheel { delta, .. } => delta != 0,
+            InputKind::Wheel { delta, .. } => delta != 0 && !pass_wheel,
         };
         if interrupts_press
             && matches!(event.kind, InputKind::Down(_))
@@ -726,7 +732,10 @@ impl Engine {
                 .extend(self.finish_drag(DragPhase::Cancelled));
             self.cancel_gesture();
         }
-        let current = if let Some(decision) = self.retained_event(event.kind) {
+        let current = if pass_wheel {
+            // 原包照常透传，不进入未命中滚轮的回退路径，否则会清掉手势。
+            Decision::default()
+        } else if let Some(decision) = self.retained_event(event.kind) {
             decision
         } else {
             match event.kind {
@@ -834,6 +843,25 @@ impl Engine {
 
     fn has_pending_activation(&self) -> bool {
         self.hold.is_some() || self.drag.is_some() || self.gesture_pending()
+    }
+
+    // 按住滚轮画手势时可能带动滚轮。未起笔仍保留按下与滚动的交付次序。
+    fn keep_middle_gesture(&mut self, delta: i32) -> bool {
+        let Some(gesture) = self.gesture.as_mut() else {
+            return false;
+        };
+        if !gesture.started
+            || gesture.button != Button::Mouse(crate::MouseButton::Middle)
+            || self.pressed.len() != 1
+            || delta == 0
+        {
+            return false;
+        }
+        gesture.wheel_motion = gesture.wheel_motion.saturating_add(delta.unsigned_abs());
+        gesture.wheel_motion < crate::wheel_input::SMALL_VERTICAL_LIMIT
+            && self
+                .selected_wheel(direction(Axis::Vertical, delta))
+                .is_none()
     }
 
     fn gesture_pending(&self) -> bool {
@@ -998,7 +1026,7 @@ impl Engine {
         }
     }
 
-    /// 已建立的鼠标前缀及pending/active拖拽会话，供输入归一化器同步读取。
+    /// 已建立的鼠标前缀、拖拽和手势会话，供输入归一化器同步读取。
     /// 普通按住、透传左键前缀、键盘层、按下/长按末键及Draining不建立此会话。
     /// 当前拖拽只接受鼠标终键，因此holding_move_key保持false；
     /// 带键盘前缀的鼠标拖拽仍属于captured_mouse_buttons。
@@ -1291,6 +1319,7 @@ impl Engine {
                     .now_ms
                     .saturating_add(u64::from(crate::GESTURE_START_MS)),
                 started: false,
+                wheel_motion: 0,
             });
             return Decision {
                 consume: true,
