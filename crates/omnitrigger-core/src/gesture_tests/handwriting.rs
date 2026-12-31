@@ -1,5 +1,6 @@
 use super::*;
 
+mod corner_jitter;
 mod inner_turn;
 mod jitter;
 mod noisy_u;
@@ -1245,7 +1246,10 @@ fn short_last_leg_retries_only_after_a_complete_miss() {
 
 #[test]
 fn short_last_leg_cannot_bypass_an_unavailable_full_stroke() {
-    let points = [(120, 16), (0, 16), (0, 0)];
+    check_unavailable_corner(&[(120, 16), (0, 16), (0, 0)]);
+}
+
+fn check_unavailable_corner(points: &[(i32, i32)]) {
     let gesture = |id, path: &[(i32, i32)]| {
         spec(
             id,
@@ -1256,7 +1260,7 @@ fn short_last_leg_cannot_bypass_an_unavailable_full_stroke() {
             },
         )
     };
-    let mut unavailable = gesture(2, &points);
+    let mut unavailable = gesture(2, points);
     unavailable.process_scope.allow.push("chrome".into());
     for (process, expected) in [("chrome", &[][..]), ("editor", &[1][..])] {
         let mut engine = Engine::new(vec![]).unwrap();
@@ -1271,7 +1275,7 @@ fn short_last_leg_cannot_bypass_an_unavailable_full_stroke() {
             )
             .unwrap();
         engine.set_foreground_process(Some(process)).unwrap();
-        check_release_packets(engine, &points, expected);
+        check_release_packets(engine, points, expected);
     }
 }
 

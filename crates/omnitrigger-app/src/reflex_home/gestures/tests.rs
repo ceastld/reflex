@@ -457,6 +457,19 @@ fn isolated_gesture_review() {
                     assert_eq!(v.practice_matches(), [(back, GESTURE_ACCEPT)]);
                     check_round_feedback(v, "较短的第二段");
                     check_round(v, back, 3, 3);
+                    let corner = [[24, 12], [12, 14], [10, 10], [0, 12], [0, 0]];
+                    for _ in 0..2 {
+                        draw_review_stroke(v, &corner, cx);
+                        let matches = v.practice_matches();
+                        assert_eq!(matches.len(), 1);
+                        assert_eq!(matches[0].0, back);
+                        check_round_feedback(v, "已忽略直角手势的轻微抖动");
+                        assert!(v.practice_suggestion().is_none());
+                    }
+                    check_round(v, back, 5, 5);
+                    v.set_practice_target(None, cx);
+                    let raw = GestureShape::from_polyline(&corner.map(|[x, y]| (x, y))).unwrap();
+                    assert_eq!(v.replacement_stroke(), Some(raw));
                     let copy = preview.ids[0];
                     v.set_practice_target(Some(copy), cx);
                     for route in [

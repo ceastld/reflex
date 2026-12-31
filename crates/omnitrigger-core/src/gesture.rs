@@ -481,6 +481,10 @@ impl TurnProfile {
         self.across >= 160 && 5 * self.across >= self.peak.abs()
     }
 
+    fn retraced(&self) -> bool {
+        self.along >= 250
+    }
+
     fn has_extra_turn(&self, simple: &Self) -> bool {
         // 只分开一笔明显折返、另一笔平顺的情况，保留两条多折轨迹之间的容差。
         const SMALL: i32 = 100;
@@ -490,7 +494,7 @@ impl TurnProfile {
         // 横向折返须达到主拐点高度的两成。折到弦的另一侧成为主峰时也算。
         let flipped = self.across > SMALL && self.peak.signum() != simple.peak.signum();
         // 先左后上等沿两轴都跨过八成的手势，还要检查沿弦后退的第三段。
-        let retraced = simple.crosses_both && simple.along <= SMALL && self.along >= 250;
+        let retraced = simple.crosses_both && simple.along <= SMALL && self.retraced();
         self.secondary_peak() || flipped || retraced
     }
 }
@@ -1028,6 +1032,11 @@ pub enum GestureCorrection {
     TiltedArc(GestureShape),
     SmallJitter(GestureShape),
     Smoothed(GestureShape),
+    CornerJitter {
+        drawn: GestureShape,
+        directions: [GestureDirection; 2],
+        small_jitter: bool,
+    },
     ShortFirst {
         drawn: GestureShape,
         directions: [GestureDirection; 2],
@@ -1045,6 +1054,26 @@ impl GestureCorrection {
             Self::SmallJitter(drawn) => template
                 .score_with_similarity(drawn, template.similarity(drawn), true)
                 .unwrap_or(0),
+            Self::CornerJitter {
+                drawn,
+                directions,
+                small_jitter,
+            } => {
+                let direct = template.similarity(drawn);
+                match template.score_with_similarity(drawn, direct, *small_jitter) {
+                    // 同一笔也符合中段轻抖的条件时，保留其他模板原有的复核结果。
+                    Ok(score) if *small_jitter => score,
+                    Err(GestureMismatch::ExtraTurn)
+                        if direct >= 750
+                            && Bend::new(template)
+                                .and_then(|b| b.axis_corner())
+                                .is_some_and(|(_, legs)| legs == *directions) =>
+                    {
+                        GESTURE_ACCEPT
+                    }
+                    _ => 0,
+                }
+            }
             Self::Smoothed(filtered) => {
                 if template.matches_smoothed(filtered) {
                     GESTURE_ACCEPT
@@ -1197,6 +1226,42 @@ fn follows_segment_with_tolerance(
     true
 }
 
+/// 采样间距内的短横移或回拉也会破坏直角边的单调性。
+/// 每个方向只记最早和最晚没有前进的区间，区间编号从 1 开始。
+#[derive(Clone, Debug, Default)]
+struct CornerProgress {
+    breaks: [(u8, u8); 4],
+}
+
+impl CornerProgress {
+    fn observe(&mut self, index: usize, (x, y): (i32, i32), (u, v): (i32, i32)) {
+        const { assert!(TRACE_POINTS <= u8::MAX as usize) };
+        let index = index as u8;
+        for ((first, last), advances) in self.breaks.iter_mut().zip([v < y, v > y, u < x, u > x]) {
+            if !advances {
+                if *first == 0 {
+                    *first = index;
+                }
+                *last = index;
+            }
+        }
+    }
+
+    fn follows(&self, corner: usize, [first, last]: [GestureDirection; 2]) -> bool {
+        use GestureDirection::{Down, Left, Right, Up};
+        let breaks = |dir| match dir {
+            Up => self.breaks[0],
+            Down => self.breaks[1],
+            Left => self.breaks[2],
+            Right => self.breaks[3],
+            _ => (1, u8::MAX),
+        };
+        let early = usize::from(breaks(first).0);
+        let late = usize::from(breaks(last).1);
+        (early == 0 || early > corner) && late <= corner
+    }
+}
+
 /// 固定容量的轨迹记录器；只接收显式提供的物理坐标。
 #[derive(Clone, Debug)]
 pub struct GestureTrace {
@@ -1212,6 +1277,7 @@ pub struct GestureTrace {
     // 仅用于收笔复核。保留间距内首个达到 2 px 的中间点，避免抹掉小拐角。
     pending_step: Option<(i32, i32)>,
     last_step: Option<(i32, i32)>,
+    progress: CornerProgress,
     opening: Opening,
     started: bool,
     points: [(i32, i32); TRACE_POINTS],
@@ -1232,6 +1298,7 @@ impl GestureTrace {
             skipped_tip: None,
             pending_step: None,
             last_step: None,
+            progress: CornerProgress::default(),
             opening: Opening::default(),
             started: false,
             points,
@@ -1283,6 +1350,9 @@ impl GestureTrace {
             )
         };
         let moved = position != self.tip;
+        if moved && self.spacing == TRACE_SPACING_PX {
+            self.progress.observe(self.len, self.tip, position);
+        }
         self.tip = position;
         if !self.started {
             let (dx, dy) = delta(self.origin);
@@ -1382,6 +1452,22 @@ impl GestureTrace {
         if bend.as_ref().is_some_and(|b| b.nearly_closed()) {
             return None;
         }
+        let profile = full.turn_profile();
+        let retry = self.stroke_correction(full, bend.as_ref(), profile.as_ref());
+        let small_jitter = matches!(retry, Some(GestureCorrection::SmallJitter(_)));
+        if retry.is_some() && !small_jitter {
+            return retry;
+        }
+        self.corner_correction(full, profile.as_ref(), small_jitter)
+            .or(retry)
+    }
+
+    fn stroke_correction(
+        &self,
+        full: &GestureShape,
+        bend: Option<&Bend<'_>>,
+        profile: Option<&TurnProfile>,
+    ) -> Option<GestureCorrection> {
         let endpoint = || {
             self.release_candidate()
                 .map(GestureCorrection::Release)
@@ -1389,7 +1475,7 @@ impl GestureTrace {
         };
         // 先核对原始跨度。小手势里的轻微抖动会随整笔一起放大，优先保留完整笔迹。
         // 只放宽中段检查。明确回拉不能通过对齐弧线或去掉首尾变成另一种手势。
-        if let Some(profile) = full.turn_profile()
+        if let Some(profile) = profile
             && profile.inner_turn()
         {
             let small = self.inner_motion_within(profile.inner, 4);
@@ -1406,42 +1492,33 @@ impl GestureTrace {
                     _ => false,
                 })
                 .or_else(|| {
-                    self.smooth_wobble(bend.as_ref()?, profile.inner, small)
+                    self.smooth_wobble(bend?, profile.inner, small)
                         .map(GestureCorrection::Smoothed)
                 });
         }
-        endpoint()
-            .or_else(|| {
-                let bend = bend?;
-                // 等距采样的前四成就完成第一段，转角可能远早于模板。
-                if let Some((pivot, directions)) = bend.axis_corner()
-                    && 5 * pivot <= 2 * (GESTURE_SHAPE_POINTS - 1)
-                {
-                    return Some(GestureCorrection::ShortFirst {
-                        drawn: *full,
-                        directions,
-                    });
-                }
-                if (0..2).any(|axis| bend.pointed_turn(axis).is_some()) {
-                    return Some(GestureCorrection::OffCenter(*full));
-                }
-                if let Some(aligned) = bend.aligned_arc() {
-                    return Some(GestureCorrection::AlignedArc(aligned));
-                }
-                if (0..2).any(|axis| bend.uneven_tip(axis).is_some() && self.keeps_direction(axis))
-                {
-                    return Some(GestureCorrection::UnevenTip(*full));
-                }
-                bend.tilted_arc()
-                    .map(|_| GestureCorrection::TiltedArc(*full))
-            })
-            .or_else(|| {
-                self.short_last_directions()
-                    .map(|directions| GestureCorrection::ShortLast {
-                        drawn: *full,
-                        directions,
-                    })
-            })
+        endpoint().or_else(|| {
+            let bend = bend?;
+            // 等距采样的前四成就完成第一段，转角可能远早于模板。
+            if let Some((pivot, directions)) = bend.axis_corner()
+                && 5 * pivot <= 2 * (GESTURE_SHAPE_POINTS - 1)
+            {
+                return Some(GestureCorrection::ShortFirst {
+                    drawn: *full,
+                    directions,
+                });
+            }
+            if (0..2).any(|axis| bend.pointed_turn(axis).is_some()) {
+                return Some(GestureCorrection::OffCenter(*full));
+            }
+            if let Some(aligned) = bend.aligned_arc() {
+                return Some(GestureCorrection::AlignedArc(aligned));
+            }
+            if (0..2).any(|axis| bend.uneven_tip(axis).is_some() && self.keeps_direction(axis)) {
+                return Some(GestureCorrection::UnevenTip(*full));
+            }
+            bend.tilted_arc()
+                .map(|_| GestureCorrection::TiltedArc(*full))
+        })
     }
 
     // 只复核多处连续抖动的短笔。保留按下和松手点，所有中间点都从原始邻点计算，
@@ -1553,10 +1630,20 @@ impl GestureTrace {
         })
     }
 
-    // 短的第二段在 32 点模板里可能只剩四五个点。改用物理坐标找离首尾连线
-    // 最远的拐角，不能靠归一化把几像素的松手抖动放大成一段有意的动作。
-    fn short_last_directions(&self) -> Option<[GestureDirection; 2]> {
+    // 用实收坐标找离首尾连线最远的拐角。短边在 32 个采样点里可能只剩四五点，
+    // 短笔里一两像素的横向抖动也可能被放大成第二个拐角。
+    fn corner_correction(
+        &self,
+        full: &GestureShape,
+        profile: Option<&TurnProfile>,
+        small_jitter: bool,
+    ) -> Option<GestureCorrection> {
         use GestureDirection::{Down, Left, Right, Up};
+        let inner = profile.is_some_and(TurnProfile::inner_turn);
+        let jitter = profile.is_some_and(|p| p.secondary_peak() || p.retraced());
+        if inner && !jitter {
+            return None;
+        }
         let end = self.len - usize::from(self.points[self.len - 1] == self.tip);
         let steps = self.points.get(1..end)?;
         let (i, &corner) = steps
@@ -1575,18 +1662,47 @@ impl GestureTrace {
         let (first, long, drift) = leg(self.origin, corner);
         let (last, short, side) = leg(corner, self.tip);
         let horizontal = |d| matches!(d, Left | Right);
-        // 两段须沿不同轴单调前进。以短边限制两段的偏斜，排除直划和斜钩。
-        if horizontal(first) == horizontal(last)
-            || short < i64::from(GESTURE_START_PX)
-            || !(4 * short..=8 * short).contains(&long)
-            || 4 * drift.max(side) > short
-            // 允许取整以外再偏 1 px，仍须向前，不能略过中途折返。
-            || !follows_segment_with_tolerance(self.origin, &steps[..i], corner, 2)
-            || !follows_segment_with_tolerance(corner, &steps[i + 1..], self.tip, 2)
+        if horizontal(first) == horizontal(last) {
+            return None;
+        }
+        let directions = [first, last];
+        let follows = |tolerance| {
+            follows_segment_with_tolerance(self.origin, &steps[..i], corner, tolerance)
+                && follows_segment_with_tolerance(corner, &steps[i + 1..], self.tip, tolerance)
+        };
+        // 长横短竖等画法保留原来的短边要求，不跳过中途折返。
+        if !inner
+            && short >= i64::from(GESTURE_START_PX)
+            && (4 * short..=8 * short).contains(&long)
+            && 4 * drift.max(side) <= short
+            && follows(2)
+        {
+            return Some(GestureCorrection::ShortLast {
+                drawn: *full,
+                directions,
+            });
+        }
+        // 只复核两段都足够明确的短直角。抖动增加的路程不计入长度，
+        // 每段沿主轴须持续前进，防止把末尾横移或回钩当成轻抖。
+        let length = long + short;
+        let minimum = i64::from(GESTURE_MIN_LENGTH_PX);
+        if !jitter
+            || !self.started
+            || self.spacing != TRACE_SPACING_PX
+            || !(minimum..=2 * minimum).contains(&length)
+            || 4 * long.min(short) < length
+            || 4 * drift > long
+            || 4 * side > short
+            || !self.progress.follows(i + 1, directions)
+            || !follows(4)
         {
             return None;
         }
-        Some([first, last])
+        Some(GestureCorrection::CornerJitter {
+            drawn: *full,
+            directions,
+            small_jitter,
+        })
     }
 
     fn start_variant(&self) -> Option<GestureShape> {
@@ -1621,6 +1737,7 @@ impl GestureTrace {
             | GestureCorrection::UnevenTip(_)
             | GestureCorrection::TiltedArc(_)
             | GestureCorrection::SmallJitter(_)
+            | GestureCorrection::CornerJitter { .. }
             | GestureCorrection::Smoothed(_)
             | GestureCorrection::AlignedArc(_)
             | GestureCorrection::ShortFirst { .. }
