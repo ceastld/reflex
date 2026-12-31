@@ -257,6 +257,54 @@ fn only_the_matching_gesture_is_blocked() {
 }
 
 #[test]
+fn unavailable_v_does_not_shadow_a_distinct_round_u_on_the_same_button() {
+    let sharp = [(0, 0), (30, 100), (60, 0)];
+    let round = [
+        (0, 0),
+        (2, 38),
+        (6, 71),
+        (12, 92),
+        (20, 100),
+        (28, 92),
+        (34, 71),
+        (38, 38),
+        (40, 0),
+    ];
+    let gesture = |id, points: &[(i32, i32)]| {
+        rule(
+            id,
+            &[],
+            Activation::Gesture {
+                button: RIGHT,
+                shape: GestureShape::from_polyline(points).unwrap(),
+            },
+        )
+    };
+    let v = gesture(1, &sharp);
+    let u = gesture(2, &round);
+    let unavailable = specific(&v);
+    assert!(unavailable.shadows_fallback(&v));
+    assert!(!unavailable.shadows_fallback(&u));
+    let mut engine = guarded(vec![v, u], unavailable, &[1, 2]);
+    for (process, points, hit) in [
+        ("chrome", &sharp[..], None),
+        ("chrome", &round[..], Some(2)),
+        ("editor", &sharp[..], Some(1)),
+    ] {
+        engine.set_foreground_process(Some(process)).unwrap();
+        engine.pointer_moved(points[0], 0);
+        assert!(input(&mut engine, Down(RIGHT)).consume);
+        for &point in &points[1..] {
+            assert_eq!(engine.pointer_moved(point, 0), Decision::default());
+        }
+        let up = input(&mut engine, Up(RIGHT));
+        assert!(up.consume && up.replay.is_empty());
+        assert_eq!(up.triggered.as_slice(), hit.as_slice());
+        assert!(engine.take_gesture_choice().is_none());
+    }
+}
+
+#[test]
 fn a_blocked_gesture_does_not_retarget_a_weaker_match() {
     let shape = |y| GestureShape::from_polyline(&[(0, 0), (100, y)]).unwrap();
     let straight = shape(0);

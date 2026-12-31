@@ -1,7 +1,7 @@
 //! 手势试画只比较形状，不注册键鼠组合，不提交动作。
 use super::*;
 use crate::gesture_editor::{review_icon, GestureDraft, PadInput};
-use omnitrigger_core::{GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN, GESTURE_DUPLICATE};
+use omnitrigger_core::{GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN};
 
 #[cfg(test)]
 mod replacement_tests;
@@ -118,7 +118,7 @@ fn additional(
         .and_then(shape)
         .ok_or("原手势已变化，请刷新后再试。")?;
     // 按注册时的模板判重。实际绘制的宽高补偿不应用于合并配置。
-    if source.similarity(&drawn) >= GESTURE_DUPLICATE {
+    if source.same_template(&drawn) {
         return Err("这笔与原画法很接近。可直接使用原手势，或选择「替换原画法」。".into());
     }
     let change = request

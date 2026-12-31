@@ -910,9 +910,8 @@ impl Engine {
             if !close(entry) {
                 break;
             }
-            let same = |other: &(u16, Key, u64, crate::GestureShape)| {
-                other.3.similarity(&entry.3) >= crate::GESTURE_DUPLICATE
-            };
+            let same =
+                |other: &(u16, Key, u64, crate::GestureShape)| other.3.same_template(&entry.3);
             // 被更靠前排序的同形候选取代；同形候选中分数更高但排序靠后的一条让位。
             let superseded = best
                 .iter()

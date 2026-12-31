@@ -47,7 +47,7 @@ impl TriggerSpec {
                     button: b,
                     shape: right,
                 },
-            ) => a == b && left.similarity(&right) >= crate::GESTURE_DUPLICATE,
+            ) => a == b && left.same_template(&right),
             (Activation::Hold { button: a, .. }, Activation::Hold { button: b, .. })
             | (Activation::Drag { button: a, .. }, Activation::Drag { button: b, .. }) => a == b,
             (a, b) => a == b,

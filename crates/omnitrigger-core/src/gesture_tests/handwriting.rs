@@ -302,6 +302,99 @@ fn a_similar_chord_does_not_hide_a_steep_first_leg_or_a_rounded_bottom() {
     );
 }
 
+// 高 100 的下半椭圆，每 22.5° 取一点。横坐标按宽度的千分比取整。
+fn half_ellipse(width: i32) -> [(i32, i32); 9] {
+    [
+        (0, 0),
+        (38, 38),
+        (146, 71),
+        (309, 92),
+        (500, 100),
+        (691, 92),
+        (854, 71),
+        (962, 38),
+        (1000, 0),
+    ]
+    .map(|(x, y)| ((x * width + 500) / 1000, y))
+}
+
+#[test]
+fn sharp_v_and_round_u_stay_distinct_even_above_the_duplicate_threshold() {
+    let copy = GestureShape::from_polyline(COPY).unwrap();
+    let backspace = GestureShape::from_polyline(BACKSPACE).unwrap();
+    let narrow = [(0, 0), (30, 100), (60, 0)];
+    for (sharp, width, raw) in [(PASTE, 70, 854), (PASTE, 30, 710), (&narrow[..], 40, 909)] {
+        let round = half_ellipse(width);
+        let v = GestureShape::from_polyline(sharp).unwrap();
+        let u = GestureShape::from_polyline(&round).unwrap();
+        assert_eq!(v.similarity(&u), raw);
+        assert!(!v.same_template(&u) && !u.same_template(&v));
+        assert!(v.match_score(&u) < GESTURE_ACCEPT);
+        assert_eq!(v.match_score(&u), u.match_score(&v));
+        check_with_templates([copy, v, backspace], &round, &[]);
+
+        // 同一中键上另存 U 后，两笔松手时各自只触发一次，不弹出选择框。
+        let both = [copy, v, u];
+        check_with_templates(both, sharp, &[2]);
+        check_with_templates(both, &round, &[3]);
+    }
+}
+
+#[test]
+fn between_round_u_and_sharp_v_keeps_both_candidates_for_the_picker() {
+    let mut engine = middle_engine([
+        GestureShape::from_polyline(COPY).unwrap(),
+        GestureShape::from_polyline(&[(0, 0), (30, 100), (60, 0)]).unwrap(),
+        GestureShape::from_polyline(&half_ellipse(40)).unwrap(),
+    ]);
+    // 两个模板逐点相似度超过判重线，画在中间时不能只留下注册较早的 V。
+    engine.pointer_moved((0, 0), 0);
+    assert!(input(&mut engine, InputKind::Down(MIDDLE), 1).consume);
+    for point in [(10, 50), (18, 90), (25, 100), (32, 90), (40, 50), (50, 0)] {
+        assert_eq!(engine.pointer_moved(point, 2), Decision::default());
+    }
+    let up = input(&mut engine, InputKind::Up(MIDDLE), 3);
+    assert!(up.consume && up.triggered.is_empty() && up.replay.is_empty());
+    let choice = engine.take_gesture_choice().unwrap();
+    let mut ids: Vec<_> = choice.candidates().map(|(id, _)| id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [2, 3]);
+    assert!(engine.take_gesture_choice().is_none());
+}
+
+#[test]
+fn small_roundings_preserve_v_and_left_then_up_while_copy_requires_a_curve() {
+    let rounded_v = [
+        (0, 0),
+        (35, 82),
+        (42, 94),
+        (50, 98),
+        (58, 94),
+        (65, 82),
+        (100, 0),
+    ];
+    let paste = GestureShape::from_polyline(PASTE).unwrap();
+    assert!(paste.same_template(&drawn(&rounded_v)));
+    check(&rounded_v, &[2]);
+    check(
+        &[(200, 100), (100, 100), (50, 90), (15, 70), (0, 40), (0, 0)],
+        &[3],
+    );
+    check(
+        &[
+            (80, 0),
+            (34, 10),
+            (8, 26),
+            (0, 50),
+            (8, 74),
+            (34, 90),
+            (80, 100),
+        ],
+        &[1],
+    );
+    check(&[(60, 0), (0, 50), (60, 100)], &[]);
+}
+
 #[test]
 fn similar_turns_with_distinct_proportions_stay_independently_addressable() {
     let wide = GestureShape::from_polyline(BACKSPACE).unwrap();

@@ -22,7 +22,7 @@ pub const GESTURE_MIN_LENGTH_PX: u32 = 32;
 pub const GESTURE_ACCEPT: u16 = 700;
 /// 与最高分相差不超过此值的其他候选视为难以区分，需要用户选择。
 pub const GESTURE_CLOSE_MARGIN: u16 = 60;
-/// 两个模板的相似度达到此值视为同一个手势，不能在重叠范围内重复注册。
+/// 同形判重的最低相似度。是否同形由 [`GestureShape::same_template`] 统一判断。
 pub const GESTURE_DUPLICATE: u16 = 900;
 /// 一次选择最多列出的候选数。
 pub const MAX_GESTURE_CHOICES: usize = 4;
@@ -194,20 +194,29 @@ impl GestureShape {
         (EXTENT as u64).saturating_sub(average) as u16
     }
 
-    /// 对一次实际绘制的评分。注册、同形覆盖和旧调用保护仍比较原始模板，
-    /// 不把宽高比例不同的已有配置合并为一个手势。
+    /// 注册、同形覆盖和旧调用保护共用的判重规则，不用手写容差合并模板。
+    pub fn same_template(&self, other: &Self) -> bool {
+        let direct = self.similarity(other);
+        direct >= GESTURE_DUPLICATE
+            && self.score_with_similarity(other, direct) >= GESTURE_DUPLICATE
+    }
+
+    /// 对一次实际绘制的评分，额外允许手写时的宽高和倾斜变化。
     pub fn match_score(&self, drawn: &Self) -> u16 {
-        let direct = self.similarity(drawn);
+        self.score_with_similarity(drawn, self.similarity(drawn))
+    }
+
+    fn score_with_similarity(&self, drawn: &Self, direct: u16) -> u16 {
         // 分差恰好等于候选间距也会询问。补偿不能干扰达到判重线的直接命中。
         const LIMIT: u16 = GESTURE_DUPLICATE - GESTURE_CLOSE_MARGIN - 1;
-        if !(100..LIMIT).contains(&direct) {
+        if !(100..1000).contains(&direct) {
             return direct;
         }
         let (Some(a), Some(b)) = (Bend::new(self), Bend::new(drawn)) else {
             return direct;
         };
         // 即使多数采样点贴近，末段明显折返的弧线也不能触发横穿整幅的折线。
-        if a.opposite_endings(&b) {
+        if direct < LIMIT && a.opposite_endings(&b) {
             return 0;
         }
         if a.area.signum() != b.area.signum() {
@@ -217,13 +226,17 @@ impl GestureShape {
         // 双向比较避免某段被单方面略过。面积差限制圆弧与尖角互相借分，
         // 同时保留一份原始比例得分，使更接近原模板的轨迹优先。
         let mut score = direct;
-        if area_diff <= 250 && a.same_travel(&b) {
+        if direct < LIMIT && area_diff <= 250 && a.same_travel(&b) {
             let distance = (a.distance(&b) + b.distance(&a)) / 2 + area_diff / 3;
             let adjusted = 1000u32.saturating_sub(distance);
             let scaled = ((5 * adjusted + u32::from(direct)) / 6) as u16;
             score = direct.max(scaled.min(LIMIT));
         }
-        // 仅对仍未命中、整体轮廓有一定相似度的轨迹复核。不改变已有命中的分数。
+        // 窄 U 和窄 V 的逐点距离可能小到超过判重线。高分也须核实转弯形状。
+        if score >= GESTURE_ACCEPT && a.distinct_tips(&b) {
+            return 0;
+        }
+        // 仅对仍未命中、整体轮廓有一定相似度的轨迹复核。
         if score < GESTURE_ACCEPT && direct >= 300 {
             score = score.max(a.chord_score(&b, direct));
         }
@@ -312,6 +325,24 @@ impl<'a> Bend<'a> {
             })
     }
 
+    fn distinct_tips(&self, other: &Self) -> bool {
+        // 两笔都沿同一轴跨过至少四分之三，在另一轴折回一半以上。
+        // 横向的 C 与尖括号同理。普通的直角转向不在此处判别。
+        let returns = |bend: &Self, axis: usize| {
+            let (along, lost) = bend.travel[axis];
+            let (drift, back) = bend.travel[1 - axis];
+            along >= 3 * lost && back >= drift
+        };
+        if !(0..2).any(|axis| returns(self, axis) && returns(other, axis)) {
+            return false;
+        }
+        let (Some(a), Some(b)) = (self.chord_profile(), other.chord_profile()) else {
+            return false;
+        };
+        // 只分开明显的圆弧与尖角，给手写的小圆角留出中间带。
+        a.ratio.min(b.ratio) <= 700 && a.ratio.max(b.ratio) >= 900
+    }
+
     fn same_travel(&self, other: &Self) -> bool {
         // 一条轨迹几乎横穿或纵穿整幅，另一条却明显折返时，不允许靠拉伸命中。
         // 在两条界线之间留有余量，避免末端小幅回拉影响判断。
@@ -329,6 +360,13 @@ impl<'a> Bend<'a> {
     /// 以首尾连线为弦，比较整笔在弦的同一侧怎样弯曲。横笔倾斜或弧线两头
     /// 长短不一时，不会像按外包框拉伸那样放大短轴误差。
     fn chord_score(&self, other: &Self, direct: u16) -> u16 {
+        // 首尾过近时不借弦方向加分，仍可用面积比例区分窄 U 和窄 V。
+        if [self, other]
+            .iter()
+            .any(|s| s.travel[0].0.max(s.travel[1].0) < 700)
+        {
+            return 0;
+        }
         // 在原始方向上检查起笔与收笔，用四段合计的位移减少单点抖动。
         const WINDOW: usize = 4;
         let edge = |bend: &Self, i: usize| {
@@ -376,10 +414,7 @@ impl<'a> Bend<'a> {
         let (x, y) = points[0];
         let (u, v) = points[GESTURE_SHAPE_POINTS - 1];
         let (dx, dy) = (i32::from(u - x), i32::from(v - y));
-        // 首尾过近时弦的方向不稳定。闭环、近直线和跨弦往返的多折线沿用原评分。
-        if dx.abs().max(dy.abs()) < 700 {
-            return None;
-        }
+        // 闭环、近直线和跨弦往返的多折线沿用原评分。
         let offsets = points.map(|(p, q)| i32::from(p - x) * dy - i32::from(q - y) * dx);
         let peak = *offsets.iter().max_by_key(|h| h.abs())?;
         if peak.abs() < 500_000 {

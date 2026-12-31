@@ -80,6 +80,36 @@ fn disabled_non_gesture_duplicate_and_stale_changes_leave_no_proposal() {
 }
 
 #[test]
+fn sharp_and_round_variants_can_be_saved_separately_even_when_their_points_are_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, live) = fixture(&dir);
+    let sharp = GestureShape::from_polyline(&[(0, 0), (30, 100), (60, 0)]).unwrap();
+    let round = GestureShape::from_polyline(&[
+        (0, 0),
+        (2, 38),
+        (6, 71),
+        (12, 92),
+        (20, 100),
+        (28, 92),
+        (34, 71),
+        (38, 38),
+        (40, 0),
+    ])
+    .unwrap();
+    assert!(sharp.similarity(&round) >= omnitrigger_core::GESTURE_DUPLICATE);
+    let request = replacement(&config, &live, 7, sharp).unwrap();
+    let first = reflex::stage(&config, request, true).unwrap();
+    assert!(first.commit(&config, &live).unwrap().is_none());
+    let current = settings::load_from(&config).unwrap();
+    let request = additional(&config, &current, 7, round).unwrap();
+    let draft = reflex::stage(&config, request, true).unwrap();
+    assert!(draft.commit(&config, &current).unwrap().is_none());
+    let saved = settings::load_from(&config).unwrap();
+    assert_eq!(shape(&saved[0]), Some(sharp));
+    assert_eq!(shape(saved.last().unwrap()), Some(round));
+}
+
+#[test]
 fn adding_a_stroke_keeps_the_original_and_undo_removes_only_the_copy() {
     let dir = tempfile::tempdir().unwrap();
     let (config, live) = fixture(&dir);

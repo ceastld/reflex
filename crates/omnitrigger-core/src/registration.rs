@@ -571,7 +571,7 @@ pub(super) fn validate(
             // 长按在位移超出容差时取消，与手势可共存。
             let gesture_pair = match (left.activation, right.activation) {
                 (Activation::Gesture { shape: a, .. }, Activation::Gesture { shape: b, .. }) => {
-                    a.similarity(&b) < crate::GESTURE_DUPLICATE
+                    !a.same_template(&b)
                 }
                 (Activation::Gesture { .. }, Activation::Hold { .. })
                 | (Activation::Hold { .. }, Activation::Gesture { .. }) => true,
