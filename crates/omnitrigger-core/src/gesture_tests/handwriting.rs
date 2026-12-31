@@ -285,6 +285,113 @@ fn reversed_or_nearly_closed_copy_and_extra_turn_stay_unmatched() {
 }
 
 #[test]
+fn closed_circles_and_nearly_closed_ellipses_are_independent_of_copy() {
+    let paste = GestureShape::from_polyline(PASTE).unwrap();
+    let back = GestureShape::from_polyline(BACKSPACE).unwrap();
+    // 窄椭圆在右上方留一个小缺口。宽椭圆从 (90, 20) 画到 (98, 36) 再横向拉伸。
+    let mut narrow = CIRCLE;
+    narrow[0] = (98, 36);
+    let narrow = narrow.map(|(x, y)| ((x * 7 + 5) / 10, y));
+    let mut tilted = CIRCLE[1..].to_vec();
+    tilted.push((98, 36));
+    for (x, _) in &mut tilted {
+        *x = *x * 3 / 2;
+    }
+    for (open, similar_oval) in [(COPY, &narrow[..]), (WIDE_COPY_WITH_TAIL, &tilted[..])] {
+        let copy = GestureShape::from_polyline(open).unwrap();
+        let near = GestureShape::from_polyline(similar_oval).unwrap();
+        assert!(copy.similarity(&near) >= GESTURE_ACCEPT);
+        assert_eq!(
+            copy.compare_stroke(&near),
+            Err(GestureMismatch::GapTooSmall)
+        );
+        assert_eq!(
+            near.compare_stroke(&copy),
+            Err(GestureMismatch::GapTooLarge)
+        );
+        for points in [&CIRCLE[..], &narrow[..], &tilted[..]] {
+            let closed = GestureShape::from_polyline(points).unwrap();
+            assert!(copy.match_score(&closed) < GESTURE_ACCEPT);
+            assert_eq!(copy.match_score(&closed), closed.match_score(&copy));
+            assert!(!copy.same_template(&closed) && !closed.same_template(&copy));
+            check_with_templates([copy, paste, back], points, &[]);
+            for (both, copy_id, circle_id) in
+                [([copy, closed, paste], 1, 2), ([closed, copy, paste], 2, 1)]
+            {
+                check_with_templates(both, open, &[copy_id]);
+                check_with_templates(both, points, &[circle_id]);
+            }
+        }
+    }
+}
+
+// 圆心 (50, 50)，半径 50。从最右侧起笔，经上、左、下回到起点。
+const CIRCLE: [(i32, i32); 15] = [
+    (100, 50),
+    (90, 20),
+    (80, 10),
+    (50, 0),
+    (20, 10),
+    (10, 20),
+    (2, 36),
+    (0, 50),
+    (2, 64),
+    (10, 80),
+    (20, 90),
+    (50, 100),
+    (80, 90),
+    (90, 80),
+    (100, 50),
+];
+
+#[test]
+fn a_small_loop_cannot_be_reopened_by_trimming_the_end_of_the_stroke() {
+    let copy = GestureShape::from_polyline(WIDE_COPY_WITH_TAIL).unwrap();
+    let points = [(24, 8), (23, 5), (8, 1), (2, 12), (22, 15), (24, 11)];
+    let mut trace = GestureTrace::new(points[0]);
+    for &p in &points[1..] {
+        trace.push(p);
+    }
+    let full = trace.shape().unwrap();
+    assert_eq!(
+        copy.compare_stroke(&full),
+        Err(GestureMismatch::GapTooSmall)
+    );
+    let trimmed = GestureShape::from_polyline(&points[..points.len() - 1]).unwrap();
+    assert!(copy.release_score(&trimmed) >= GESTURE_ACCEPT);
+    assert_eq!(trace.release_variant(), None);
+    assert_eq!(trace.correction(), None);
+    check_release_packets(middle_engine([copy]), &points, &[]);
+    check_release_packets(middle_engine([copy, full]), &points, &[2]);
+}
+
+#[test]
+fn open_circular_arc_matches_copy_even_when_the_template_spans_the_full_height() {
+    let template = &[(75, 0), (20, 0), (0, 30), (0, 70), (20, 100), (75, 100)];
+    let copy = GestureShape::from_polyline(template).unwrap();
+    // 同一圆弧保留高度六成的开口。旧的首尾折返判断会拒绝这条本已达标的轨迹。
+    let open = &CIRCLE[1..CIRCLE.len() - 1];
+    let arc = GestureShape::from_polyline(open).unwrap();
+    let direct = copy.similarity(&arc);
+    assert!((GESTURE_ACCEPT..GESTURE_DUPLICATE - GESTURE_CLOSE_MARGIN - 1).contains(&direct));
+    assert!(copy.match_score(&arc) >= GESTURE_ACCEPT);
+    assert_eq!(copy.match_score(&arc), arc.match_score(&copy));
+    let [paste, back] = [PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    check_with_templates([copy, paste, back], open, &[1]);
+
+    // 画得更宽时需要宽高补偿。补偿不能把倒画、另存的宽弧线派给原操作。
+    let wide: Vec<_> = open.iter().map(|&(x, y)| (2 * x, y)).collect();
+    let exact = GestureShape::from_polyline(&wide).unwrap();
+    assert!(copy.similarity(&exact) < GESTURE_ACCEPT);
+    let score = copy.match_score(&exact);
+    assert!((GESTURE_ACCEPT..=GESTURE_ACCEPT + GESTURE_CLOSE_MARGIN / 2).contains(&score));
+    assert_eq!(exact.match_score(&copy), score);
+    assert!(copy.match_score(&exact.reversed()) < GESTURE_ACCEPT);
+    check_with_templates([copy, paste, back], &wide, &[1]);
+    check_with_templates([copy, exact, back], &wide, &[2]);
+}
+
+#[test]
 fn a_similar_chord_does_not_hide_a_steep_first_leg_or_a_rounded_bottom() {
     // 这两笔到首尾连线的相对距离也接近折线，仍须区分起笔方向和尖角。
     check(&[(100, 0), (0, 50), (0, 15)], &[]);

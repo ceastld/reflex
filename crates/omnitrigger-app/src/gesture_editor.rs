@@ -134,10 +134,10 @@ impl GestureDraft {
                 let Some(trace) = self.trace.take() else {
                     return false;
                 };
-                match trace.shape() {
-                    Ok(shape) => {
+                match trace.shape_with_correction() {
+                    Ok((shape, correction)) => {
                         self.shape = Some(shape);
-                        self.correction = trace.correction();
+                        self.correction = correction;
                     }
                     Err(_) => self.too_short = true,
                 }

@@ -87,6 +87,8 @@ pub(super) fn miss<'a>(
             GestureMismatch::TooSharp => "转角偏尖，试着沿弧线转弯。",
             GestureMismatch::ExtraTurn => "多了折返，试着沿图示方向画，避免来回。",
             GestureMismatch::MissingTurn => "少了折返，注意图中往回画的那一段。",
+            GestureMismatch::GapTooSmall => "起点和终点太近，试着留出更大的开口。",
+            GestureMismatch::GapTooLarge => "开口偏大，试着在起点附近收笔。",
             GestureMismatch::DifferentEndpoints => "起点与终点的相对位置不同，注意箭头落在哪里。",
         }
         .into(),

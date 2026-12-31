@@ -580,6 +580,32 @@ fn acceptance_and_distance_from_the_best_are_both_inclusive() {
 }
 
 #[test]
+fn practice_explains_both_directions_of_a_gap_mismatch() {
+    let circle = [
+        (100, 50),
+        (90, 20),
+        (50, 0),
+        (10, 20),
+        (0, 50),
+        (10, 80),
+        (50, 100),
+        (90, 80),
+        (100, 50),
+    ];
+    let open = GestureShape::from_polyline(&circle[1..circle.len() - 1]).unwrap();
+    let closed = GestureShape::from_polyline(&circle).unwrap();
+    for (template, drawn, hint) in [(open, closed, "太近"), (closed, open, "开口偏大")] {
+        let mut change = gesture("middle", 1000);
+        change["activation"]["value"]["shape"] = json!(template.points());
+        let preview = draft(vec![change]);
+        assert!(compare(&preview, &drawn).is_empty());
+        let feedback = advice::miss(templates(Some(&preview), &[]), &drawn);
+        assert_eq!(feedback.reference, Some(template));
+        assert!(feedback.text.contains(hint), "{}", feedback.text);
+    }
+}
+
+#[test]
 fn near_miss_shows_the_actual_score_and_only_the_current_reference() {
     let mut preview = draft(vec![gesture("right", 699), gesture("middle", 630)]);
     let target = shape(preview.after(preview.ids[0]).unwrap()).unwrap();

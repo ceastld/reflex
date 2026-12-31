@@ -133,6 +133,8 @@ pub enum GestureMismatch {
     MissingTurn,
     TooRound,
     TooSharp,
+    GapTooSmall,
+    GapTooLarge,
     DifferentEndpoints,
 }
 
@@ -262,8 +264,16 @@ impl GestureShape {
         let (Some(a), Some(b)) = (Bend::new(self), Bend::new(drawn)) else {
             return Ok(direct);
         };
+        // 近闭环与明显开口的轨迹即使逐点很像，也不应判为同一画法。
+        if b.nearly_closed() && a.clearly_open() {
+            return Err(GestureMismatch::GapTooSmall);
+        }
+        if a.nearly_closed() && b.clearly_open() {
+            return Err(GestureMismatch::GapTooLarge);
+        }
+        let open_arcs = direct < LIMIT && a.same_open_arc(&b);
         // 即使多数采样点贴近，末段明显折返的弧线也不能触发横穿整幅的折线。
-        if direct < LIMIT && a.opposite_endings(&b) {
+        if direct < LIMIT && !open_arcs && a.opposite_endings(&b) {
             return Err(GestureMismatch::DifferentEndpoints);
         }
         if a.area.signum() != b.area.signum() {
@@ -274,10 +284,7 @@ impl GestureShape {
         // 同时保留一份原始比例得分，使更接近原模板的轨迹优先。
         let mut score = direct;
         if direct < LIMIT && area_diff <= 250 && a.same_travel(&b) {
-            let distance = (a.distance(&b) + b.distance(&a)) / 2 + area_diff / 3;
-            let adjusted = 1000u32.saturating_sub(distance);
-            let scaled = ((5 * adjusted + u32::from(direct)) / 6) as u16;
-            score = direct.max(scaled.min(LIMIT));
+            score = direct.max(a.scaled_score(&b, direct, area_diff).min(LIMIT));
         }
         // 窄 U 和窄 V 的逐点距离可能小到超过判重线。高分也须核实转弯形状。
         if score >= GESTURE_ACCEPT
@@ -288,6 +295,11 @@ impl GestureShape {
         // 仅对仍未命中、整体轮廓有一定相似度的轨迹复核。
         if score < GESTURE_ACCEPT && direct >= 300 {
             score = score.max(a.chord_score(&b, direct));
+            // 只补救仍未匹配的开口弧线，已有候选保留原得分和排序。
+            if score < GESTURE_ACCEPT && open_arcs && area_diff <= 250 && !a.same_travel(&b) {
+                let limit = GESTURE_ACCEPT + GESTURE_CLOSE_MARGIN / 2;
+                score = score.max(a.scaled_score(&b, direct, area_diff).min(limit));
+            }
         }
         Ok(score)
     }
@@ -440,6 +452,40 @@ impl<'a> Bend<'a> {
                 .map(|(x, y)| (scale(x, width), scale(y, height))),
             area: (twice_area * 1000 / (8 * i64::from(width) * i64::from(height))) as i32,
         })
+    }
+
+    // 两轴分别按自身跨度比较。两轴开口都不超过三分之一视为近闭环，
+    // 一轴开口达到一半才算明显，给两者之间的自然手写变化留出余量。
+    fn nearly_closed(&self) -> bool {
+        self.travel.iter().all(|&(gap, rest)| 2 * gap <= rest)
+    }
+
+    fn clearly_open(&self) -> bool {
+        self.travel.iter().any(|&(gap, rest)| gap >= rest)
+    }
+
+    /// 只对同向、同轴的开口弧线放宽端点回缩限制。封闭面积至少占外包框
+    /// 的六成，排除直角和尖角。主轴首尾相隔至少一半，另一轴只允许小幅错位。
+    fn same_open_arc(&self, other: &Self) -> bool {
+        let direction = |b: &Self, axis: usize| {
+            let (gap, rest) = b.travel[axis];
+            let (drift, back) = b.travel[1 - axis];
+            if gap < rest || 2 * drift > back {
+                return 0;
+            }
+            let (x, y) = b.original.points[0];
+            let (u, v) = b.original.points[GESTURE_SHAPE_POINTS - 1];
+            [u - x, v - y][axis].signum()
+        };
+        self.area.signum() == other.area.signum()
+            && self.area.abs().min(other.area.abs()) >= 600
+            && (0..2).any(|axis| direction(self, axis) * direction(other, axis) > 0)
+    }
+
+    fn scaled_score(&self, other: &Self, direct: u16, area_diff: u32) -> u16 {
+        let distance = (self.distance(other) + other.distance(self)) / 2 + area_diff / 3;
+        let adjusted = 1000u32.saturating_sub(distance);
+        ((5 * adjusted + u32::from(direct)) / 6) as u16
     }
 
     fn opposite_endings(&self, other: &Self) -> bool {
@@ -829,9 +875,27 @@ impl GestureTrace {
 
     /// 仅在完整轨迹没有任何候选时使用。保留原有收笔复核的优先级，不叠加修正。
     pub fn correction(&self) -> Option<GestureCorrection> {
-        self.release_variant()
+        self.shape_with_correction().ok()?.1
+    }
+
+    /// 试画时一次取得完整形状和备选画法，避免重复采样。
+    pub fn shape_with_correction(
+        &self,
+    ) -> Result<(GestureShape, Option<GestureCorrection>), GestureShapeError> {
+        let full = self.shape()?;
+        Ok((full, self.correction_for(&full)))
+    }
+
+    /// 引擎已比较完整轨迹。纠偏不得把接近闭合的整笔拆成开口手势。
+    pub(crate) fn correction_for(&self, full: &GestureShape) -> Option<GestureCorrection> {
+        let correction = self
+            .release_candidate()
             .map(GestureCorrection::Release)
-            .or_else(|| self.start_variant().map(GestureCorrection::Start))
+            .or_else(|| self.start_variant().map(GestureCorrection::Start))?;
+        if Bend::new(full).is_some_and(|b| b.nearly_closed()) {
+            return None;
+        }
+        Some(correction)
     }
 
     fn start_variant(&self) -> Option<GestureShape> {
@@ -859,6 +923,13 @@ impl GestureTrace {
     /// 仅在完整轨迹没有任何匹配（包括被保护的候选）时复核短笔的收尾。
     /// 录制、保存和判重始终使用 [`Self::shape`]，这里最多剔除一个采样间距附近的末段。
     pub fn release_variant(&self) -> Option<GestureShape> {
+        match self.correction()? {
+            GestureCorrection::Release(variant) => Some(variant),
+            GestureCorrection::Start(_) => None,
+        }
+    }
+
+    fn release_candidate(&self) -> Option<GestureShape> {
         if self.len < 4 || self.spacing != TRACE_SPACING_PX {
             return None;
         }
