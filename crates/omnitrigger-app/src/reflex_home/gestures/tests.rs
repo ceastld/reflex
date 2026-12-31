@@ -412,6 +412,15 @@ fn isolated_gesture_review() {
                         }
                     }
                     check_round(v, paste_id, 4, 4);
+                    let back = preview.ids[2];
+                    v.set_practice_target(Some(back), cx);
+                    for height in [24, 32] {
+                        draw_review_stroke(v, &[[12, height], [0, height], [0, 0]], cx);
+                        assert_eq!(v.practice_matches(), [(back, GESTURE_ACCEPT)]);
+                        check_round_feedback(v, "较短的第一段");
+                        assert!(v.practice_suggestion().is_none());
+                    }
+                    check_round(v, back, 2, 2);
                     assert!(v.home.draft.is_none() && !pending.exists());
                     for next in [paste_id, preview.ids[0]] {
                         draw_paste_misses(v, paste_id, cx);

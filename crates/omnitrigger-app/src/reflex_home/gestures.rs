@@ -376,7 +376,7 @@ impl Workspace {
             }
             [(id, score)] => {
                 let name = binding(*id).map_or("", |b| b.message.as_str());
-                // 尖角复核只返回门槛分，不把它显示成实测相似度。
+                // 形状复核只返回门槛分，不把它显示成实测相似度。
                 if *score == GESTURE_ACCEPT {
                     format!("匹配「{name}」")
                 } else {
@@ -406,6 +406,7 @@ impl Workspace {
             Some(GestureCorrection::Start(_)) => format!("{result}（已忽略起笔偏移）"),
             Some(GestureCorrection::Release(_)) => format!("{result}（已忽略松手偏移）"),
             Some(GestureCorrection::OffCenter(_)) => format!("{result}（已识别偏斜尖角）"),
+            Some(GestureCorrection::ShortFirst { .. }) => format!("{result}（已识别较短的第一段）"),
             None => result,
         })
     }

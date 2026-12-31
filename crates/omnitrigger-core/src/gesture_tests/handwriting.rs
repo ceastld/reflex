@@ -934,6 +934,44 @@ fn small_roundings_preserve_v_and_left_then_up_while_copy_requires_a_curve() {
 }
 
 #[test]
+fn tall_left_then_up_retries_only_when_the_full_stroke_has_no_match() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    let wide = templates[2];
+    for (width, height) in [(12, 24), (12, 32), (50, 100)] {
+        let points = [(width, height), (0, height), (0, 0)];
+        let stroke = trace(&points);
+        let full = stroke.shape().unwrap();
+        assert!(wide.match_score(&full) < GESTURE_ACCEPT);
+        assert!(stroke.correction().unwrap().score(&wide) >= GESTURE_ACCEPT);
+        check_release_packets(middle_engine(templates), &points, &[3]);
+    }
+
+    // 等长模板原本就能命中这笔，宽模板的复核不能让它弹出选择框。
+    let points = [(12, 24), (0, 24), (0, 0)];
+    let equal = shape(&[Left, Up]);
+    assert!(equal.match_score(&drawn(&points)) >= GESTURE_ACCEPT);
+    check_release_packets(middle_engine([wide, equal]), &points, &[2]);
+    check_release_packets(middle_engine([equal, wide]), &points, &[1]);
+}
+
+#[test]
+fn tall_corner_retry_preserves_direction_turn_order_and_minimum_length() {
+    let wide = GestureShape::from_polyline(BACKSPACE).unwrap();
+    for points in [
+        &[(0, 0), (0, 24), (12, 24)][..],
+        &[(12, 24), (12, 0), (0, 0)],
+        &[(12, 32), (0, 0)],
+        &[(12, 24), (0, 24), (0, 0), (8, 0)],
+        // 第二段中途折返。即使首尾和主转角相近，也不能补为退格。
+        &[(55, 119), (0, 122), (0, 36), (8, 48), (-3, 0)],
+        &[(25, 46), (10, 47), (10, 31), (0, 32), (0, 0)],
+        &[(10, 21), (0, 21), (0, 0)],
+    ] {
+        check_release_packets(middle_engine([wide]), points, &[]);
+    }
+}
+
+#[test]
 fn similar_turns_with_distinct_proportions_stay_independently_addressable() {
     let wide = GestureShape::from_polyline(BACKSPACE).unwrap();
     let equal = shape(&[Left, Up]);

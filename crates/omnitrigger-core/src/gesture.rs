@@ -553,6 +553,24 @@ impl<'a> Bend<'a> {
         Some(direction * progress(pivot) * 1000 / span)
     }
 
+    /// 单一直角的转折位置和两段方向。只认横竖各一段，保留方向和顺序。
+    fn axis_corner(&self) -> Option<(usize, [GestureDirection; 2])> {
+        // 两轴的首尾距离都要接近整幅，排除明显回钩和 V 形的折返。
+        if self.travel.iter().any(|&(gap, rest)| gap < 6 * rest) {
+            return None;
+        }
+        let profile = self.chord_profile()?;
+        if !(900..=1100).contains(&profile.ratio) {
+            return None;
+        }
+        let (pivot, _) = profile.heights.iter().enumerate().max_by_key(|(_, h)| *h)?;
+        let points = &self.original.points;
+        let first = axis_leg(&points[..=pivot])?;
+        let second = axis_leg(&points[pivot..])?;
+        let horizontal = |d| matches!(d, GestureDirection::Left | GestureDirection::Right);
+        (horizontal(first) != horizontal(second)).then_some((pivot, [first, second]))
+    }
+
     fn opposite_endings(&self, other: &Self) -> bool {
         // 以长边为基准。一条跨过九成以上，另一条在同一轴上折回超过三成。
         self.travel
@@ -687,6 +705,39 @@ impl<'a> Bend<'a> {
     }
 }
 
+/// 等距采样的直角边。至少占全笔的约五分之一，允许轻微倾斜和取整，不能有明显回拉。
+fn axis_leg(points: &[(i16, i16)]) -> Option<GestureDirection> {
+    use GestureDirection::{Down, Left, Right, Up};
+    if points.len() < GESTURE_SHAPE_POINTS / 4 {
+        return None;
+    }
+    let (x, y) = points[0];
+    let delta = |&(u, v): &(i16, i16)| (i32::from(u - x), i32::from(v - y));
+    let (dx, dy) = delta(points.last()?);
+    let span = dx.abs().max(dy.abs());
+    if span == 0 || 4 * dx.abs().min(dy.abs()) > span {
+        return None;
+    }
+    // 沿整段方向单调前进。再用两步合计的方向排除中途拐弯，容许单点取整误差。
+    let along = points.iter().map(delta).map(|(u, v)| dx * u + dy * v);
+    if largest_drop(along) > 0
+        || points.windows(3).any(|w| {
+            let u = i32::from(w[2].0 - w[0].0);
+            let v = i32::from(w[2].1 - w[0].1);
+            (dx * v - dy * u).abs() >= dx * u + dy * v
+        })
+    {
+        return None;
+    }
+    Some(if dx.abs() == span {
+        if dx < 0 { Left } else { Right }
+    } else if dy < 0 {
+        Up
+    } else {
+        Down
+    })
+}
+
 struct ChordProfile {
     heights: [i32; GESTURE_SHAPE_POINTS],
     ratio: i32,
@@ -741,12 +792,28 @@ pub enum GestureCorrection {
     Start(GestureShape),
     Release(GestureShape),
     OffCenter(GestureShape),
+    ShortFirst {
+        drawn: GestureShape,
+        directions: [GestureDirection; 2],
+    },
 }
 
 impl GestureCorrection {
     pub fn score(&self, template: &GestureShape) -> u16 {
         match self {
             Self::Start(shape) | Self::Release(shape) => template.release_score(shape),
+            Self::ShortFirst { drawn, directions } => {
+                // 只和第一段较长的同向直角复核，保持原有判重分数和候选顺序。
+                if let Some((pivot, legs)) = Bend::new(template).and_then(|b| b.axis_corner())
+                    && legs == *directions
+                    && pivot >= GESTURE_SHAPE_POINTS / 2
+                    && (500..GESTURE_ACCEPT).contains(&template.match_score(drawn))
+                {
+                    GESTURE_ACCEPT
+                } else {
+                    0
+                }
+            }
             Self::OffCenter(drawn) => {
                 // 只复核接近门槛的单尖角。完整轨迹有任何候选时不参与排序。
                 let (Some(a), Some(b)) = (Bend::new(template), Bend::new(drawn)) else {
@@ -976,6 +1043,15 @@ impl GestureTrace {
             .or_else(|| self.start_variant().map(GestureCorrection::Start))
             .or_else(|| {
                 let bend = bend?;
+                // 等距采样的前四成就完成第一段，转角可能远早于模板。
+                if let Some((pivot, directions)) = bend.axis_corner()
+                    && 5 * pivot <= 2 * (GESTURE_SHAPE_POINTS - 1)
+                {
+                    return Some(GestureCorrection::ShortFirst {
+                        drawn: *full,
+                        directions,
+                    });
+                }
                 (0..2)
                     .any(|axis| bend.pointed_turn(axis).is_some())
                     .then_some(GestureCorrection::OffCenter(*full))
@@ -1009,7 +1085,9 @@ impl GestureTrace {
     pub fn release_variant(&self) -> Option<GestureShape> {
         match self.correction()? {
             GestureCorrection::Release(variant) => Some(variant),
-            GestureCorrection::Start(_) | GestureCorrection::OffCenter(_) => None,
+            GestureCorrection::Start(_)
+            | GestureCorrection::OffCenter(_)
+            | GestureCorrection::ShortFirst { .. } => None,
         }
     }
 
