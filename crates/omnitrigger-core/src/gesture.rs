@@ -639,6 +639,61 @@ impl GestureCorrection {
     }
 }
 
+/// 前两个采样间距内的原始落点。按下偏移 4 px 时，真正转向处可能比首个
+/// 采样点多走了 1 px。只保留有限个不同位置，太复杂就放弃起笔纠偏。
+#[derive(Clone, Debug, Default)]
+struct Opening {
+    points: [(i32, i32); 8],
+    len: usize,
+}
+
+impl Opening {
+    fn push(&mut self, point: (i32, i32)) {
+        if let Some(slot) = self.points.get_mut(self.len) {
+            *slot = point;
+            self.len += 1;
+        } else {
+            self.len = self.points.len() + 1;
+        }
+    }
+
+    fn pivot(&self, origin: (i32, i32), next: (i32, i32)) -> Option<(i32, i32)> {
+        let steps = self.points.get(..self.len)?;
+        for (i, &start) in steps.iter().enumerate() {
+            let (dot, cross, span) = turn(origin, start, next);
+            // 不能把继续向前的第 5 个像素算作主体的第一步，即使之后明显转向。
+            let following = &steps[i + 1..];
+            if (3..=4).contains(&span)
+                && 2 * dot <= cross.abs()
+                && follows_segment(origin, &steps[..i], start)
+                && following.iter().all(|&p| {
+                    let (dot, cross, _) = turn(origin, start, p);
+                    2 * dot <= cross.abs()
+                })
+                && follows_segment(start, following, next)
+            {
+                return Some(start);
+            }
+        }
+        None
+    }
+}
+
+/// 中间点须沿线段单调前进，允许坐标取整带来的不足 1 px 的偏差。
+/// 参照向量从终点指向起点，因此前进时点积从 0 递减，到终点取 limit。
+fn follows_segment(from: (i32, i32), steps: &[(i32, i32)], to: (i32, i32)) -> bool {
+    let (limit, _, span) = turn(to, from, to);
+    let mut previous = 0;
+    for &point in steps {
+        let (dot, cross, _) = turn(to, from, point);
+        if cross.abs() >= span || dot >= previous || dot <= limit {
+            return false;
+        }
+        previous = dot;
+    }
+    true
+}
+
 /// 固定容量的轨迹记录器；只接收显式提供的物理坐标。
 #[derive(Clone, Debug)]
 pub struct GestureTrace {
@@ -652,8 +707,7 @@ pub struct GestureTrace {
     // 仅用于收笔复核。保留间距内首个达到 2 px 的中间点，避免抹掉小拐角。
     pending_step: Option<(i32, i32)>,
     last_step: Option<(i32, i32)>,
-    // 起笔转向前后如果还有间距内的小步，就不能认定是一次突然偏移。
-    start_has_substeps: bool,
+    opening: Opening,
     started: bool,
     points: [(i32, i32); TRACE_POINTS],
     len: usize,
@@ -672,7 +726,7 @@ impl GestureTrace {
             clipped: None,
             pending_step: None,
             last_step: None,
-            start_has_substeps: false,
+            opening: Opening::default(),
             started: false,
             points,
             len: 1,
@@ -696,6 +750,7 @@ impl GestureTrace {
                 i64::from(position.1) - i64::from(from.1),
             )
         };
+        let moved = position != self.tip;
         self.tip = position;
         if !self.started {
             let (dx, dy) = delta(self.origin);
@@ -706,10 +761,11 @@ impl GestureTrace {
         }
         let last = self.points[self.len - 1];
         let (dx, dy) = delta(last);
-        if dx.abs() < self.spacing && dy.abs() < self.spacing {
-            if self.len <= 2 && (dx, dy) != (0, 0) {
-                self.start_has_substeps = true;
-            }
+        let within_spacing = dx.abs() < self.spacing && dy.abs() < self.spacing;
+        if moved && (self.len == 1 || (self.len == 2 && within_spacing)) {
+            self.opening.push(position);
+        }
+        if within_spacing {
             if (dx, dy) == (0, 0) {
                 self.corner = None;
                 self.rounded = None;
@@ -768,7 +824,7 @@ impl GestureTrace {
 
     /// 当前轨迹的形状；总长不足 [`GESTURE_MIN_LENGTH_PX`] 时返回错误。
     pub fn shape(&self) -> Result<GestureShape, GestureShapeError> {
-        self.finish(0, self.len, self.tip)
+        self.finish(None, self.len, self.tip)
     }
 
     /// 仅在完整轨迹没有任何候选时使用。保留原有收笔复核的优先级，不叠加修正。
@@ -779,26 +835,23 @@ impl GestureTrace {
     }
 
     fn start_variant(&self) -> Option<GestureShape> {
-        if self.len < 4 || self.spacing != TRACE_SPACING_PX || self.start_has_substeps {
+        if self.len < 4 || self.spacing != TRACE_SPACING_PX {
             return None;
         }
-        let [origin, start, next, after, ..] = self.points;
-        let (dot, cross, span) = turn(origin, start, next);
-        // 只复核按下后突然偏移 3～4 px、随即明显转向的短笔。
-        if !(3..=4).contains(&span) || 2 * dot > cross.abs() {
-            return None;
-        }
+        let [origin, _, next, after, ..] = self.points;
+        let start = self.opening.pivot(origin, next)?;
         // 紧跟着的短段须与后续笔画方向一致，避免把连续的小折角删成单折线。
         let (forward, side, step) = turn(start, next, after);
         if step <= 6 && forward <= 2 * side.abs() {
             return None;
         }
-        let length = path_length(&self.points[1..self.len])
+        let length = path_length(&[start, next])
+            + path_length(&self.points[2..self.len])
             + path_length(&[self.points[self.len - 1], self.tip]);
         if length > 2 * i64::from(GESTURE_MIN_LENGTH_PX) * FIXED {
             return None;
         }
-        let variant = self.finish(1, self.len, self.tip).ok()?;
+        let variant = self.finish(Some(start), self.len, self.tip).ok()?;
         variant.turn_profile()?;
         Some(variant)
     }
@@ -851,7 +904,7 @@ impl GestureTrace {
         if path_length(body) > 2 * i64::from(GESTURE_MIN_LENGTH_PX) * FIXED {
             return None;
         }
-        let variant = self.finish(0, last, anchor).ok()?;
+        let variant = self.finish(None, last, anchor).ok()?;
         // 主体须有明确转折，不能把短尾手势改派给一条直线。
         variant.turn_profile()?;
         Some(variant)
@@ -859,14 +912,18 @@ impl GestureTrace {
 
     fn finish(
         &self,
-        start: usize,
+        corrected_start: Option<(i32, i32)>,
         end: usize,
         tip: (i32, i32),
     ) -> Result<GestureShape, GestureShapeError> {
+        let start = usize::from(corrected_start.is_some());
         let samples = &self.points[start..end];
         let len = samples.len();
         let mut points = [(0, 0); TRACE_POINTS + 1];
         points[..len].copy_from_slice(samples);
+        if let Some(pivot) = corrected_start {
+            points[0] = pivot;
+        }
         points[len] = tip;
         let points = &mut points[..=len];
         let minimum = i64::from(GESTURE_MIN_LENGTH_PX) * FIXED;
@@ -888,7 +945,7 @@ impl GestureTrace {
             if tip != last && turn(points[len - 2], last, tip).0 < 0 {
                 let tail = path_length(&points[len - 1..]);
                 if tail * 20 >= total && total - tail >= minimum {
-                    return GestureShape::from_polyline(samples);
+                    return GestureShape::from_polyline(&points[..len]);
                 }
             }
         }

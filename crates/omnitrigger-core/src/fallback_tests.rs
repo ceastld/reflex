@@ -342,14 +342,15 @@ fn a_blocked_complete_stroke_does_not_retry_as_the_shorter_gesture() {
 #[test]
 fn protected_complete_gesture_prevents_an_ambiguous_retry_from_becoming_a_launcher() {
     for full in [
-        [(0, 0), (8, 14), (16, 0), (16, 4)],
-        [(0, 4), (0, 0), (8, 14), (16, 0)],
+        &[(0, 0), (8, 14), (16, 0), (16, 4)][..],
+        &[(0, 4), (0, 0), (8, 14), (16, 0)],
+        &[(0, 3), (0, 2), (0, 1), (0, 0), (8, 14), (16, 0)],
     ] {
         check_protected_correction(full);
     }
 }
 
-fn check_protected_correction(full: [(i32, i32); 4]) {
+fn check_protected_correction(full: &[(i32, i32)]) {
     let gesture = |id, points: &[(i32, i32)]| {
         rule(
             id,
@@ -360,7 +361,7 @@ fn check_protected_correction(full: [(i32, i32); 4]) {
             },
         )
     };
-    let unavailable = specific(&gesture(3, &full));
+    let unavailable = specific(&gesture(3, full));
     let left = gesture(1, &[(0, 0), (40, 100), (100, 0)]);
     let right = gesture(2, &[(0, 0), (60, 100), (100, 0)]);
     let mut engine = guarded(vec![left, right], unavailable, &[1]);

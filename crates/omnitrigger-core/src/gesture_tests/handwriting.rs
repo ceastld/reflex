@@ -445,6 +445,115 @@ fn sudden_offset_on_press_preserves_the_full_shape_and_only_retries_on_a_miss() 
 }
 
 #[test]
+fn split_press_offsets_keep_the_real_start_and_yield_to_full_bindings() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    // 第一个采样点离按下处 3 px。再前进 1 px 才转向，少算这一步会让主体不足 32 px。
+    let paste = [
+        (0, 4),
+        (0, 3),
+        (0, 2),
+        (0, 1),
+        (0, 0),
+        (1, 1),
+        (1, 2),
+        (2, 4),
+        (4, 7),
+        (8, 14),
+        (16, 0),
+    ];
+    let back = [
+        (16, 12),
+        (17, 12),
+        (18, 12),
+        (19, 12),
+        (20, 12),
+        (19, 12),
+        (18, 12),
+        (0, 12),
+        (0, 0),
+    ];
+    let three_px = [(17, 12), (18, 12), (19, 12), (20, 12), (0, 12), (0, 0)];
+    let copy = [
+        (9, -2),
+        (10, -2),
+        (11, -1),
+        (12, -1),
+        (13, 0),
+        (5, 0),
+        (0, 6),
+        (0, 14),
+        (5, 20),
+        (13, 20),
+    ];
+    for (points, id) in [
+        (&paste[..], 2),
+        (&back[..], 3),
+        (&three_px[..], 3),
+        (&copy[..], 1),
+    ] {
+        let repeated: Vec<_> = points.iter().flat_map(|&p| [p, p]).collect();
+        for packets in [points, &repeated[..]] {
+            let mut trace = GestureTrace::new(packets[0]);
+            for &point in &packets[1..] {
+                trace.push(point);
+            }
+            let full = trace.shape().unwrap();
+            let Some(GestureCorrection::Start(body)) = trace.correction() else {
+                panic!("分包起笔未得到复核轨迹 {packets:?}");
+            };
+            assert_ne!(full, body);
+            assert!(
+                templates
+                    .iter()
+                    .all(|t| t.match_score(&full) < GESTURE_ACCEPT)
+            );
+            assert_eq!(trace.origin(), packets[0]);
+            assert_eq!(trace.shape(), Ok(full));
+            check_release_packets(middle_engine(templates), packets, &[id]);
+            let [copy, paste, backspace] = templates;
+            check_release_packets(middle_engine([copy, paste, backspace, full]), packets, &[4]);
+        }
+    }
+}
+
+#[test]
+fn opening_buffer_overflow_disables_only_the_retry() {
+    let short = &[(16, 11), (17, 11), (18, 11), (18, 12), (19, 12)][..];
+    let long = &[(16, 10), (17, 10), (17, 11), (18, 11), (19, 11), (19, 12)][..];
+    let rest = [(20, 12), (19, 12), (18, 12), (17, 12), (0, 12), (0, 0)];
+    for (prefix, retry) in [(short, true), (long, false)] {
+        let mut stroke = GestureTrace::new(prefix[0]);
+        for &p in prefix[1..].iter().chain(&rest) {
+            stroke.push(p);
+        }
+        let original = stroke.shape().unwrap();
+        assert_eq!(stroke.correction().is_some(), retry);
+        let packets = [prefix, &rest].concat();
+        check_release_packets(middle_engine([original]), &packets, &[1]);
+    }
+}
+
+#[test]
+fn split_press_offsets_reject_overshoot_and_repeated_turns() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    for points in [
+        // 到过 5 px 后又回到 3 px，不能只看首个采样点。
+        [(15, 12), (18, 12), (20, 12), (18, 12), (-2, 12), (-2, 0)],
+        // 间距内先往返再延伸，不能当成一次向右的偏移。
+        [(17, 12), (19, 12), (18, 12), (20, 12), (0, 12), (0, 0)],
+        // 后一段斜移与主笔几乎共线，但它仍在延长首段，已经走到第 5 px。
+        [(21, 17), (21, 14), (21, 13), (20, 12), (0, 12), (0, 0)],
+    ] {
+        let mut trace = GestureTrace::new(points[0]);
+        for &point in &points[1..] {
+            trace.push(point);
+        }
+        assert_eq!(trace.correction(), None, "{points:?}");
+        check_release_packets(middle_engine(templates), &points, &[]);
+    }
+}
+
+#[test]
 fn start_correction_keeps_the_original_corner_and_final_mouse_packet() {
     let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
     for (points, id) in [

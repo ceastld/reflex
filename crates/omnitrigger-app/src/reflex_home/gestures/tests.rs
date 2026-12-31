@@ -281,6 +281,11 @@ fn isolated_gesture_review() {
                     let points = start_drift.map(|[x, y]| (x, y));
                     let full = GestureShape::from_polyline(&points).unwrap();
                     check_saved_paste_correction(v, &preview, full, "已忽略起笔偏移");
+                    let split = [[0, 3], [0, 2], [0, 1], [0, 0], [8, 14], [16, 0]];
+                    draw_review_stroke(v, &split, cx);
+                    let full =
+                        GestureShape::from_polyline(&[(0, 3), (0, 0), (8, 14), (16, 0)]).unwrap();
+                    check_saved_paste_correction(v, &preview, full, "已忽略起笔偏移");
                     assert_eq!(settings::load_from(&path).unwrap(), preview.next);
                     assert!(!pending.exists());
                     let start = PadInput::Start(point(px(0.), px(0.)), 1.);
