@@ -41,7 +41,7 @@ pub(super) struct Home {
     job: Option<author::Job>,
     include_packages: bool,
     pub trial: Option<Trial>,
-    practice: Option<Box<crate::gesture_editor::GestureDraft>>,
+    practice: Option<Box<gestures::Practice>>,
     notice_review: Option<notices::Review>,
     // 试画和整理提示均不使用首页已填写的需求，保存或撤销时保留输入。
     preserve_input: bool,
@@ -512,6 +512,7 @@ impl Workspace {
                 && preview.after(id).is_some_and(|item| !item.enabled)
         });
         let matches = self.practice_matches();
+        let can_pick = self.can_pick_practice();
         let mut rows = div().flex().flex_col().gap(px(10.));
         for &id in &preview.ids {
             let old = self.binding(id);
@@ -546,7 +547,10 @@ impl Workspace {
                                 .truncate()
                                 .child(item.message.clone()),
                         )
-                        .children(gestures::badge(&matches, id)),
+                        .children(gestures::badge(&matches, id))
+                        .when(can_pick && new.is_some_and(gestures::enabled), |row| {
+                            row.child(self.practice_target_button(item, cx))
+                        }),
                 )
                 .child(detail_line(describe(item), theme::TEXT_SOFT));
             if let (Some(before), Some(_)) = (old, new) {
@@ -1116,6 +1120,7 @@ impl Workspace {
             );
             let limit = self.home.limit.max(matches.len());
             let stroke = self.replacement_stroke();
+            let can_pick = practice && self.can_pick_practice();
             for item in bindings.into_iter().take(limit) {
                 let id = item.spec.id;
                 let (glyph, color) = action_look(&item.action);
@@ -1164,14 +1169,20 @@ impl Workspace {
                                 .overflow_hidden()
                                 .child(gestures::trigger(item, if practice { 46. } else { 34. })),
                         )
-                        .child(if let Some(drawn) = stroke {
-                            self.stroke_button(item, drawn, cx)
-                        } else {
-                            small(button(("home-open", id), "编辑", Tone::Ghost, true))
-                                .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
+                        .when(can_pick, |row| {
+                            row.child(self.practice_target_button(item, cx))
+                        })
+                        .when_some(stroke, |row, drawn| {
+                            row.child(self.stroke_button(item, drawn, cx))
                         })
                         .when(!practice, |row| {
                             row.child(
+                                small(button(("home-open", id), "编辑", Tone::Ghost, true))
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.select(id, cx)),
+                                    ),
+                            )
+                            .child(
                                 small(button(("home-edit", id), "用 AI 改", Tone::Secondary, true))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.edit_home(id, cx);

@@ -53,10 +53,6 @@ pub(crate) struct GestureDraft {
     pub(crate) shape: Option<GestureShape>,
     /// 仅供试画未命中时复核，编辑和保存仍使用 shape。
     pub(crate) correction: Option<GestureCorrection>,
-    /// 只关联画板上的这一笔，重画或关闭画板后失效。
-    pub(crate) issue: Option<String>,
-    /// 试画时保留原绑定，另外提出一条新手势。关闭画板即重置。
-    pub(crate) keep_original: bool,
     trace: Option<GestureTrace>,
     /// 相对绘制面板左上角的轨迹点；面板随布局移动或滚动时轨迹跟随。
     trail: Vec<Point<Pixels>>,
@@ -85,7 +81,6 @@ impl GestureDraft {
     pub(crate) fn input(&mut self, input: PadInput) -> bool {
         if matches!(input, PadInput::Start(..)) {
             self.shape = None;
-            self.issue = None;
         }
         self.draw(input)
     }

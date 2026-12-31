@@ -176,7 +176,7 @@ fn isolated_gesture_review() {
                     v.review_gesture_input(PadInput::Start(point(px(30.), px(20.)), 1.), cx);
                     v.review_gesture_input(PadInput::Cancel, cx);
                     let pad = v.home.practice.as_ref().unwrap();
-                    assert!(pad.shape.is_none() && v.practice_matches().is_empty());
+                    assert!(pad.pad.shape.is_none() && v.practice_matches().is_empty());
                     let feedback = v.feedback(pad, &[]);
                     assert_eq!(feedback.text, initial_feedback);
                     assert!(feedback.reference.is_none());
@@ -205,26 +205,77 @@ fn isolated_gesture_review() {
                     assert!(feedback.reference.is_none());
                     assert!(v.replacement_stroke().is_none());
                     assert_eq!(std::fs::read(&pending).unwrap(), record);
+
+                    // 选择练习目标前的自由试画不计入本轮。纠偏命中算一笔。
+                    let paste_id = preview.ids[1];
+                    v.set_practice_target(Some(paste_id), cx);
+                    check_round(v, paste_id, 0, 0);
+                    draw_short_v(v, cx);
+                    check_round(v, paste_id, 1, 1);
+                    check_round_feedback(v, "命中");
+                    assert!(v.replacement_stroke().is_none());
                 })
                 .unwrap();
             draw(cx);
+            draw(cx);
             handle
                 .update(cx, |v, _, cx| {
+                    let paste_id = preview.ids[1];
+                    let copy_id = preview.ids[0];
+                    // 重绘、重复抬起和中途离开画板都不能增加分母。
+                    check_round(v, paste_id, 1, 1);
+                    let start = PadInput::Start(point(px(0.), px(0.)), 1.);
+                    let release = PadInput::End(Some((point(px(0.), px(0.)), 1.)));
+                    v.review_gesture_input(release, cx);
+                    v.review_gesture_input(start, cx);
+                    v.review_gesture_input(PadInput::Cancel, cx);
+                    v.review_gesture_input(release, cx);
+                    check_round(v, paste_id, 1, 1);
+
+                    draw_review_stroke(v, paths[0], cx);
+                    check_round(v, paste_id, 1, 2);
+                    check_round_feedback(v, "未命中");
+                    draw_review_stroke(v, &w, cx);
+                    check_round(v, paste_id, 1, 3);
+                    check_round_feedback(v, "未命中");
+                    v.review_gesture_input(start, cx);
+                    v.review_gesture_input(release, cx);
+                    check_round(v, paste_id, 1, 4);
+                    check_round_feedback(v, "太短");
+
+                    v.set_practice_target(Some(paste_id), cx);
+                    check_round(v, paste_id, 0, 0);
+                    draw_review_stroke(v, paths[1], cx);
+                    check_round(v, paste_id, 1, 1);
+                    v.set_practice_target(Some(copy_id), cx);
+                    check_round(v, copy_id, 0, 0);
+                    draw_review_stroke(v, paths[0], cx);
+                    check_round(v, copy_id, 1, 1);
+                    v.set_practice_target(None, cx);
+                    assert!(v.home.practice.as_ref().unwrap().round.is_none());
+                    assert_eq!(std::fs::read(&pending).unwrap(), record);
+                    assert_eq!(v.triggers.bindings(), saved);
+                    assert!(v.home.trial.is_none() && v.hits.is_empty());
+                    assert_eq!(v.manual_run_count, 0);
+
                     v.toggle_practice(cx);
                     assert!(v.home.practice.is_none());
                     v.toggle_practice(cx);
-                    let start = PadInput::Start(point(px(0.), px(0.)), 1.);
-                    let release = PadInput::End(Some((point(px(0.), px(0.)), 1.)));
                     v.review_gesture_input(start, cx);
                     v.review_gesture_input(release, cx);
                     let feedback = v.feedback(v.home.practice.as_ref().unwrap(), &[]);
                     assert!(feedback.text.contains("太短"));
                     assert!(feedback.reference.is_none());
+                    v.set_practice_target(Some(paste_id), cx);
                     v.review_gesture_input(start, cx);
                     v.reload_home(cx);
                     v.review_gesture_input(release, cx);
                     assert!(v.home.practice.is_none());
                     v.toggle_practice(cx);
+                    assert!(v.home.practice.as_ref().unwrap().round.is_none());
+                    v.set_practice_target(Some(copy_id), cx);
+                    draw_review_stroke(v, paths[0], cx);
+                    check_round(v, copy_id, 1, 1);
                     v.open_page(Page::Actions, cx);
                     assert!(v.home.practice.is_none());
                     assert_eq!(v.triggers.bindings(), saved);
@@ -291,7 +342,7 @@ fn isolated_gesture_review() {
                     let start = PadInput::Start(point(px(0.), px(0.)), 1.);
                     let end = PadInput::End(Some((point(px(100.), px(0.)), 1.)));
                     v.review_gesture_input(start, cx);
-                    assert!(v.home.practice.as_ref().unwrap().correction.is_none());
+                    assert!(v.home.practice.as_ref().unwrap().pad.correction.is_none());
                     assert!(v.replacement_stroke().is_none());
                     v.review_gesture_input(PadInput::Move(point(px(50.), px(100.)), 1.), cx);
                     v.review_gesture_input(end, cx);
@@ -372,10 +423,17 @@ fn isolated_gesture_review() {
                     v.confirm_home(cx).unwrap();
                     v.toggle_practice(cx);
                     assert!(!v.home.practice.as_ref().unwrap().keep_original);
-                    for (width, id) in [(100., added), (200., preview.ids[2])] {
+                    let saved_bytes = std::fs::read(&path).unwrap();
+                    let back = preview.ids[2];
+                    v.set_practice_target(Some(back), cx);
+                    check_round(v, back, 0, 0);
+                    for (width, id, count) in [(100., added, 1), (200., back, 2)] {
                         draw_corner(v, width, cx);
                         assert_eq!(v.practice_matches(), [(id, 1000)]);
+                        check_round(v, back, count, count);
+                        check_round_feedback(v, "命中");
                     }
+                    // 同一个退格操作的两种画法同时入围，也只能增加一次命中。
                     draw_corner(v, 140., cx);
                     let matches = v.practice_matches();
                     assert_eq!(matches.len(), 2);
@@ -386,6 +444,32 @@ fn isolated_gesture_review() {
                         crate::gesture_choice::shared_shortcut(keys).unwrap().keys,
                         [8]
                     );
+                    check_round(v, back, 3, 3);
+                    check_round_feedback(v, "命中");
+                    assert!(v.replacement_stroke().is_none());
+                    let full = v.home.practice.as_ref().unwrap().pad.shape.unwrap();
+                    v.set_practice_target(None, cx);
+                    assert!(v.home.practice.as_ref().unwrap().round.is_none());
+                    assert_eq!(v.replacement_stroke(), Some(full));
+
+                    // 仅在内存修改另一条退格的发送时序，仍然同名，但需要选择。
+                    let live = v.triggers.bindings().to_vec();
+                    let mut changed = live.clone();
+                    let other = changed.iter_mut().find(|b| b.spec.id == added).unwrap();
+                    let ActionSpec::SendShortcut(shortcut) = &mut other.action else {
+                        panic!("退格夹具应发送快捷键");
+                    };
+                    shortcut.timing.key_down_delay_ms = 10;
+                    v.triggers.replace_bindings(changed);
+                    v.set_practice_target(Some(back), cx);
+                    check_round(v, back, 0, 0);
+                    draw_corner(v, 140., cx);
+                    check_round(v, back, 0, 1);
+                    check_round_feedback(v, "需选择");
+                    v.triggers.replace_bindings(live);
+                    assert_eq!(std::fs::read(&path).unwrap(), saved_bytes);
+                    assert!(!pending.exists() && v.hits.is_empty());
+                    assert_eq!(v.manual_run_count, 0);
                     v.toggle_practice(cx);
                     v.home.draft = reflex::pending(&path, true).unwrap();
                     v.confirm_home(cx).unwrap();
@@ -431,6 +515,26 @@ fn isolated_gesture_review() {
             cx.quit();
         });
     recv.recv().unwrap();
+}
+
+fn check_round(v: &Workspace, target: u64, hits: u32, total: u32) {
+    let practice = v.home.practice.as_ref().unwrap();
+    let round = practice.round.as_ref().unwrap();
+    assert_eq!(round.target.spec.id, target);
+    assert_eq!((round.hits, round.total), (hits, total));
+    if total == 0 {
+        assert!(practice.pad.shape.is_none() && practice.pad.correction.is_none());
+        assert!(v.practice_matches().is_empty());
+    }
+}
+
+fn check_round_feedback(v: &Workspace, expected: &str) {
+    let matches = v.practice_matches();
+    let feedback = v.feedback(v.home.practice.as_ref().unwrap(), &matches);
+    assert!(feedback.text.contains(expected), "{}", feedback.text);
+    if expected == "命中" {
+        assert!(!feedback.text.contains("未命中"), "{}", feedback.text);
+    }
 }
 
 fn draw_review_stroke(v: &mut Workspace, route: &[[i32; 2]], cx: &mut Context<Workspace>) {
@@ -577,6 +681,44 @@ fn acceptance_and_distance_from_the_best_are_both_inclusive() {
             ]
         );
     }
+}
+
+#[test]
+fn practice_round_counts_actions_once_and_distinguishes_choices_from_misses() {
+    use practice::{Outcome, Round};
+    let mut other = gesture("left", 1000);
+    other["action"]["keys"] = json!([162, 86]);
+    let preview = draft(vec![gesture("middle", 1000), gesture("right", 1000), other]);
+    let (first, alias, different) = (preview.ids[0], preview.ids[1], preview.ids[2]);
+    let lookup = |id| preview.after(id);
+    let mut round = Round::new(lookup(first).unwrap().clone());
+    assert_eq!(round.summary(), "本轮还未试画");
+    let both = [(first, 850), (alias, 810)];
+    assert_eq!(round.outcome(&both, lookup), Outcome::Hit);
+    assert_eq!(round.outcome(&[(alias, 950)], lookup), Outcome::Hit);
+    assert_eq!(round.outcome(&[(different, 950)], lookup), Outcome::Miss);
+    assert_eq!(round.outcome(&[], lookup), Outcome::Miss);
+    let mixed = [(different, 900), (first, 875)];
+    assert_eq!(round.outcome(&mixed, lookup), Outcome::Choice);
+    for result in [&both[..], &mixed, &[(alias, 910)]] {
+        round.record(round.outcome(result, lookup));
+    }
+    assert_eq!(round.summary(), "命中 2/3 · 67%");
+}
+
+#[test]
+fn practice_miss_only_suggests_drawings_for_the_selected_action() {
+    let mut other = gesture("right", 699);
+    other["action"]["keys"] = json!([162, 86]);
+    let preview = draft(vec![gesture("middle", 600), other]);
+    let selected = preview.after(preview.ids[0]).unwrap();
+    let round = practice::Round::new(selected.clone());
+    let candidates = || templates(Some(&preview), &[]);
+    let free = advice::miss(candidates(), &right());
+    assert!(free.text.contains("69.9%"));
+    let focused = round.miss(candidates(), &right());
+    assert!(focused.text.contains("60.0%"));
+    assert!(focused.reference.is_none());
 }
 
 #[test]

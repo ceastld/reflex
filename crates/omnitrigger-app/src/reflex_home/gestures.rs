@@ -7,10 +7,20 @@ use omnitrigger_core::{
 };
 
 mod advice;
+mod practice;
 #[cfg(test)]
 mod replacement_tests;
 #[cfg(test)]
 mod tests;
+
+/// 练习成绩和编辑选项仅属于本次试画，收起或重新载入时一并丢弃。
+#[derive(Default)]
+pub(super) struct Practice {
+    pad: GestureDraft,
+    round: Option<practice::Round>,
+    pub(super) issue: Option<String>,
+    keep_original: bool,
+}
 
 fn shape(binding: &Binding) -> Option<GestureShape> {
     match binding.spec.activation {
@@ -222,8 +232,10 @@ fn rank_by(
 impl Workspace {
     // 待确认方案也能试画，只有已保存列表可以用这笔生成新方案。
     pub(super) fn replacement_stroke(&self) -> Option<GestureShape> {
-        let pad = self.home.practice.as_ref()?;
+        let practice = self.home.practice.as_ref()?;
+        let pad = &practice.pad;
         if !self.home_idle()
+            || practice.round.is_some()
             || self.home_changes_pending()
             || pad.is_drawing()
             || pad.too_short()
@@ -304,9 +316,10 @@ impl Workspace {
 
     // 使用当前页面的绑定，避免刷新后把上一个版本的分数贴到同编号的新动作上。
     pub(super) fn practice_matches(&self) -> Vec<(u64, u16)> {
-        let Some(pad) = &self.home.practice else {
+        let Some(practice) = &self.home.practice else {
             return Vec::new();
         };
+        let pad = &practice.pad;
         let Some(drawn) = pad.shape.as_ref() else {
             return Vec::new();
         };
@@ -321,28 +334,29 @@ impl Workspace {
         rank_by(candidates(), |template| correction.score(template))
     }
 
-    fn feedback(&self, pad: &GestureDraft, matches: &[(u64, u16)]) -> Feedback {
+    fn feedback(&self, practice: &Practice, matches: &[(u64, u16)]) -> Feedback {
+        let pad = &practice.pad;
+        let round = practice.round.as_ref();
         if pad.is_drawing() {
             return Feedback::plain("松开左键查看结果");
         }
         if pad.too_short() {
+            let prefix = if round.is_some() { "未命中 · " } else { "" };
             return Feedback::plain(format!(
-                "轨迹太短，请画长一点，至少 {GESTURE_MIN_LENGTH_PX} 个物理像素"
+                "{prefix}轨迹太短，请画长一点，至少 {GESTURE_MIN_LENGTH_PX} 个物理像素"
             ));
         }
         let Some(drawn) = pad.shape.as_ref() else {
             return Feedback::plain("从圆点画到箭头");
         };
-        let binding = |id| match &self.home.draft {
-            Some(preview) => preview.after(id),
-            None => self.binding(id),
-        };
+        let binding = |id| self.practice_binding(id);
         let result = match matches {
             [] => {
-                return advice::miss(
-                    templates(self.home.draft.as_ref(), self.triggers.bindings()),
-                    drawn,
-                )
+                let candidates = templates(self.home.draft.as_ref(), self.triggers.bindings());
+                return match round {
+                    Some(round) => round.miss(candidates, drawn),
+                    None => advice::miss(candidates, drawn),
+                };
             }
             [(id, score)] => {
                 let name = binding(*id).map_or("", |b| b.message.as_str());
@@ -355,6 +369,10 @@ impl Workspace {
                     None => format!("有 {} 个相近的手势，请核对下方标记的组合和范围", many.len()),
                 }
             }
+        };
+        let result = match round {
+            Some(round) => format!("{} · {result}", round.outcome(matches, binding).label()),
+            None => result,
         };
         let correction = pad.correction.as_ref().filter(|_| {
             matches
@@ -398,10 +416,16 @@ impl Workspace {
         } else {
             input
         };
-        let Some(pad) = &mut self.home.practice else {
+        let Some(practice) = &mut self.home.practice else {
             return;
         };
-        if pad.input(input) {
+        if matches!(input, PadInput::Start(..)) {
+            practice.issue = None;
+        }
+        if practice.pad.input(input) {
+            if matches!(input, PadInput::End(Some(_))) && practice.round.is_some() {
+                self.finish_practice_stroke();
+            }
             cx.notify();
         }
     }
@@ -428,24 +452,41 @@ impl Workspace {
         matches: &[(u64, u16)],
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let pad = self.home.practice.as_ref()?;
+        let practice = self.home.practice.as_ref()?;
+        let pad = &practice.pad;
         if needs_pause(self.listener(), self.triggers.bindings()) {
             return Some(detail_line(
                 "已启用单独使用左键的操作。请先暂停监听再试画，完成后恢复监听。",
                 theme::RECORD,
             ));
         }
+        if practice
+            .round
+            .as_ref()
+            .is_some_and(|round| self.practice_target(round.target.spec.id) != Some(&round.target))
+        {
+            return Some(detail_line(
+                "练习目标已变化，请重新选择或收起试画。",
+                theme::RECORD,
+            ));
+        }
         let editable = self.replacement_stroke();
-        let hint = if self.home.draft.is_some() {
-            "只按住左键试画。画板只比较本方案中启用的轨迹，不检查应用范围或执行动作。"
-        } else if editable.is_some() && pad.keep_original {
+        let hint = if practice.round.is_some() {
+            if self.home.draft.is_some() {
+                "按住左键练习，只比较本方案中的画法。短笔和需选择的手势计为未命中，不执行动作。"
+            } else {
+                "按住左键练习，不执行动作。短笔和需选择计为未命中。回到「自由试画」可调整最后一笔。"
+            }
+        } else if self.home.draft.is_some() {
+            "按住左键试画，或选下方「练习」统计命中。只比较本方案中启用的画法，不执行动作。"
+        } else if editable.is_some() && practice.keep_original {
             "选「添加这笔」保留原手势。新画法沿用原按键、范围和动作，保存后两条可分别编辑。"
         } else if editable.is_some() && matches.is_empty() {
             "可直接重画。想保留原手势并增加这笔，选「保留两种」，再到对应操作点「添加这笔」。"
         } else if editable.is_some() {
             "在下方选择「改用这笔」，核对新旧轨迹后确认。鼠标键、范围和动作保持不变。"
         } else {
-            "按住左键试画，松开后可调整已保存的手势。这里只比较形状，不执行动作。"
+            "按住左键试画，或选下方「练习」统计命中。这里只比较形状，不执行动作。"
         };
         Some(
             div()
@@ -453,12 +494,15 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
+                .when_some(practice.round.as_ref(), |el, round| {
+                    el.child(self.round_header(round, cx))
+                })
                 .child(detail_line(hint, theme::TEXT_SOFT))
                 .child(pad.review_pad(cx))
                 .when_some(editable, |el, drawn| {
                     let mut options = theme::segments();
                     for (keep, text) in [(false, "替换原画法"), (true, "保留两种")] {
-                        let active = keep == pad.keep_original;
+                        let active = keep == practice.keep_original;
                         options = options.child(
                             theme::segment(("practice-mode", usize::from(keep)), text, active)
                                 .when(!active, |option| {
@@ -470,10 +514,10 @@ impl Workspace {
                     }
                     el.child(div().flex().child(options))
                 })
-                .child(match &pad.issue {
+                .child(match &practice.issue {
                     Some(reason) => detail_line(reason.clone(), theme::RECORD),
                     None => {
-                        let feedback = self.feedback(pad, matches);
+                        let feedback = self.feedback(practice, matches);
                         div()
                             .flex()
                             .items_center()
