@@ -397,6 +397,22 @@ fn isolated_gesture_review() {
                     assert_eq!(v.home.input.read(cx).text_ref(), "未提交的需求");
                     v.toggle_practice(cx);
                     let paste_id = preview.ids[1];
+                    // 尖点稍偏的 V 应直接计为命中，重复练习也不建议新增画法。
+                    v.set_practice_target(Some(paste_id), cx);
+                    for x in [10, 90] {
+                        for y in [0, 10] {
+                            draw_review_stroke(v, &[[0, 0], [x, 100], [100, y]], cx);
+                            let matches = v.practice_matches();
+                            assert_eq!(matches.len(), 1);
+                            assert_eq!(matches[0].0, paste_id);
+                            let feedback = v.feedback(v.home.practice.as_ref().unwrap(), &matches);
+                            assert!(feedback.text.contains("偏斜尖角"));
+                            assert!(!feedback.text.contains('%'));
+                            assert!(v.practice_suggestion().is_none());
+                        }
+                    }
+                    check_round(v, paste_id, 4, 4);
+                    assert!(v.home.draft.is_none() && !pending.exists());
                     for next in [paste_id, preview.ids[0]] {
                         draw_paste_misses(v, paste_id, cx);
                         let stale = v.practice_suggestion().unwrap();
@@ -590,10 +606,8 @@ fn isolated_gesture_review() {
     recv.recv().unwrap();
 }
 
-const PASTE_MISSES: [[[i32; 2]; 3]; 2] = [
-    [[0, 0], [10, 100], [100, 0]],
-    [[0, 0], [10, 100], [100, 10]],
-];
+const PASTE_MISSES: [[[i32; 2]; 3]; 2] =
+    [[[0, 0], [4, 100], [100, 0]], [[0, 0], [4, 100], [100, 5]]];
 
 fn draw_paste_misses(v: &mut Workspace, target: u64, cx: &mut Context<Workspace>) {
     v.set_practice_target(Some(target), cx);

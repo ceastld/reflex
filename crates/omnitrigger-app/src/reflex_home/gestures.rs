@@ -376,7 +376,12 @@ impl Workspace {
             }
             [(id, score)] => {
                 let name = binding(*id).map_or("", |b| b.message.as_str());
-                format!("最像「{name}」 · 相似度 {}.{}%", score / 10, score % 10)
+                // 尖角复核只返回门槛分，不把它显示成实测相似度。
+                if *score == GESTURE_ACCEPT {
+                    format!("匹配「{name}」")
+                } else {
+                    format!("最像「{name}」 · 相似度 {}.{}%", score / 10, score % 10)
+                }
             }
             many => {
                 let actions = many.iter().map(|&(id, _)| binding(id).map(|b| &b.action));
@@ -400,6 +405,7 @@ impl Workspace {
         Feedback::plain(match correction {
             Some(GestureCorrection::Start(_)) => format!("{result}（已忽略起笔偏移）"),
             Some(GestureCorrection::Release(_)) => format!("{result}（已忽略松手偏移）"),
+            Some(GestureCorrection::OffCenter(_)) => format!("{result}（已识别偏斜尖角）"),
             None => result,
         })
     }
@@ -551,8 +557,10 @@ impl Workspace {
 
 pub(super) fn badge(matches: &[(u64, u16)], id: u64) -> Option<Div> {
     let (_, score) = matches.iter().find(|(candidate, _)| *candidate == id)?;
-    Some(pill(
-        format!("相似 {}.{}%", score / 10, score % 10),
-        theme::ACCENT,
-    ))
+    let label = if *score == GESTURE_ACCEPT {
+        "匹配".to_owned()
+    } else {
+        format!("相似 {}.{}%", score / 10, score % 10)
+    };
+    Some(pill(label, theme::ACCENT))
 }

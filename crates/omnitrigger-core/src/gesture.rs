@@ -488,6 +488,71 @@ impl<'a> Bend<'a> {
         ((5 * adjusted + u32::from(direct)) / 6) as u16
     }
 
+    fn same_pointed_turn(&self, other: &Self) -> bool {
+        self.area.signum() == other.area.signum()
+            && (0..2).any(|axis| {
+                let Some(a) = self.pointed_turn(axis) else {
+                    return false;
+                };
+                let Some(b) = other.pointed_turn(axis) else {
+                    return false;
+                };
+                // 只允许居中和偏斜的画法相互补偿，保留不同偏斜画法之间的区别。
+                let centered = |p: i32| (250..=750).contains(&p.abs());
+                a.signum() == b.signum() && a.abs_diff(b) <= 450 && centered(a) != centered(b)
+            })
+    }
+
+    /// 主轴跨过整幅、另一轴折回的单个尖角。返回沿主轴的尖点位置（千分比），
+    /// 符号表示该轴的行进方向。横向 V 与纵向尖括号共用此判定。
+    fn pointed_turn(&self, axis: usize) -> Option<i32> {
+        let (span, rest) = self.travel[axis];
+        let (drift, back) = self.travel[1 - axis];
+        if span < 9 * rest || 3 * drift > back || !(350..=590).contains(&self.area.abs()) {
+            return None;
+        }
+        let profile = self.chord_profile()?;
+        if !(900..=1100).contains(&profile.ratio) {
+            return None;
+        }
+        let heights = &profile.heights;
+        let (pivot, _) = heights.iter().enumerate().max_by_key(|(_, h)| *h)?;
+        const LAST: usize = GESTURE_SHAPE_POINTS - 1;
+        if pivot < 6
+            || LAST - pivot < 6
+            || largest_drop(heights[..pivot].iter().copied()) > 70
+            || largest_drop(heights[pivot + 1..].iter().rev().copied()) > 70
+        {
+            return None;
+        }
+        let at = |i: usize| {
+            let (x, y) = self.original.points[i];
+            i32::from([x, y][axis])
+        };
+        let direction = (at(LAST) - at(0)).signum();
+        let progress = |i| (at(i) - at(0)) * direction;
+        // 不能只看尖点本身。等距采样可能把一条直立边的拐点向内挪动。
+        // 离开尖点检查两边的前半段和接近拐点的位置，排除直立起笔和回钩。
+        let slanted = |early, middle, late| {
+            40 * middle >= span
+                && 16 * late >= span
+                && 20 * late >= drift + back
+                && 25 * (late - early) >= span
+        };
+        let from_end = |i| span - progress(LAST - i);
+        if !slanted(progress(2), progress(pivot / 2), progress(pivot - 2))
+            || !slanted(
+                from_end(2),
+                from_end((LAST - pivot) / 2),
+                from_end(LAST - pivot - 2),
+            )
+            || 25 * largest_drop((0..=LAST).map(progress)) > span
+        {
+            return None;
+        }
+        Some(direction * progress(pivot) * 1000 / span)
+    }
+
     fn opposite_endings(&self, other: &Self) -> bool {
         // 以长边为基准。一条跨过九成以上，另一条在同一轴上折回超过三成。
         self.travel
@@ -670,17 +735,31 @@ fn resample(points: &[(i32, i32)]) -> Option<[(i64, i64); GESTURE_SHAPE_POINTS]>
     Some(output)
 }
 
-/// 完整轨迹未命中时的备选画法。一笔至多复核一端。
+/// 完整轨迹未命中时的备选画法。一笔至多使用一种纠偏。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GestureCorrection {
     Start(GestureShape),
     Release(GestureShape),
+    OffCenter(GestureShape),
 }
 
 impl GestureCorrection {
     pub fn score(&self, template: &GestureShape) -> u16 {
         match self {
             Self::Start(shape) | Self::Release(shape) => template.release_score(shape),
+            Self::OffCenter(drawn) => {
+                // 只复核接近门槛的单尖角。完整轨迹有任何候选时不参与排序。
+                let (Some(a), Some(b)) = (Bend::new(template), Bend::new(drawn)) else {
+                    return 0;
+                };
+                if a.same_pointed_turn(&b)
+                    && (GESTURE_ACCEPT - 100..GESTURE_ACCEPT).contains(&template.match_score(drawn))
+                {
+                    GESTURE_ACCEPT
+                } else {
+                    0
+                }
+            }
         }
     }
 }
@@ -888,14 +967,19 @@ impl GestureTrace {
 
     /// 引擎已比较完整轨迹。纠偏不得把接近闭合的整笔拆成开口手势。
     pub(crate) fn correction_for(&self, full: &GestureShape) -> Option<GestureCorrection> {
-        let correction = self
-            .release_candidate()
-            .map(GestureCorrection::Release)
-            .or_else(|| self.start_variant().map(GestureCorrection::Start))?;
-        if Bend::new(full).is_some_and(|b| b.nearly_closed()) {
+        let bend = Bend::new(full);
+        if bend.as_ref().is_some_and(|b| b.nearly_closed()) {
             return None;
         }
-        Some(correction)
+        self.release_candidate()
+            .map(GestureCorrection::Release)
+            .or_else(|| self.start_variant().map(GestureCorrection::Start))
+            .or_else(|| {
+                let bend = bend?;
+                (0..2)
+                    .any(|axis| bend.pointed_turn(axis).is_some())
+                    .then_some(GestureCorrection::OffCenter(*full))
+            })
     }
 
     fn start_variant(&self) -> Option<GestureShape> {
@@ -925,7 +1009,7 @@ impl GestureTrace {
     pub fn release_variant(&self) -> Option<GestureShape> {
         match self.correction()? {
             GestureCorrection::Release(variant) => Some(variant),
-            GestureCorrection::Start(_) => None,
+            GestureCorrection::Start(_) | GestureCorrection::OffCenter(_) => None,
         }
     }
 

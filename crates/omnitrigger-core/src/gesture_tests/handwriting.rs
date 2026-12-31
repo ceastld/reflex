@@ -228,6 +228,69 @@ fn narrow_and_wide_letters_and_left_then_up_dispatch_on_release() {
 }
 
 #[test]
+fn off_center_v_matches_paste_but_yields_to_its_own_binding() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    let [copy, paste, _] = templates;
+    for (x, y) in [(10, 0), (10, 10), (90, 0), (90, 10)] {
+        let points = [(0, 0), (x, 100), (100, y)];
+        let exact = GestureShape::from_polyline(&points).unwrap();
+        assert!(paste.similarity(&exact) < GESTURE_ACCEPT);
+        assert!(paste.match_score(&exact) < GESTURE_ACCEPT);
+        let correction = trace(&points).correction().unwrap();
+        assert!(matches!(correction, GestureCorrection::OffCenter(_)));
+        assert_eq!(correction.score(&paste), GESTURE_ACCEPT, "{points:?}");
+        assert_eq!(
+            trace(PASTE).correction().unwrap().score(&exact),
+            GESTURE_ACCEPT
+        );
+        assert!(!paste.same_template(&exact) && !exact.same_template(&paste));
+        check_release_packets(middle_engine(templates), &points, &[2]);
+
+        let both = [copy, paste, exact];
+        check_with_templates(both, &points, &[3]);
+        check_with_templates(both, PASTE, &[2]);
+    }
+}
+
+#[test]
+fn off_center_v_does_not_add_a_choice_to_an_existing_match() {
+    let points = [(0, 0), (10, 100), (100, 0)];
+    let paste = GestureShape::from_polyline(PASTE).unwrap();
+    let near = GestureShape::from_polyline(&[(0, 0), (38, 100), (100, 0)]).unwrap();
+    let sample = GestureShape::from_polyline(&points).unwrap();
+    assert!(near.match_score(&sample) >= GESTURE_ACCEPT);
+    assert!(paste.match_score(&sample) < GESTURE_ACCEPT);
+    check_release_packets(middle_engine([paste, near]), &points, &[2]);
+    check_release_packets(middle_engine([near, paste]), &points, &[1]);
+}
+
+#[test]
+fn off_center_v_tolerance_excludes_vertical_legs_extra_turns_and_hooks() {
+    let paste = GestureShape::from_polyline(PASTE).unwrap();
+    let reject = |points: &[(i32, i32)]| {
+        let exact = GestureShape::from_polyline(points).unwrap();
+        let score = paste.match_score(&exact);
+        assert_eq!(score, exact.match_score(&paste));
+        assert!(score < GESTURE_ACCEPT, "{points:?} {score}");
+        check(points, &[]);
+        check_release_packets(middle_engine([paste]), points, &[]);
+    };
+    for x in [0, 4, 96, 100] {
+        reject(&[(0, 0), (x, 100), (100, 0)]);
+    }
+    reject(&[(-1, 0), (3, 80), (52, -5)]);
+    reject(&[(100, 0), (10, 100), (0, 0)]);
+    reject(&[(0, 100), (10, 0), (100, 100)]);
+    // 尖点已经离开边缘，起笔或收笔仍有一段直立。
+    reject(&[(0, 0), (0, 40), (10, 100), (100, 0)]);
+    reject(&[(0, 0), (90, 100), (100, 40), (100, 0)]);
+    // 这些轨迹也有明显的主尖角，但中途折返或末端向下、向左回钩。
+    reject(&[(0, 0), (12, 100), (20, 75), (25, 90), (100, 0)]);
+    reject(&[(0, 0), (10, 100), (100, 0), (95, 10)]);
+    reject(&[(0, 0), (10, 100), (100, 0), (90, 5)]);
+}
+
+#[test]
 fn slight_wobbles_at_both_ends_keep_the_intended_action() {
     let mut copy = COPY.to_vec();
     copy.insert(0, (68, 7));
