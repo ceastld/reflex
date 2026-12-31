@@ -507,6 +507,41 @@ fn isolated_gesture_review() {
                     assert!(v.practice_matches().is_empty());
                     check_round_feedback(v, "多了折返");
                     check_round(v, copy, 3, 4);
+                    // 连续手抖由核心复核，两次都应命中，保留原笔供手工编辑。
+                    let noisy = [
+                        [6, -8],
+                        [3, -9],
+                        [1, -9],
+                        [-1, -6],
+                        [-5, -8],
+                        [-5, -8],
+                        [-9, -5],
+                        [-4, 1],
+                        [-6, 1],
+                        [-8, 1],
+                        [-6, 6],
+                        [-4, 9],
+                        [-3, 11],
+                        [-1, 12],
+                        [5, 8],
+                        [7, 12],
+                        [6, 11],
+                    ];
+                    for _ in 0..2 {
+                        draw_review_stroke(v, &noisy, cx);
+                        assert_eq!(v.practice_matches(), [(copy, GESTURE_ACCEPT)]);
+                        check_round_feedback(v, "已减轻连续抖动的影响");
+                        assert!(v.practice_suggestion().is_none());
+                    }
+                    check_round(v, copy, 5, 6);
+                    let pad = &v.home.practice.as_ref().unwrap().pad;
+                    let Some(GestureCorrection::Smoothed(filtered)) = pad.correction else {
+                        panic!("试画未保留降噪结果");
+                    };
+                    let raw = pad.shape.unwrap();
+                    assert_ne!(raw, filtered);
+                    v.set_practice_target(None, cx);
+                    assert_eq!(v.replacement_stroke(), Some(raw));
                     assert!(v.practice_suggestion().is_none());
                     assert!(v.home.draft.is_none() && !pending.exists());
                     check_compact_practice(v, copy, cx);

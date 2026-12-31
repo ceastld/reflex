@@ -435,6 +435,10 @@ struct TurnProfile {
 }
 
 impl TurnProfile {
+    fn is_simple(&self) -> bool {
+        self.across <= 100 && self.inner <= 100
+    }
+
     fn inner_turn(&self) -> bool {
         // 回拉至少占归一化长边的 6%，并达到主拐点高度的十二分之一。
         self.inner >= 120 && 12 * self.inner >= self.peak.abs()
@@ -442,7 +446,7 @@ impl TurnProfile {
 
     // 另一笔也有明显回拉时保留原评分，允许同种多折手势有手写偏差。
     fn has_inner_turn(&self, simple: &Self) -> bool {
-        simple.across <= 100 && simple.inner <= 100 && self.inner_turn()
+        simple.is_simple() && self.inner_turn()
     }
 
     fn secondary_peak(&self) -> bool {
@@ -984,6 +988,7 @@ pub enum GestureCorrection {
     AlignedArc(GestureShape),
     TiltedArc(GestureShape),
     SmallJitter(GestureShape),
+    Smoothed(GestureShape),
     ShortFirst {
         drawn: GestureShape,
         directions: [GestureDirection; 2],
@@ -1001,6 +1006,21 @@ impl GestureCorrection {
             Self::SmallJitter(drawn) => template
                 .score_with_similarity(drawn, template.similarity(drawn), true)
                 .unwrap_or(0),
+            Self::Smoothed(filtered) => {
+                // 降噪不能靠宽高补偿凑够分数。转角的尖圆程度也须相近，避免把 U 认成 V。
+                let ratio = |s| Some(Bend::new(s)?.chord_profile()?.ratio);
+                if template.similarity(filtered) >= 800
+                    && template.turn_profile().is_some_and(|p| p.is_simple())
+                    && let (Some(a), Some(b)) = (ratio(template), ratio(filtered))
+                    && (a < 900 || b >= 900)
+                    && a.abs_diff(b) <= 120
+                    && template.match_score(filtered) >= GESTURE_ACCEPT
+                {
+                    GESTURE_ACCEPT
+                } else {
+                    0
+                }
+            }
             Self::TiltedArc(drawn) => {
                 let (Some(a), Some(b)) = (Bend::new(template), Bend::new(drawn)) else {
                     return 0;
@@ -1341,18 +1361,23 @@ impl GestureTrace {
         if let Some(profile) = full.turn_profile()
             && profile.inner_turn()
         {
-            let small = self.small_inner_motion(profile.inner);
+            let small = self.inner_motion_within(profile.inner, 4);
             // 原本就存在第二个峰时，放宽中段检查也无法命中，保留起笔和收笔复核。
             if small && !profile.secondary_peak() {
                 return Some(GestureCorrection::SmallJitter(*full));
             }
             // 已绑定折返手势时，允许只修正端点，不能抹掉中间的折返。
-            return endpoint().filter(|candidate| match candidate {
-                GestureCorrection::Release(variant) | GestureCorrection::Start(variant) => {
-                    small || variant.turn_profile().is_some_and(|p| p.inner_turn())
-                }
-                _ => false,
-            });
+            return endpoint()
+                .filter(|candidate| match candidate {
+                    GestureCorrection::Release(variant) | GestureCorrection::Start(variant) => {
+                        small || variant.turn_profile().is_some_and(|p| p.inner_turn())
+                    }
+                    _ => false,
+                })
+                .or_else(|| {
+                    self.smooth_wobble(bend.as_ref()?, profile.inner, small)
+                        .map(GestureCorrection::Smoothed)
+                });
         }
         endpoint()
             .or_else(|| {
@@ -1388,18 +1413,82 @@ impl GestureTrace {
             })
     }
 
-    // 等距采样可能略过回拉的最远点。按原始跨度估算后，再核对实收坐标。
-    fn small_inner_motion(&self, inner: i32) -> bool {
-        const LIMIT: i32 = 4;
+    // 只复核多处连续抖动的短笔。保留按下和松手点，所有中间点都从原始邻点计算，
+    // 不让一次平滑影响下一点。已有的单次回拉、起笔和收笔复核均优先。
+    fn smooth_wobble(&self, full: &Bend<'_>, inner: i32, small: bool) -> Option<GestureShape> {
+        if !self.started || self.len < 8 || self.spacing != TRACE_SPACING_PX {
+            return None;
+        }
         let (width, height) = self.dimensions();
-        if i64::from(inner) * i64::from(width.max(height)) > i64::from(LIMIT) * (2 * EXTENT) {
+        if width.max(height) > 2 * GESTURE_MIN_LENGTH_PX
+            || (!small && !self.inner_motion_within(inner, 6))
+        {
+            return None;
+        }
+        let last = self.len - 1 + usize::from(self.points[self.len - 1] != self.tip);
+        // 上面已限制整笔跨度，局部坐标也适用于靠近 i32 边界的原始位置。
+        let at = |i: usize| {
+            let (x, y) = if i == last { self.tip } else { self.points[i] };
+            (x - self.origin.0, y - self.origin.1)
+        };
+        let mut points = [(0, 0); TRACE_POINTS + 1];
+        points[last] = at(last);
+        let mut count = 0;
+        let mut first = last;
+        let mut end = 0;
+        for (i, point) in points.iter_mut().enumerate().take(last).skip(1) {
+            let (a, b, c) = (at(i - 1), at(i), at(i + 1));
+            *point = b;
+            let (x, y) = (b.0 - a.0, b.1 - a.1);
+            let (u, v) = (c.0 - b.0, c.1 - b.1);
+            if x.abs().max(y.abs()).max(u.abs()).max(v.abs()) > 7 {
+                continue;
+            }
+            // 按 1:2:1 加权，两个方向上各自最多移动 3 个物理像素。
+            let adjust = |delta: i32| (delta + 2 * delta.signum()) / 4;
+            let (sx, sy) = (adjust(u - x), adjust(v - y));
+            if sx.abs().max(sy.abs()) > 3 {
+                continue;
+            }
+            if x * u + y * v < 0 && (sx != 0 || sy != 0) {
+                count += 1;
+                first = first.min(i);
+                end = i;
+            }
+            *point = (b.0 + sx, b.1 + sy);
+        }
+        // 单个拐角附近的来回不能解释成整段抖动。抖动增加的路程不计入长度下限。
+        let points = &points[..=last];
+        if count < 4
+            || end < first + 4
+            || path_length(points) < i64::from(GESTURE_MIN_LENGTH_PX) * FIXED
+        {
+            return None;
+        }
+        let filtered = GestureShape::from_polyline(points).ok()?;
+        if !filtered.turn_profile()?.is_simple() || full.original.similarity(&filtered) < 800 {
+            return None;
+        }
+        // 圆弧的内凹容易被抹去，限于原始开口跨过九成以上且回拉不超过 4 px 的笔迹。
+        if Bend::new(&filtered)?.chord_profile()?.ratio < 850
+            && (!small || !full.travel.iter().any(|&(gap, rest)| gap >= 12 * rest))
+        {
+            return None;
+        }
+        Some(filtered)
+    }
+
+    // 等距采样可能略过回拉的最远点。按原始跨度估算后，再核对实收坐标。
+    fn inner_motion_within(&self, inner: i32, pixels: i32) -> bool {
+        let (width, height) = self.dimensions();
+        if i64::from(inner) * i64::from(width.max(height)) > i64::from(pixels) * (2 * EXTENT) {
             return false;
         }
-        // inner 至少 120，走到这里时原始跨度至多 66 px。
+        // inner 至少 120，pixels 最大为 6，原始跨度至多 100 px。
         let (x, y) = self.origin;
         let (dx, dy) = (self.tip.0 - x, self.tip.1 - y);
         let chord = dx * dx + dy * dy;
-        let limit = LIMIT * dx.abs().max(dy.abs());
+        let limit = pixels * dx.abs().max(dy.abs());
         let points = &self.points[..self.len];
         let along = points
             .iter()
@@ -1501,6 +1590,7 @@ impl GestureTrace {
             | GestureCorrection::UnevenTip(_)
             | GestureCorrection::TiltedArc(_)
             | GestureCorrection::SmallJitter(_)
+            | GestureCorrection::Smoothed(_)
             | GestureCorrection::AlignedArc(_)
             | GestureCorrection::ShortFirst { .. }
             | GestureCorrection::ShortLast { .. } => None,

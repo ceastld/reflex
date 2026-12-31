@@ -442,6 +442,7 @@ impl Workspace {
             Some(GestureCorrection::UnevenTip(_)) => format!("{result}（已识别两边不等长的尖角）"),
             Some(GestureCorrection::TiltedArc(_)) => format!("{result}（已识别倾斜的弧线开口）"),
             Some(GestureCorrection::SmallJitter(_)) => format!("{result}（已忽略中途轻微抖动）"),
+            Some(GestureCorrection::Smoothed(_)) => format!("{result}（已减轻连续抖动的影响）"),
             Some(GestureCorrection::AlignedArc(_)) => format!("{result}（已对齐弧线两端）"),
             Some(GestureCorrection::ShortFirst { .. }) => format!("{result}（已识别较短的第一段）"),
             Some(GestureCorrection::ShortLast { .. }) => format!("{result}（已识别较短的第二段）"),
