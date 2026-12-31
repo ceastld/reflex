@@ -93,7 +93,7 @@ pub fn pointer_scene_context(point: (i32, i32)) -> (Option<String>, omnitrigger_
 
 #[path = "gesture_trail.rs"]
 mod gesture_trail;
-use gesture_trail::{GestureTrail, TrailEvent};
+use gesture_trail::GestureTrail;
 
 #[cfg(test)]
 #[path = "pointer_platform_tests.rs"]
@@ -780,8 +780,6 @@ struct ThreadState {
     screen_context_ready: bool,
     /// 首次加载手势绑定时创建；测试不创建窗口线程。
     gesture_trail: Option<GestureTrail>,
-    /// 正在显示轨迹的手势按键。
-    trail_button: Option<Button>,
 }
 
 impl ThreadState {
@@ -885,7 +883,6 @@ impl ThreadState {
             screens: Vec::new(),
             screen_context_ready: false,
             gesture_trail: None,
-            trail_button: None,
         }
     }
 
@@ -1821,6 +1818,11 @@ impl ThreadState {
         let Some(kind) = kind else {
             return self.finish_decision(movement, None, drag_press);
         };
+        // 抬起包也可能包含最后一段位移，甚至首次越过起步距离。
+        // 先记下本次移动，之后核心处理 Up 时会收走会话。
+        if matches!(kind, InputKind::Up(Button::Mouse(_))) {
+            self.sync_gesture_trail(false, None);
+        }
         // 包括同键重复。纯指针移动不会阻止复核键盘的残留状态。
         self.release_check = None;
         // 在更新按住集合之前判定，确保“单独按下”只看此前已经按住的键。
@@ -1945,35 +1947,16 @@ impl ThreadState {
     /// 按核心的手势会话同步轨迹浮层：只投递有界事件，不在 Hook 路径绘制。
     /// 只有结束手势的那次释放触发了动作或留下待选候选，才按“已匹配”收起。
     fn sync_gesture_trail(&mut self, triggered: bool, current: Option<InputKind>) {
-        let Some(trail) = self.gesture_trail.as_ref() else {
+        let Some(trail) = self.gesture_trail.as_mut() else {
             return;
         };
-        let session = self
-            .engine
-            .gesture_session()
-            .filter(|&(_, started)| started)
-            .map(|(button, _)| button);
-        match (self.trail_button, session) {
-            (None, Some(button)) => {
-                if let Some(origin) = self.engine.gesture_origin() {
-                    trail.send(TrailEvent::Begin { origin });
-                    if let Some(point) = self.pointer.load() {
-                        trail.send(TrailEvent::Point(point));
-                    }
-                    self.trail_button = Some(button);
-                }
+        if let Some((button, started)) = self.engine.gesture_session() {
+            if let (Some(origin), Some(point)) = (self.engine.gesture_origin(), self.pointer.load())
+            {
+                trail.observe(button, origin, point, started);
             }
-            (Some(_), Some(_)) => {
-                if let Some(point) = self.pointer.load() {
-                    trail.send(TrailEvent::Point(point));
-                }
-            }
-            (Some(button), None) => {
-                let matched = triggered && current == Some(InputKind::Up(button));
-                trail.send(TrailEvent::End { matched });
-                self.trail_button = None;
-            }
-            (None, None) => {}
+        } else {
+            trail.finish(triggered, current);
         }
     }
 

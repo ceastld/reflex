@@ -1,9 +1,10 @@
 //! 鼠标手势轨迹浮层：独立线程持有点击穿透的分层窗口并负责绘制。
 //!
-//! 输入 Hook 只把坐标放入有界队列；队列被占用或写满时丢弃轨迹点，不等待绘制线程。
+//! 输入 Hook 暂存起步点并投递有界事件。绘制中的普通移动只尝试加锁，繁忙时略过。
 //! 轨迹只用于显示，识别结果仍由核心状态机决定。
 // 测试构造 ThreadState 时不启动窗口线程，绘制线程代码只在生产路径使用。
 #![cfg_attr(test, allow(dead_code))]
+use omnitrigger_core::{Button, InputKind};
 use std::{
     collections::VecDeque,
     ffi::c_void,
@@ -42,9 +43,11 @@ use windows::{
 };
 
 const WAKE: u32 = WM_APP + 0x4b2;
-/// Hook 到绘制线程的事件上限；超出时丢弃轨迹点，开始与结束仍保留。
+/// Hook 到绘制线程的事件上限。拥塞时优先保留最新一笔的起点和终点。
 const QUEUE_LIMIT: usize = 1024;
-/// 单次手势保留的轨迹点上限；写满后隔点抽稀，形状不变而工作量有界。
+/// 只在手势尚未认领时暂存，普通点击不会向绘制线程投递任何事件。
+const START_POINTS: usize = 32;
+/// 单次手势保留的显示点上限。写满后隔点抽稀，识别仍使用核心的独立采样。
 const MAX_POINTS: usize = 2048;
 /// 位图边长上限，超出部分不显示。
 const MAX_EXTENT: i32 = 8192;
@@ -61,7 +64,7 @@ const OUTLINE: u32 = 0x10141a;
 pub(crate) enum TrailEvent {
     Begin { origin: (i32, i32) },
     Point((i32, i32)),
-    End { matched: bool },
+    End { matched: bool, point: (i32, i32) },
 }
 
 #[derive(Default)]
@@ -69,12 +72,22 @@ struct Shared {
     state: Mutex<State>,
 }
 
-#[derive(Default)]
 struct State {
     thread_id: u32,
     closed: bool,
     wake_posted: bool,
     queue: VecDeque<TrailEvent>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            thread_id: 0,
+            closed: false,
+            wake_posted: false,
+            queue: VecDeque::with_capacity(QUEUE_LIMIT),
+        }
+    }
 }
 
 impl Shared {
@@ -88,18 +101,15 @@ impl State {
         if self.closed {
             return;
         }
-        if matches!(event, TrailEvent::Point(_)) && self.queue.len() >= QUEUE_LIMIT {
+        if matches!(event, TrailEvent::Point(_)) && self.queue.len() >= QUEUE_LIMIT - 1 {
+            // 留出结束事件的位置，终点随结束事件一同送达。
             return;
         }
-        if !matches!(event, TrailEvent::Point(_)) && self.queue.len() >= QUEUE_LIMIT {
-            // 开始与结束不能丢失；挤掉最旧的轨迹点。
-            if let Some(index) = self
-                .queue
-                .iter()
-                .position(|queued| matches!(queued, TrailEvent::Point(_)))
-            {
-                self.queue.remove(index);
-            }
+        if matches!(event, TrailEvent::Begin { .. })
+            && self.queue.len() + START_POINTS + 1 > QUEUE_LIMIT
+        {
+            // 新轨迹会重置画布。队列拥塞时优先保留这次起笔及收笔。
+            self.queue.clear();
         }
         self.queue.push_back(event);
         if self.thread_id != 0 && !self.wake_posted {
@@ -110,14 +120,20 @@ impl State {
 }
 
 /// 绘制线程在首次创建时启动；销毁句柄只请求线程退出，不等待。
+#[derive(Default)]
 pub(crate) struct GestureTrail {
     shared: Arc<Shared>,
+    button: Option<Button>,
+    start: [(i32, i32); START_POINTS],
+    /// 当前有按压时，非零表示仍在等待认领，清零表示已经开始绘制。
+    len: usize,
+    tip: (i32, i32),
 }
 
 impl GestureTrail {
     pub(crate) fn new() -> Result<Self, String> {
-        let shared = Arc::new(Shared::default());
-        let worker_shared = Arc::clone(&shared);
+        let trail = Self::default();
+        let worker_shared = Arc::clone(&trail.shared);
         thread::Builder::new()
             .name("omnitrigger-gesture-trail".into())
             .spawn(move || {
@@ -128,19 +144,79 @@ impl GestureTrail {
                 state.queue.clear();
             })
             .map_err(|error| format!("无法启动手势轨迹线程：{error}"))?;
-        Ok(Self { shared })
+        Ok(trail)
     }
 
-    /// Hook 同步路径调用：轨迹点只尝试加锁，锁被占用时直接丢弃。
-    pub(crate) fn send(&self, event: TrailEvent) {
-        match event {
-            TrailEvent::Point(_) => {
-                if let Ok(mut state) = self.shared.state.try_lock() {
-                    state.push(event);
-                }
-            }
-            _ => self.shared.lock().push(event),
+    pub(super) fn observe(
+        &mut self,
+        button: Button,
+        origin: (i32, i32),
+        point: (i32, i32),
+        started: bool,
+    ) {
+        if self.button != Some(button) {
+            self.finish(false, None);
+            self.button = Some(button);
+            self.start[0] = origin;
+            self.len = 1;
+            self.tip = origin;
         }
+        if self.tip != point {
+            self.tip = point;
+            if self.len == 0 {
+                // 已在绘制时，移动仍只尝试加锁，不等待绘制线程。
+                if let Ok(mut state) = self.shared.state.try_lock() {
+                    state.push(TrailEvent::Point(point));
+                }
+                return;
+            }
+            if self.len == START_POINTS {
+                for i in 1..START_POINTS / 2 {
+                    self.start[i] = self.start[2 * i];
+                }
+                self.len = START_POINTS / 2;
+            }
+            self.start[self.len] = point;
+            self.len += 1;
+        }
+        if started && self.len > 0 {
+            self.begin();
+        }
+    }
+
+    fn begin(&mut self) {
+        let mut state = self.shared.lock();
+        state.push(TrailEvent::Begin {
+            origin: self.start[0],
+        });
+        for &point in &self.start[1..self.len] {
+            state.push(TrailEvent::Point(point));
+        }
+        self.len = 0;
+    }
+
+    pub(super) fn finish(&mut self, triggered: bool, current: Option<InputKind>) {
+        let Some(button) = self.button.take() else {
+            return;
+        };
+        let matched = triggered && current == Some(InputKind::Up(button));
+        if self.len > 0 {
+            // 小范围内画完的手势只在核心明确命中后显示，点击、超时和取消均不显示。
+            if !matched {
+                self.len = 0;
+                return;
+            }
+            self.begin();
+        }
+        self.shared.lock().push(TrailEvent::End {
+            matched,
+            point: self.tip,
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn events(&self) -> Vec<TrailEvent> {
+        self.shared.lock().queue.iter().copied().collect()
     }
 }
 
@@ -495,12 +571,13 @@ impl Worker {
                 self.dirty = true;
             }
             TrailEvent::Point(_) => {}
-            TrailEvent::End { matched } => {
+            TrailEvent::End { matched, point } => {
                 if !self.drawing {
                     return Ok(());
                 }
                 self.drawing = false;
                 self.dirty = false;
+                self.raster.push(point);
                 let color = if matched { ACTIVE } else { UNMATCHED };
                 if let Some(frame) = self.paint(color, 255)? {
                     self.fade = Some((Instant::now(), frame, color));
@@ -669,6 +746,8 @@ fn worker(shared: &Shared) -> Result<(), String> {
                 unsafe { PostThreadMessageW(state.thread_id, WAKE, WPARAM(0), LPARAM(0)) }.is_ok();
         }
     }
+    // 与生产端交换预分配队列，避免每次唤醒后由 Hook 重新分配。
+    let mut events = VecDeque::with_capacity(QUEUE_LIMIT);
     loop {
         let result = unsafe { GetMessageW(&mut message, None, 0, 0) }.0;
         if result == -1 {
@@ -678,13 +757,13 @@ fn worker(shared: &Shared) -> Result<(), String> {
             return Ok(());
         }
         let outcome = if message.message == WAKE {
-            let events = {
+            {
                 let mut state = shared.lock();
                 state.wake_posted = false;
-                std::mem::take(&mut state.queue)
-            };
+                std::mem::swap(&mut events, &mut state.queue);
+            }
             events
-                .into_iter()
+                .drain(..)
                 .try_for_each(|event| worker.apply(event))
                 .and_then(|()| worker.flush())
         } else if message.message == WM_TIMER && message.hwnd == worker.window.0 {
@@ -770,18 +849,48 @@ mod tests {
     }
 
     #[test]
+    fn crowded_start_keeps_origin_and_a_busy_queue_cannot_lose_the_release_point() {
+        let mut trail = GestureTrail::default();
+        let button = Button::Mouse(omnitrigger_core::MouseButton::Middle);
+        for i in 0..200 {
+            trail.observe(button, (0, 0), (i % 8, 0), false);
+        }
+        assert!(trail.events().is_empty());
+        trail.observe(button, (0, 0), (16, 0), true);
+        let shared = Arc::clone(&trail.shared);
+        let busy = shared.lock();
+        trail.observe(button, (0, 0), (16, 20), true);
+        drop(busy);
+        trail.finish(true, Some(InputKind::Up(button)));
+        let events = trail.events();
+        assert!(events.len() <= START_POINTS + 1);
+        assert_eq!(events[0], TrailEvent::Begin { origin: (0, 0) });
+        assert_eq!(
+            events.last(),
+            Some(&TrailEvent::End {
+                matched: true,
+                point: (16, 20)
+            })
+        );
+    }
+
+    #[test]
     fn queue_keeps_begin_and_end_when_points_overflow() {
         let mut state = State::default();
         state.push(TrailEvent::Begin { origin: (0, 0) });
         for index in 0..(QUEUE_LIMIT as i32 * 2) {
             state.push(TrailEvent::Point((index, 0)));
         }
-        state.push(TrailEvent::End { matched: true });
+        let end = TrailEvent::End {
+            matched: true,
+            point: (3000, 0),
+        };
+        state.push(end);
         assert_eq!(state.queue.len(), QUEUE_LIMIT);
         assert_eq!(
             state.queue.front(),
             Some(&TrailEvent::Begin { origin: (0, 0) })
         );
-        assert_eq!(state.queue.back(), Some(&TrailEvent::End { matched: true }));
+        assert_eq!(state.queue.back(), Some(&end));
     }
 }

@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-/// 从按下点位移达到此距离（物理像素）后进入手势，不再回放原按压。
+/// 从按下点位移达到此距离（物理像素）后立即认领手势。紧凑弧线只在松开时复核。
 pub const GESTURE_START_PX: u32 = 12;
 /// 按下后严格小于此时长内未达到起始位移时，放弃手势并交还原按压。
 pub const GESTURE_START_MS: u32 = 500;
@@ -223,6 +223,20 @@ impl GestureShape {
     /// 对一次实际绘制的评分，额外允许手写时的宽高和倾斜变化。
     pub fn match_score(&self, drawn: &Self) -> u16 {
         self.compare_stroke(drawn).unwrap_or(0)
+    }
+
+    /// 未越过起步半径时，不能只靠拉伸或倾斜补偿取代点击。
+    pub(crate) fn matches_compact_arc(&self, drawn: &Self) -> bool {
+        if self.similarity(drawn) < GESTURE_ACCEPT + GESTURE_CLOSE_MARGIN {
+            return false;
+        }
+        let (Some(template), Some(arc)) = (Bend::new(self), Bend::new(drawn)) else {
+            return false;
+        };
+        template.same_open_arc(&arc)
+            && arc
+                .chord_profile()
+                .is_some_and(|profile| profile.ratio <= 750 && profile.single_peak().is_some())
     }
 
     /// 返回与运行时相同的评分，保留因形状差异被判零的原因。
@@ -494,14 +508,7 @@ impl<'a> Bend<'a> {
         if !(540..=750).contains(&profile.ratio) {
             return None;
         }
-        // 到首尾连线的距离应先增后减。
-        let h = profile.heights;
-        let pivot = h.iter().position(|&v| v == 1000)?;
-        if largest_drop(h[..pivot].iter().copied()) > 70
-            || largest_drop(h[pivot + 1..].iter().rev().copied()) > 70
-        {
-            return None;
-        }
+        let pivot = profile.single_peak()?;
         let points = self
             .original
             .points
@@ -802,6 +809,17 @@ struct ChordProfile {
     ratio: i32,
 }
 
+impl ChordProfile {
+    /// 到首尾连线的距离先增后减，容许峰高 7% 以内的抖动。
+    fn single_peak(&self) -> Option<usize> {
+        let h = &self.heights;
+        let pivot = h.iter().position(|&v| v == 1000)?;
+        (largest_drop(h[..pivot].iter().copied()) <= 70
+            && largest_drop(h[pivot + 1..].iter().rev().copied()) <= 70)
+            .then_some(pivot)
+    }
+}
+
 fn clamp_delta(value: i64) -> i64 {
     value.clamp(-DELTA_LIMIT, DELTA_LIMIT)
 }
@@ -1006,6 +1024,27 @@ impl GestureTrace {
     /// 是否曾离开按下点达到 [`GESTURE_START_PX`]。
     pub fn started(&self) -> bool {
         self.started
+    }
+
+    /// 弧线两端都可能靠近按下点。只在松开时核对整笔跨度，不提前抢走点击。
+    pub(crate) fn compact_candidate(&self) -> Option<GestureShape> {
+        if self.started || self.len < 4 || self.spacing != TRACE_SPACING_PX {
+            return None;
+        }
+        let (mut left, mut top) = self.origin;
+        let (mut right, mut bottom) = self.origin;
+        for &(x, y) in self.points[..self.len].iter().chain([&self.tip]) {
+            left = left.min(x);
+            right = right.max(x);
+            top = top.min(y);
+            bottom = bottom.max(y);
+        }
+        let width = left.abs_diff(right);
+        let height = top.abs_diff(bottom);
+        if width.max(height) < GESTURE_START_PX || width.min(height) < GESTURE_START_PX / 2 {
+            return None;
+        }
+        self.shape().ok()
     }
 
     pub fn push(&mut self, position: (i32, i32)) {

@@ -75,6 +75,144 @@ fn check_with_templates(templates: [GestureShape; 3], points: &[(i32, i32)], exp
 }
 
 #[test]
+fn compact_c_triggers_once_on_release_inside_the_start_radius() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    let mut engine = middle_engine(templates);
+    let up = compact_release(&mut engine, COMPACT_C, 70);
+    assert!(up.consume && up.replay.is_empty());
+    assert_eq!(up.triggered, [1]);
+
+    // 截止前一刻仍可命中，前缀的按下和释放也不能漏给应用。
+    let activation = Activation::Gesture {
+        button: MIDDLE,
+        shape: templates[0],
+    };
+    let mut engine = Engine::new(vec![spec(1, &[CAPS], activation)]).unwrap();
+    let down = input(&mut engine, InputKind::Down(CAPS), 0);
+    assert!(down.consume && down.replay.is_empty());
+    let deadline = u64::from(GESTURE_START_MS);
+    let up = compact_release(&mut engine, COMPACT_C, deadline - 1);
+    assert!(up.consume && up.replay.is_empty());
+    assert_eq!(up.triggered, [1]);
+    let caps = input(&mut engine, InputKind::Up(CAPS), deadline + 1);
+    assert!(caps.consume && caps.replay.is_empty() && caps.triggered.is_empty());
+}
+
+#[test]
+fn compact_c_does_not_claim_a_click_on_a_tie_or_a_blocked_action() {
+    let [copy, wide, paste] =
+        [COPY, WIDE_COPY_WITH_TAIL, PASTE].map(|p| GestureShape::from_polyline(p).unwrap());
+    let sample = GestureShape::from_polyline(COMPACT_C).unwrap();
+    assert!(copy.matches_compact_arc(&sample));
+    assert!(wide.match_score(&sample) >= GESTURE_ACCEPT);
+    assert!(!wide.matches_compact_arc(&sample));
+    assert!(
+        copy.match_score(&sample)
+            .abs_diff(wide.match_score(&sample))
+            <= GESTURE_CLOSE_MARGIN
+    );
+
+    let gesture = |id, shape| {
+        spec(
+            id,
+            &[],
+            Activation::Gesture {
+                button: MIDDLE,
+                shape,
+            },
+        )
+    };
+    let guarded = |shape, process| {
+        let mut unavailable = gesture(3, shape);
+        unavailable.process_scope.allow.push("Chrome.EXE".into());
+        let mut engine = Engine::new(vec![]).unwrap();
+        engine
+            .replace_with_fallback_policy(
+                vec![gesture(1, copy), gesture(2, paste)],
+                ExcludedApplications::default(),
+                FallbackPolicy {
+                    unavailable: vec![unavailable],
+                    protected: [1].into(),
+                },
+            )
+            .unwrap();
+        engine.set_foreground_process(Some(process)).unwrap();
+        engine
+    };
+    assert!(!copy.same_template(&sample));
+    for mut engine in [
+        middle_engine([copy, wide]),
+        middle_engine([wide]),
+        guarded(copy, "chrome"),
+        guarded(sample, "chrome"),
+    ] {
+        let up = compact_release(&mut engine, COMPACT_C, 70);
+        assert!(up.consume && up.triggered.is_empty());
+        assert_eq!(up.replay, [InputKind::Down(MIDDLE), InputKind::Up(MIDDLE)]);
+    }
+    let up = compact_release(&mut guarded(sample, "editor"), COMPACT_C, 70);
+    assert!(up.consume && up.replay.is_empty());
+    assert_eq!(up.triggered, [1]);
+}
+
+#[test]
+fn compact_motion_preserves_click_replay_on_a_miss_jitter_or_timeout() {
+    let [copy, paste, back] =
+        [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    let jitter = &[(0, 0), (8, 0), (0, 0), (8, 0), (0, 0)];
+    for (mut engine, points) in [
+        (middle_engine([paste, back]), COMPACT_C),
+        (middle_engine([copy, paste, back]), jitter),
+    ] {
+        let up = compact_release(&mut engine, points, 70);
+        assert!(up.consume && up.triggered.is_empty());
+        assert_eq!(up.replay, [InputKind::Down(MIDDLE), InputKind::Up(MIDDLE)]);
+    }
+
+    // 恰好到期，先回放按下，再放行真实抬起。
+    let mut engine = middle_engine([copy]);
+    let up = compact_release(&mut engine, COMPACT_C, u64::from(GESTURE_START_MS));
+    assert!(!up.consume && up.triggered.is_empty());
+    assert_eq!(up.replay, [InputKind::Down(MIDDLE)]);
+}
+
+// 折线长约 32.8 px，离起点最远约 11.2 px。按原始包送入，不补插值。
+const COMPACT_C: &[(i32, i32)] = &[
+    (10, 4),
+    (7, 0),
+    (3, 0),
+    (0, 4),
+    (0, 9),
+    (4, 13),
+    (9, 13),
+    (12, 12),
+];
+
+fn compact_release(engine: &mut Engine, points: &[(i32, i32)], at: u64) -> Decision {
+    let mut trace = GestureTrace::new(points[0]);
+    engine.pointer_moved(points[0], 0);
+    let down = input(engine, InputKind::Down(MIDDLE), 0);
+    assert!(down.consume && down.triggered.is_empty() && down.replay.is_empty());
+    for (i, &point) in points.iter().enumerate().skip(1) {
+        trace.push(point);
+        assert_eq!(
+            engine.pointer_moved(point, i as u64 * 10),
+            Decision::default()
+        );
+    }
+    assert!(!trace.started() && trace.shape().is_ok());
+    assert_eq!(engine.gesture_session(), Some((MIDDLE, false)));
+    let up = input(engine, InputKind::Up(MIDDLE), at);
+    assert_eq!(engine.gesture_session(), None);
+    assert_eq!(engine.take_gesture_choice(), None);
+    assert_eq!(
+        input(engine, InputKind::Up(MIDDLE), at + 1),
+        Decision::default()
+    );
+    up
+}
+
+#[test]
 fn short_corner_survives_dense_and_sparse_packets_without_lowering_minimum_length() {
     let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
     // 直接送入原始点，不补插值。拐点距离上一个采样点仅 2 px，最后一点来自松手。

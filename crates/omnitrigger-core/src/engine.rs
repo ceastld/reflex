@@ -870,16 +870,7 @@ impl Engine {
             && let Some(correction) = trace.correction_for(&drawn)
         {
             let retry = self.recognize_shape(gesture, |template| correction.score(template));
-            // 仅复核即将派发的回退编号。按下时未生效的专属规则、其他普通动作不受影响。
-            let blocked = |id| {
-                self.guards.blocks_retry(id, |i, spec| {
-                    let Activation::Gesture { shape, .. } = spec.activation else {
-                        return false;
-                    };
-                    gesture.retry_guards.contains(i)
-                        && shape.match_score(&drawn) >= crate::GESTURE_ACCEPT
-                })
-            };
+            let blocked = |id| self.blocks_gesture_retry(gesture, &drawn, id);
             let denied = match &retry {
                 Recognition::One(id) => blocked(*id),
                 Recognition::Choice(choice) => choice.candidates().any(|(id, _)| blocked(id)),
@@ -891,6 +882,37 @@ impl Engine {
             return retry;
         }
         result
+    }
+
+    // 仅复核即将派发的回退编号。按下时未生效的专属规则、其他普通动作不受影响。
+    fn blocks_gesture_retry(
+        &self,
+        gesture: &GestureSession,
+        drawn: &crate::GestureShape,
+        id: u64,
+    ) -> bool {
+        self.guards.blocks_retry(id, |i, spec| {
+            let Activation::Gesture { shape, .. } = spec.activation else {
+                return false;
+            };
+            gesture.retry_guards.contains(i) && shape.match_score(drawn) >= crate::GESTURE_ACCEPT
+        })
+    }
+
+    // 先按完整规则排除受限、歧义或未匹配的候选。不能预先筛掉弱候选再宣称唯一命中。
+    fn recognize_compact_arc(&self, gesture: &GestureSession) -> Option<u64> {
+        let drawn = gesture.tracker.as_ref()?.compact_candidate()?;
+        let Recognition::One(id) =
+            self.recognize_shape(gesture, |template| template.match_score(&drawn))
+        else {
+            return None;
+        };
+        let binding = self.bindings.iter().find(|b| b.id == id)?;
+        let Activation::Gesture { shape, .. } = binding.activation else {
+            return None;
+        };
+        (shape.matches_compact_arc(&drawn) && !self.blocks_gesture_retry(gesture, &drawn, id))
+            .then_some(id)
     }
 
     fn recognize_shape(
@@ -1417,7 +1439,14 @@ impl Engine {
                     Recognition::None | Recognition::Blocked => None,
                 }
             }
-            Some(gesture) if gesture.button == button => None,
+            Some(gesture) if gesture.button == button => {
+                let matched = self.recognize_compact_arc(&gesture);
+                if matched.is_some() {
+                    // 在移除 pressed 记录之前认领整组按压，避免触发动作后再补发原点击。
+                    self.commit_pending();
+                }
+                matched
+            }
             Some(gesture) => {
                 // 其他按键释放：未认领的会话按原回退路径处理，已认领的会话放弃识别。
                 self.gesture = Some(gesture);
