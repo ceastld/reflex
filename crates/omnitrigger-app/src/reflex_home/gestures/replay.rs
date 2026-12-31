@@ -1,6 +1,7 @@
 //! 仅用当前练习中最近的几笔验证一条新增画法，不监听日常输入。
 use super::practice::{Outcome, Round};
 use super::*;
+use omnitrigger_core::GestureMismatch;
 use std::collections::VecDeque;
 
 const WINDOW: usize = 12;
@@ -94,6 +95,7 @@ impl Round {
     fn plausible(&self, drawn: GestureShape, live: &[Binding]) -> bool {
         let mut target = 0;
         let mut other = 0;
+        let mut turn_mismatch = 0;
         for item in live {
             let Some(template) = shape(item) else {
                 continue;
@@ -104,17 +106,27 @@ impl Round {
                 }
                 continue;
             }
-            let score = template.match_score(&drawn);
             if self.accepts(item) {
                 if template.same_template(&drawn.reversed()) {
                     return false;
                 }
-                target = target.max(score);
+                // 和试画提示一样，形状被否决时仅用逐点相似度选择参考画法。
+                // 最像的画法明确指出折返不符，不能借另一条同快捷键画法的近似分推荐。
+                match template.compare_stroke(&drawn) {
+                    Ok(score) => target = target.max(score),
+                    Err(GestureMismatch::ExtraTurn | GestureMismatch::MissingTurn) => {
+                        turn_mismatch = turn_mismatch.max(template.similarity(&drawn));
+                    }
+                    Err(_) => {}
+                }
             } else {
-                other = other.max(score);
+                other = other.max(template.match_score(&drawn));
             }
         }
-        advice::near(target) && target < GESTURE_ACCEPT && target > other + GESTURE_CLOSE_MARGIN
+        advice::near(target)
+            && target < GESTURE_ACCEPT
+            && target > other + GESTURE_CLOSE_MARGIN
+            && turn_mismatch < target
     }
 
     fn suggest(&self, live: &[Binding]) -> Option<Suggestion> {
@@ -289,6 +301,57 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_weaker_shortcut_alias_cannot_teach_an_extra_or_missing_turn() {
+        use super::super::tests::{draft, gesture};
+        let binding = |points: &[(i32, i32)]| {
+            let mut item = gesture("middle", 1000);
+            item["activation"]["value"]["shape"] = json!(points);
+            item["action"]["keys"] = json!([162, 86]);
+            item
+        };
+        let suggest = |live: &[Binding], target: &Binding, drawn| {
+            let mut round = Round::new(target.clone());
+            let mut pad = GestureDraft::default();
+            pad.load(Some(drawn));
+            for _ in 0..2 {
+                round.remember(&pad, Outcome::Miss, true, live);
+            }
+            round.replay.suggestion
+        };
+        let v = &[(0, 0), (50, 100), (100, 0)][..];
+        let w = &[(0, 0), (25, 100), (50, 70), (75, 100), (100, 0)][..];
+        for (reference, drawn, x, reason) in [
+            (v, w, 15, GestureMismatch::ExtraTurn),
+            (w, v, 4, GestureMismatch::MissingTurn),
+        ] {
+            let near = [(0, 0), (x, 100), (100, 0)];
+            let preview = draft(vec![binding(reference), binding(&near)]);
+            let live = &preview.next;
+            let target = |i: usize| preview.after(preview.ids[i]).unwrap();
+            let reference = shape(target(0)).unwrap();
+            let drawn = GestureShape::from_polyline(drawn).unwrap();
+            assert_eq!(reference.compare_stroke(&drawn), Err(reason));
+            let score = shape(target(1)).unwrap().match_score(&drawn);
+            assert!(advice::near(score) && score < GESTURE_ACCEPT);
+            assert!(reference.similarity(&drawn) > score + GESTURE_CLOSE_MARGIN);
+            let feedback = advice::miss(templates(None, live), &drawn);
+            assert_eq!(feedback.reference, Some(reference));
+            for i in 0..2 {
+                assert!(suggest(live, target(i), drawn).is_none());
+            }
+        }
+
+        // 只是尖点偏得较远的 V 仍可由两次漏判产生建议。
+        let preview = draft(vec![binding(v), binding(&[(0, 0), (15, 100), (100, 0)])]);
+        let target = preview.after(preview.ids[0]).unwrap();
+        let offset = GestureShape::from_polyline(&[(0, 0), (96, 100), (100, 0)]).unwrap();
+        assert_eq!(
+            suggest(&preview.next, target, offset).unwrap().drawn,
+            offset
+        );
+    }
 
     #[test]
     fn adding_an_alias_can_prevent_a_compact_arc_from_starting() {

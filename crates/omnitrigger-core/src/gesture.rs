@@ -217,7 +217,10 @@ impl GestureShape {
     pub fn same_template(&self, other: &Self) -> bool {
         let direct = self.similarity(other);
         direct >= GESTURE_DUPLICATE
-            && self.score_with_similarity(other, direct).unwrap_or(0) >= GESTURE_DUPLICATE
+            && self
+                .score_with_similarity(other, direct, false)
+                .unwrap_or(0)
+                >= GESTURE_DUPLICATE
     }
 
     /// 对一次实际绘制的评分，额外允许手写时的宽高和倾斜变化。
@@ -241,7 +244,7 @@ impl GestureShape {
     /// 返回与运行时相同的评分，保留因形状差异被判零的原因。
     /// 得分仍需与 [`GESTURE_ACCEPT`] 比较。
     pub fn compare_stroke(&self, drawn: &Self) -> Result<u16, GestureMismatch> {
-        self.score_with_similarity(drawn, self.similarity(drawn))
+        self.score_with_similarity(drawn, self.similarity(drawn), false)
     }
 
     /// 松手后复核偏移时只和有明确转折的模板比较，避免把短折线改派给直线。
@@ -252,7 +255,12 @@ impl GestureShape {
         self.match_score(variant)
     }
 
-    fn score_with_similarity(&self, drawn: &Self, direct: u16) -> Result<u16, GestureMismatch> {
+    fn score_with_similarity(
+        &self,
+        drawn: &Self,
+        direct: u16,
+        small_jitter: bool,
+    ) -> Result<u16, GestureMismatch> {
         if !(100..1000).contains(&direct) {
             return Ok(direct);
         }
@@ -261,10 +269,10 @@ impl GestureShape {
         if score >= GESTURE_ACCEPT
             && let (Some(a), Some(b)) = (self.turn_profile(), drawn.turn_profile())
         {
-            if a.has_extra_turn(&b) {
+            if a.has_extra_turn(&b) || a.has_inner_turn(&b) {
                 return Err(GestureMismatch::MissingTurn);
             }
-            if b.has_extra_turn(&a) {
+            if b.has_extra_turn(&a) || (!small_jitter && b.has_inner_turn(&a)) {
                 return Err(GestureMismatch::ExtraTurn);
             }
         }
@@ -346,6 +354,23 @@ impl GestureShape {
         let heights = offsets.map(|offset| offset * peak.signum());
         let before = largest_drop(heights[..pivot].iter().copied());
         let after = largest_drop(heights[pivot + 1..].iter().rev().copied());
+        // 单独检查中段。两端各留四个采样点，避免把按下或松手的小偏移当作第二个转折。
+        const EDGE: usize = 4;
+        let inward = largest_drop(heights[..pivot].iter().skip(EDGE).map(|h| (*h).max(0)));
+        let outward = largest_drop(
+            heights[pivot + 1..]
+                .iter()
+                .rev()
+                .skip(EDGE)
+                .map(|h| (*h).max(0)),
+        );
+        // 沿弦的进度只算两端之间的部分。C 可能先越过起点或绕过终点再收笔。
+        let chord = dx * dx + dy * dy;
+        let backward = largest_drop(
+            self.points[EDGE..GESTURE_SHAPE_POINTS - EDGE]
+                .iter()
+                .map(|&(p, q)| (i32::from(p - x) * dx + i32::from(q - y) * dy).clamp(0, chord)),
+        );
         let mut width = 0;
         let mut height = 0;
         let along = largest_drop(self.points.iter().map(|&(p, q)| {
@@ -356,6 +381,7 @@ impl GestureShape {
         Some(TurnProfile {
             peak: peak / span,
             across: before.max(after) / span,
+            inner: inward.max(outward).max(backward) / span,
             along: along / span,
             crosses_both: dx.abs() * 5 >= width * 8 && dy.abs() * 5 >= height * 8,
         })
@@ -403,11 +429,26 @@ fn largest_drop(values: impl Iterator<Item = i32>) -> i32 {
 struct TurnProfile {
     peak: i32,
     across: i32,
+    inner: i32,
     along: i32,
     crosses_both: bool,
 }
 
 impl TurnProfile {
+    fn inner_turn(&self) -> bool {
+        // 回拉至少占归一化长边的 6%，并达到主拐点高度的十二分之一。
+        self.inner >= 120 && 12 * self.inner >= self.peak.abs()
+    }
+
+    // 另一笔也有明显回拉时保留原评分，允许同种多折手势有手写偏差。
+    fn has_inner_turn(&self, simple: &Self) -> bool {
+        simple.across <= 100 && simple.inner <= 100 && self.inner_turn()
+    }
+
+    fn secondary_peak(&self) -> bool {
+        self.across >= 160 && 5 * self.across >= self.peak.abs()
+    }
+
     fn has_extra_turn(&self, simple: &Self) -> bool {
         // 只分开一笔明显折返、另一笔平顺的情况，保留两条多折轨迹之间的容差。
         const SMALL: i32 = 100;
@@ -415,11 +456,10 @@ impl TurnProfile {
             return false;
         }
         // 横向折返须达到主拐点高度的两成。折到弦的另一侧成为主峰时也算。
-        let secondary = self.across >= 160 && 5 * self.across >= self.peak.abs();
         let flipped = self.across > SMALL && self.peak.signum() != simple.peak.signum();
         // 先左后上等沿两轴都跨过八成的手势，还要检查沿弦后退的第三段。
         let retraced = simple.crosses_both && simple.along <= SMALL && self.along >= 250;
-        secondary || flipped || retraced
+        self.secondary_peak() || flipped || retraced
     }
 }
 
@@ -943,6 +983,7 @@ pub enum GestureCorrection {
     UnevenTip(GestureShape),
     AlignedArc(GestureShape),
     TiltedArc(GestureShape),
+    SmallJitter(GestureShape),
     ShortFirst {
         drawn: GestureShape,
         directions: [GestureDirection; 2],
@@ -957,6 +998,9 @@ impl GestureCorrection {
     pub fn score(&self, template: &GestureShape) -> u16 {
         match self {
             Self::Start(shape) | Self::Release(shape) => template.release_score(shape),
+            Self::SmallJitter(drawn) => template
+                .score_with_similarity(drawn, template.similarity(drawn), true)
+                .unwrap_or(0),
             Self::TiltedArc(drawn) => {
                 let (Some(a), Some(b)) = (Bend::new(template), Bend::new(drawn)) else {
                     return 0;
@@ -1161,6 +1205,14 @@ impl GestureTrace {
         if self.started || self.len < 4 || self.spacing != TRACE_SPACING_PX {
             return None;
         }
+        let (width, height) = self.dimensions();
+        if width.max(height) < GESTURE_START_PX || width.min(height) < GESTURE_START_PX / 2 {
+            return None;
+        }
+        self.shape().ok()
+    }
+
+    fn dimensions(&self) -> (u32, u32) {
         let (mut left, mut top) = self.origin;
         let (mut right, mut bottom) = self.origin;
         for &(x, y) in self.points[..self.len].iter().chain([&self.tip]) {
@@ -1169,12 +1221,7 @@ impl GestureTrace {
             top = top.min(y);
             bottom = bottom.max(y);
         }
-        let width = left.abs_diff(right);
-        let height = top.abs_diff(bottom);
-        if width.max(height) < GESTURE_START_PX || width.min(height) < GESTURE_START_PX / 2 {
-            return None;
-        }
-        self.shape().ok()
+        (left.abs_diff(right), top.abs_diff(bottom))
     }
 
     pub fn push(&mut self, position: (i32, i32)) {
@@ -1284,9 +1331,30 @@ impl GestureTrace {
         if bend.as_ref().is_some_and(|b| b.nearly_closed()) {
             return None;
         }
-        self.release_candidate()
-            .map(GestureCorrection::Release)
-            .or_else(|| self.start_variant().map(GestureCorrection::Start))
+        let endpoint = || {
+            self.release_candidate()
+                .map(GestureCorrection::Release)
+                .or_else(|| self.start_variant().map(GestureCorrection::Start))
+        };
+        // 先核对原始跨度。小手势里的轻微抖动会随整笔一起放大，优先保留完整笔迹。
+        // 只放宽中段检查。明确回拉不能通过对齐弧线或去掉首尾变成另一种手势。
+        if let Some(profile) = full.turn_profile()
+            && profile.inner_turn()
+        {
+            let small = self.small_inner_motion(profile.inner);
+            // 原本就存在第二个峰时，放宽中段检查也无法命中，保留起笔和收笔复核。
+            if small && !profile.secondary_peak() {
+                return Some(GestureCorrection::SmallJitter(*full));
+            }
+            // 已绑定折返手势时，允许只修正端点，不能抹掉中间的折返。
+            return endpoint().filter(|candidate| match candidate {
+                GestureCorrection::Release(variant) | GestureCorrection::Start(variant) => {
+                    small || variant.turn_profile().is_some_and(|p| p.inner_turn())
+                }
+                _ => false,
+            });
+        }
+        endpoint()
             .or_else(|| {
                 let bend = bend?;
                 // 等距采样的前四成就完成第一段，转角可能远早于模板。
@@ -1318,6 +1386,39 @@ impl GestureTrace {
                         directions,
                     })
             })
+    }
+
+    // 等距采样可能略过回拉的最远点。按原始跨度估算后，再核对实收坐标。
+    fn small_inner_motion(&self, inner: i32) -> bool {
+        const LIMIT: i32 = 4;
+        let (width, height) = self.dimensions();
+        if i64::from(inner) * i64::from(width.max(height)) > i64::from(LIMIT) * (2 * EXTENT) {
+            return false;
+        }
+        // inner 至少 120，走到这里时原始跨度至多 66 px。
+        let (x, y) = self.origin;
+        let (dx, dy) = (self.tip.0 - x, self.tip.1 - y);
+        let chord = dx * dx + dy * dy;
+        let limit = LIMIT * dx.abs().max(dy.abs());
+        let points = &self.points[..self.len];
+        let along = points
+            .iter()
+            .map(|&(u, v)| ((u - x) * dx + (v - y) * dy).clamp(0, chord));
+        if largest_drop(along) > limit {
+            return false;
+        }
+        let offset = |&(u, v): &(i32, i32)| (u - x) * dy - (v - y) * dx;
+        let Some((pivot, peak)) = points
+            .iter()
+            .map(offset)
+            .enumerate()
+            .max_by_key(|(_, h)| h.abs())
+        else {
+            return false;
+        };
+        let height = |p| (offset(p) * peak.signum()).max(0);
+        largest_drop(points[..pivot].iter().map(height)) <= limit
+            && largest_drop(points[pivot + 1..].iter().rev().map(height)) <= limit
     }
 
     // 等距重采样可能跨过短折返。沿 V 的主轴检查实收点，保留一个采样间隔以内的抖动。
@@ -1399,6 +1500,7 @@ impl GestureTrace {
             | GestureCorrection::OffCenter(_)
             | GestureCorrection::UnevenTip(_)
             | GestureCorrection::TiltedArc(_)
+            | GestureCorrection::SmallJitter(_)
             | GestureCorrection::AlignedArc(_)
             | GestureCorrection::ShortFirst { .. }
             | GestureCorrection::ShortLast { .. } => None,

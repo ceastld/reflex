@@ -429,6 +429,20 @@ fn isolated_gesture_review() {
                         assert!(v.practice_suggestion().is_none());
                     }
                     check_round(v, paste_id, 7, 7);
+                    for _ in 0..2 {
+                        draw_review_stroke(
+                            v,
+                            &[[0, 0], [40, 80], [26, 80], [50, 100], [100, 0]],
+                            cx,
+                        );
+                        assert!(v.practice_matches().is_empty());
+                        check_round_feedback(v, "多了折返");
+                        assert!(v.practice_suggestion().is_none());
+                    }
+                    check_round(v, paste_id, 7, 9);
+                    draw_review_stroke(v, &[[0, 0], [8, 16], [5, 16], [10, 20], [20, 0]], cx);
+                    check_round_feedback(v, "已忽略中途轻微抖动");
+                    check_round(v, paste_id, 8, 10);
                     let back = preview.ids[2];
                     v.set_practice_target(Some(back), cx);
                     for height in [24, 32] {
@@ -476,6 +490,23 @@ fn isolated_gesture_review() {
                     assert_eq!(v.practice_matches(), [(copy, GESTURE_ACCEPT)]);
                     check_round_feedback(v, "倾斜的弧线开口");
                     check_round(v, copy, 3, 3);
+                    draw_review_stroke(
+                        v,
+                        &[
+                            [75, 0],
+                            [20, 0],
+                            [0, 30],
+                            [0, 50],
+                            [0, 30],
+                            [0, 70],
+                            [20, 100],
+                            [75, 100],
+                        ],
+                        cx,
+                    );
+                    assert!(v.practice_matches().is_empty());
+                    check_round_feedback(v, "多了折返");
+                    check_round(v, copy, 3, 4);
                     assert!(v.practice_suggestion().is_none());
                     assert!(v.home.draft.is_none() && !pending.exists());
                     check_compact_practice(v, copy, cx);
