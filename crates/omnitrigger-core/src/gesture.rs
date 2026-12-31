@@ -228,6 +228,34 @@ impl GestureShape {
         self.compare_stroke(drawn).unwrap_or(0)
     }
 
+    fn matches_smoothed(&self, filtered: &Self) -> bool {
+        // 降噪不靠宽高补偿凑分，且只复核简单手势。
+        let direct = self.similarity(filtered);
+        if direct < 750 || !self.turn_profile().is_some_and(|p| p.is_simple()) {
+            return false;
+        }
+        let (Some(a), Some(b)) = (Bend::new(self), Bend::new(filtered)) else {
+            return false;
+        };
+        let (Some(saved), Some(drawn)) = (a.chord_profile(), b.chord_profile()) else {
+            return false;
+        };
+        if saved.ratio.abs_diff(drawn.ratio) > 120 {
+            return false;
+        }
+        // 平滑会削掉尖端。V 或直角与首尾连线围成的三角形至多占外包框一半，
+        // 仅在面积接近且仍是尖角时允许多一点偏差，避免把圆底也放宽。
+        let narrow = saved.ratio >= 900
+            && drawn.ratio >= 850
+            && b.area.abs() <= 500
+            && a.area.abs_diff(b.area) <= 120;
+        let close = direct >= 800 && (saved.ratio < 900 || drawn.ratio >= 900);
+        (close || narrow)
+            && self
+                .score_with_similarity(filtered, direct, false)
+                .is_ok_and(|score| score >= GESTURE_ACCEPT)
+    }
+
     /// 检查未越过起步半径的小弧线是否与模板同向且足够相似。
     /// 只在 [`GestureTrace::compact_candidate`] 返回整笔且完整匹配只有一个候选时使用。
     /// 不能只靠拉伸或倾斜补偿取代点击。
@@ -307,12 +335,6 @@ impl GestureShape {
         if direct < LIMIT && area_diff <= 250 && a.same_travel(&b) {
             score = direct.max(a.scaled_score(&b, direct, area_diff).min(LIMIT));
         }
-        // 窄 U 和窄 V 的逐点距离可能小到超过判重线。高分也须核实转弯形状。
-        if score >= GESTURE_ACCEPT
-            && let Some(reason) = a.tip_mismatch(&b)
-        {
-            return Err(reason);
-        }
         // 仅对仍未命中、整体轮廓有一定相似度的轨迹复核。
         if score < GESTURE_ACCEPT && direct >= 300 {
             score = score.max(a.chord_score(&b, direct));
@@ -321,6 +343,12 @@ impl GestureShape {
                 let limit = GESTURE_ACCEPT + GESTURE_CLOSE_MARGIN / 2;
                 score = score.max(a.scaled_score(&b, direct, area_diff).min(limit));
             }
+        }
+        // 窄 U 和窄 V 的逐点相似度可能超过判重线。补偿后才达标的也要核实转角。
+        if score >= GESTURE_ACCEPT
+            && let Some(reason) = a.tip_mismatch(&b)
+        {
+            return Err(reason);
         }
         Ok(score)
     }
@@ -773,11 +801,22 @@ impl<'a> Bend<'a> {
         if !(0..2).any(|axis| returns(self, axis) && returns(other, axis)) {
             return None;
         }
-        // 只分开明显的圆弧与尖角，给手写的小圆角留出中间带。
-        match (self.chord_profile()?.ratio, other.chord_profile()?.ratio) {
-            (900.., ..=700) => Some(GestureMismatch::TooRound),
-            (..=700, 900..) => Some(GestureMismatch::TooSharp),
-            _ => None,
+        // 小 U 底部的一次抖动能抬高峰值。此时只在封闭面积仍占外包框
+        // 至少 65% 且只有一个峰时认作宽底。多峰的 W 仍交给折返检查。
+        let round = |bend: &Self, profile: &ChordProfile| {
+            profile.ratio <= 700
+                || (profile.ratio <= 750
+                    && bend.area.abs() >= 650
+                    && profile.single_peak().is_some())
+        };
+        let a = self.chord_profile()?;
+        let b = other.chord_profile()?;
+        if a.ratio >= 900 && round(other, &b) {
+            Some(GestureMismatch::TooRound)
+        } else if b.ratio >= 900 && round(self, &a) {
+            Some(GestureMismatch::TooSharp)
+        } else {
+            None
         }
     }
 
@@ -1007,15 +1046,7 @@ impl GestureCorrection {
                 .score_with_similarity(drawn, template.similarity(drawn), true)
                 .unwrap_or(0),
             Self::Smoothed(filtered) => {
-                // 降噪不能靠宽高补偿凑够分数。转角的尖圆程度也须相近，避免把 U 认成 V。
-                let ratio = |s| Some(Bend::new(s)?.chord_profile()?.ratio);
-                if template.similarity(filtered) >= 800
-                    && template.turn_profile().is_some_and(|p| p.is_simple())
-                    && let (Some(a), Some(b)) = (ratio(template), ratio(filtered))
-                    && (a < 900 || b >= 900)
-                    && a.abs_diff(b) <= 120
-                    && template.match_score(filtered) >= GESTURE_ACCEPT
-                {
+                if template.matches_smoothed(filtered) {
                     GESTURE_ACCEPT
                 } else {
                     0

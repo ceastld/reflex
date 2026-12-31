@@ -111,10 +111,15 @@ impl Round {
                     return false;
                 }
                 // 和试画提示一样，形状被否决时仅用逐点相似度选择参考画法。
-                // 最像的画法明确指出折返不符，不能借另一条同快捷键画法的近似分推荐。
+                // 最像的画法已指出折返或转角尖圆不符，不能借同快捷键的其他画法推荐。
                 match template.compare_stroke(&drawn) {
                     Ok(score) => target = target.max(score),
-                    Err(GestureMismatch::ExtraTurn | GestureMismatch::MissingTurn) => {
+                    Err(
+                        GestureMismatch::ExtraTurn
+                        | GestureMismatch::MissingTurn
+                        | GestureMismatch::TooRound
+                        | GestureMismatch::TooSharp,
+                    ) => {
                         turn_mismatch = turn_mismatch.max(template.similarity(&drawn));
                     }
                     Err(_) => {}
@@ -303,8 +308,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_weaker_shortcut_alias_cannot_teach_an_extra_or_missing_turn() {
-        use super::super::tests::{draft, gesture};
+    fn a_weaker_shortcut_alias_cannot_override_turn_feedback() {
+        use super::super::tests::{draft, gesture, SMALL_U};
         let binding = |points: &[(i32, i32)]| {
             let mut item = gesture("middle", 1000);
             item["activation"]["value"]["shape"] = json!(points);
@@ -322,9 +327,12 @@ mod tests {
         };
         let v = &[(0, 0), (50, 100), (100, 0)][..];
         let w = &[(0, 0), (25, 100), (50, 70), (75, 100), (100, 0)][..];
+        let u = SMALL_U.map(|[x, y]| (x, y));
         for (reference, drawn, x, reason) in [
             (v, w, 15, GestureMismatch::ExtraTurn),
             (w, v, 4, GestureMismatch::MissingTurn),
+            (v, &u, 10, GestureMismatch::TooRound),
+            (&u, v, 4, GestureMismatch::TooSharp),
         ] {
             let near = [(0, 0), (x, 100), (100, 0)];
             let preview = draft(vec![binding(reference), binding(&near)]);

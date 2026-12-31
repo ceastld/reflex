@@ -443,6 +443,7 @@ fn isolated_gesture_review() {
                     draw_review_stroke(v, &[[0, 0], [8, 16], [5, 16], [10, 20], [20, 0]], cx);
                     check_round_feedback(v, "已忽略中途轻微抖动");
                     check_round(v, paste_id, 8, 10);
+                    check_round_tip_with_paste_alias(v, &preview, cx);
                     let back = preview.ids[2];
                     v.set_practice_target(Some(back), cx);
                     for height in [24, 32] {
@@ -740,6 +741,36 @@ fn isolated_gesture_review() {
 
 const PASTE_MISSES: [[[i32; 2]; 3]; 2] =
     [[[0, 0], [4, 100], [100, 0]], [[0, 0], [4, 100], [100, 5]]];
+
+pub(super) const SMALL_U: [[i32; 2]; 7] =
+    [[0, 0], [1, 8], [4, 14], [8, 17], [12, 14], [15, 8], [16, 0]];
+
+fn check_round_tip_with_paste_alias(
+    v: &mut Workspace,
+    preview: &Preview,
+    cx: &mut Context<Workspace>,
+) {
+    // 标准 V 明确判为偏圆，另一种偏斜 V 的相似度却落在可推荐区间。
+    let paste = preview.ids[1];
+    let mut alias = preview.after(paste).unwrap().clone();
+    alias.spec.id = 1000;
+    let Activation::Gesture { shape, .. } = &mut alias.spec.activation else {
+        panic!("夹具应为手势");
+    };
+    *shape = GestureShape::from_polyline(&[(0, 0), (10, 100), (100, 0)]).unwrap();
+    let mut live = preview.next.clone();
+    live.push(alias);
+    v.triggers.replace_bindings(live);
+    v.set_practice_target(Some(paste), cx);
+    for _ in 0..2 {
+        draw_review_stroke(v, &SMALL_U, cx);
+        assert!(v.practice_matches().is_empty());
+        check_round_feedback(v, "转角偏圆");
+        assert!(v.practice_suggestion().is_none());
+    }
+    check_round(v, paste, 0, 2);
+    v.triggers.replace_bindings(preview.next.clone());
+}
 
 pub(super) const SMALL_C: [[i32; 2]; 8] = [
     [10, 4],

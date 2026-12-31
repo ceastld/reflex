@@ -2,6 +2,7 @@ use super::*;
 
 mod inner_turn;
 mod jitter;
+mod noisy_u;
 mod tilted_c;
 mod uneven_v;
 
