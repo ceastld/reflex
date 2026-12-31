@@ -136,6 +136,20 @@ fn isolated_gesture_review() {
             }
             handle
                 .update(cx, |v, _, cx| {
+                    // 预览与已保存列表都按物理坐标复核。此处 2 倍缩放，抬起偏移 4 px。
+                    draw_short_v(v, cx);
+                    let matches = v.practice_matches();
+                    assert_eq!(matches.len(), 1);
+                    assert_eq!(matches[0].0, preview.ids[1]);
+                    let pad = v.home.practice.as_ref().unwrap();
+                    assert!(v.feedback(pad, &matches).contains("已忽略松手偏移"));
+                    assert!(v.replacement_stroke().is_none());
+                    assert_eq!(std::fs::read(&pending).unwrap(), record);
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |v, _, cx| {
                     v.toggle_practice(cx);
                     assert!(v.home.practice.is_none());
                     v.toggle_practice(cx);
@@ -188,9 +202,32 @@ fn isolated_gesture_review() {
                         .input
                         .update(cx, |i, cx| i.set_text("未提交的需求", cx));
                     v.toggle_practice(cx);
+                    draw_short_v(v, cx);
+                    let full =
+                        GestureShape::from_polyline(&[(0, 0), (8, 14), (16, 0), (16, 4)]).unwrap();
+                    assert_eq!(v.replacement_stroke(), Some(full));
+                    let matches = v.practice_matches();
+                    assert_eq!(matches.len(), 1);
+                    assert_eq!(matches[0].0, preview.ids[1]);
+                    // 完整尾笔有自己的绑定时，不能混入忽略尾笔后的候选。
+                    let mut live = preview.next.clone();
+                    let mut extra = preview.after(preview.ids[1]).unwrap().clone();
+                    extra.spec.id = 1000;
+                    let Activation::Gesture { shape, .. } = &mut extra.spec.activation else {
+                        panic!("夹具应为手势");
+                    };
+                    *shape = full;
+                    live.push(extra);
+                    v.triggers.replace_bindings(live);
+                    let exact = v.practice_matches();
+                    assert_eq!(exact, [(1000, 1000)]);
+                    let pad = v.home.practice.as_ref().unwrap();
+                    assert!(!v.feedback(pad, &exact).contains("忽略松手"));
+                    v.triggers.replace_bindings(preview.next.clone());
                     let start = PadInput::Start(point(px(0.), px(0.)), 1.);
                     let end = PadInput::End(Some((point(px(100.), px(0.)), 1.)));
                     v.review_gesture_input(start, cx);
+                    assert!(v.home.practice.as_ref().unwrap().release_variant.is_none());
                     assert!(v.replacement_stroke().is_none());
                     v.review_gesture_input(PadInput::Move(point(px(50.), px(100.)), 1.), cx);
                     v.review_gesture_input(end, cx);
@@ -330,6 +367,17 @@ fn isolated_gesture_review() {
             cx.quit();
         });
     recv.recv().unwrap();
+}
+
+fn draw_short_v(v: &mut Workspace, cx: &mut Context<Workspace>) {
+    for input in [
+        PadInput::Start(point(px(0.), px(0.)), 2.),
+        PadInput::Move(point(px(4.), px(7.)), 2.),
+        PadInput::Move(point(px(8.), px(0.)), 2.),
+        PadInput::End(Some((point(px(8.), px(2.)), 2.))),
+    ] {
+        v.review_gesture_input(input, cx);
+    }
 }
 
 fn draw_corner(v: &mut Workspace, width: f32, cx: &mut Context<Workspace>) {

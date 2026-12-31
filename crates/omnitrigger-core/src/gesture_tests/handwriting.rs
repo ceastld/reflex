@@ -28,7 +28,7 @@ const WIDE_COPY_WITH_TAIL: &[(i32, i32)] = &[
     (135, 72),
 ];
 
-fn middle_engine(templates: [GestureShape; 3]) -> Engine {
+fn middle_engine<const N: usize>(templates: [GestureShape; N]) -> Engine {
     let bindings = (1..).zip(templates).map(|(id, shape)| {
         let activation = Activation::Gesture {
             button: MIDDLE,
@@ -381,6 +381,104 @@ fn a_tiny_release_on_a_minimum_length_corner_is_not_an_extra_turn() {
 fn slight_retraces_on_release_keep_paste_and_backspace() {
     check(&[(0, 0), (50, 100), (100, 0), (96, 8)], &[2]);
     check(&[(200, 100), (0, 100), (0, 0), (5, 0), (5, 6)], &[3]);
+}
+
+// 按实际鼠标包送入坐标，不补插值。松手包先更新位置，再用同一时间处理抬起。
+fn check_release_packets(mut engine: Engine, points: &[(i32, i32)], expected: &[u64]) {
+    engine.pointer_moved(points[0], 0);
+    let down = input(&mut engine, InputKind::Down(MIDDLE), 1);
+    assert!(down.consume && down.triggered.is_empty() && down.replay.is_empty());
+    for (i, &point) in points.iter().enumerate().skip(1) {
+        assert_eq!(
+            engine.pointer_moved(point, i as u64 * 10),
+            Decision::default()
+        );
+    }
+    let now = (points.len() as u64 - 1) * 10;
+    let up = input(&mut engine, InputKind::Up(MIDDLE), now);
+    assert!(up.consume && up.replay.is_empty());
+    assert_eq!(up.triggered, expected, "{points:?}");
+    assert_eq!(engine.take_gesture_choice(), None);
+    assert_eq!(
+        input(&mut engine, InputKind::Up(MIDDLE), now + 1),
+        Decision::default()
+    );
+}
+
+#[test]
+fn short_release_retraces_yield_to_complete_stroke_bindings() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    for (start, turn, end, id) in [
+        ((0, 0), (8, 14), (16, 0), 2),
+        ((20, 12), (0, 12), (0, 0), 3),
+    ] {
+        let first = (end.0, 3);
+        let last = (end.0, 4);
+        for points in [
+            &[start, turn, end, first][..],
+            &[start, turn, end, (end.0, 1), (end.0, 2), first, last][..],
+            &[start, turn, end, last][..],
+            &[start, turn, end, first, last][..],
+            &[start, turn, end, last, last][..],
+        ] {
+            let mut trace = GestureTrace::new(start);
+            for &point in &points[1..] {
+                trace.push(point);
+            }
+            let full = GestureShape::from_polyline(points).unwrap();
+            assert_eq!(trace.shape(), Ok(full), "{points:?}");
+            check_release_packets(middle_engine(templates), points, &[id]);
+
+            let [copy, paste, backspace] = templates;
+            let both = [copy, paste, backspace, full];
+            check_release_packets(middle_engine(both), points, &[4]);
+            check_release_packets(middle_engine(both), &[start, turn, end], &[id]);
+        }
+        for dy in [5, 8] {
+            check_release_packets(
+                middle_engine(templates),
+                &[start, turn, end, (end.0, dy)],
+                &[],
+            );
+        }
+    }
+}
+
+#[test]
+fn release_check_ignores_straight_templates_and_deliberate_extra_turns() {
+    let straight = GestureShape::from_polyline(&[(0, 0), (100, 0)]).unwrap();
+    let points = [(0, 0), (11, 12), (22, 0), (18, 4)];
+    let mut trace = GestureTrace::new(points[0]);
+    for &point in &points[1..] {
+        trace.push(point);
+    }
+    let shortened = trace.release_variant().unwrap();
+    assert!(straight.match_score(&shortened) >= GESTURE_ACCEPT);
+    assert_eq!(straight.release_score(&shortened), 0);
+    check_release_packets(middle_engine([straight]), &points, &[]);
+
+    let back = GestureShape::from_polyline(BACKSPACE).unwrap();
+    // 末尾是连续两个短拐角，去掉最后一段会误中退格。
+    let hook = [(26, 14), (0, 14), (0, 4), (0, 0), (4, 0), (4, 4)];
+    check_release_packets(middle_engine([back]), &hook, &[]);
+    // 采样间距内的横移不能跟后续的竖移合并为一次斜向回拉。
+    let tiny = [(20, 12), (0, 12), (0, 0), (2, 0), (2, 1), (2, 3)];
+    let mut trace = GestureTrace::new(tiny[0]);
+    for &point in &tiny[1..] {
+        trace.push(point);
+    }
+    assert!(trace.release_variant().is_none());
+    check_release_packets(middle_engine([back]), &tiny, &[]);
+}
+
+#[test]
+fn release_retrace_cannot_promote_a_stroke_shorter_than_the_minimum() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    // 前两段共 30 px。回拉不能把这两段单独拿去匹配，继续向上则是有效笔画。
+    for (dy, expected) in [(4, &[][..]), (-4, &[3][..])] {
+        let points = [(20, 10), (0, 10), (0, 0), (0, dy)];
+        check_release_packets(middle_engine(templates), &points, expected);
+    }
 }
 
 // 高 100 的下半椭圆，每 22.5° 取一点。横坐标按宽度的千分比取整。

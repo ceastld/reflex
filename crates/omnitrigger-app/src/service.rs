@@ -109,7 +109,7 @@ pub(crate) fn listener_specs(
     policy.unavailable.retain(|spec| {
         let mut relevant = false;
         for fallback in &fallbacks {
-            if spec.shadows_fallback(&fallback.spec) {
+            if spec.guards_fallback(&fallback.spec) {
                 policy.protected.insert(fallback.spec.id);
                 relevant = true;
             }

@@ -188,8 +188,15 @@ fn rank(
     templates: impl Iterator<Item = (u64, GestureShape)>,
     drawn: &GestureShape,
 ) -> Vec<(u64, u16)> {
+    rank_by(templates, |template| template.match_score(drawn))
+}
+
+fn rank_by(
+    templates: impl Iterator<Item = (u64, GestureShape)>,
+    score_for: impl Fn(&GestureShape) -> u16,
+) -> Vec<(u64, u16)> {
     let mut results: Vec<_> = templates
-        .map(|(id, template)| (id, template.match_score(drawn)))
+        .map(|(id, template)| (id, score_for(&template)))
         .filter(|(_, score)| *score >= GESTURE_ACCEPT)
         .collect();
     results.sort_by_key(|&(_, score)| std::cmp::Reverse(score));
@@ -284,24 +291,31 @@ impl Workspace {
 
     // 使用当前页面的绑定，避免刷新后把上一个版本的分数贴到同编号的新动作上。
     pub(super) fn practice_matches(&self) -> Vec<(u64, u16)> {
-        let Some(drawn) = self
-            .home
-            .practice
-            .as_ref()
-            .and_then(|pad| pad.shape.as_ref())
-        else {
+        let Some(pad) = &self.home.practice else {
             return Vec::new();
         };
-        if let Some(preview) = &self.home.draft {
-            return compare(preview, drawn);
+        let Some(drawn) = pad.shape.as_ref() else {
+            return Vec::new();
+        };
+        let saved = || {
+            self.triggers
+                .bindings()
+                .iter()
+                .filter(|b| b.enabled)
+                .filter_map(|b| Some((b.spec.id, shape(b)?)))
+        };
+        let full = match &self.home.draft {
+            Some(preview) => compare(preview, drawn),
+            None => rank(saved(), drawn),
+        };
+        let Some(variant) = pad.release_variant.as_ref().filter(|_| full.is_empty()) else {
+            return full;
+        };
+        let score = |template: &GestureShape| template.release_score(variant);
+        match &self.home.draft {
+            Some(preview) => rank_by(candidates(preview), score),
+            None => rank_by(saved(), score),
         }
-        let templates = self
-            .triggers
-            .bindings()
-            .iter()
-            .filter(|b| b.enabled)
-            .filter_map(|b| Some((b.spec.id, shape(b)?)));
-        rank(templates, drawn)
     }
 
     fn feedback(&self, pad: &GestureDraft, matches: &[(u64, u16)]) -> String {
@@ -311,14 +325,14 @@ impl Workspace {
         if pad.too_short() {
             return "轨迹太短，请再画长一点".into();
         }
-        if pad.shape.is_none() {
+        let Some(drawn) = pad.shape.as_ref() else {
             return "从圆点画到箭头".into();
-        }
+        };
         let binding = |id| match &self.home.draft {
             Some(preview) => preview.after(id),
             None => self.binding(id),
         };
-        match matches {
+        let result = match matches {
             [] if self.home.draft.is_none() => {
                 format!(
                     "没有手势达到 {}%，可以重画或选下方操作调整。",
@@ -337,6 +351,17 @@ impl Workspace {
                     None => format!("有 {} 个相近的手势，请核对下方标记的组合和范围", many.len()),
                 }
             }
+        };
+        let corrected = pad.release_variant.is_some()
+            && matches
+                .first()
+                .and_then(|&(id, _)| binding(id))
+                .and_then(shape)
+                .is_some_and(|template| template.match_score(drawn) < GESTURE_ACCEPT);
+        if corrected {
+            format!("{result}（已忽略松手偏移）")
+        } else {
+            result
         }
     }
 

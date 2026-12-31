@@ -305,6 +305,78 @@ fn unavailable_v_does_not_shadow_a_distinct_round_u_on_the_same_button() {
 }
 
 #[test]
+fn a_blocked_complete_stroke_does_not_retry_as_the_shorter_gesture() {
+    let full = [(0, 0), (8, 14), (16, 0), (16, 4)];
+    let gesture = |id, points: &[(i32, i32)]| {
+        rule(
+            id,
+            &[],
+            Activation::Gesture {
+                button: RIGHT,
+                shape: GestureShape::from_polyline(points).unwrap(),
+            },
+        )
+    };
+    let tail = gesture(1, &full);
+    let plain = gesture(2, &[(0, 0), (50, 100), (100, 0)]);
+    let unavailable = specific(&tail);
+    let mut engine = guarded(vec![tail, plain], unavailable, &[1, 2]);
+    for (process, points, hit) in [
+        ("chrome", &full[..], None),
+        ("chrome", &full[..3], Some(2)),
+        ("editor", &full[..], Some(1)),
+    ] {
+        engine.set_foreground_process(Some(process)).unwrap();
+        engine.pointer_moved(points[0], 0);
+        assert!(input(&mut engine, Down(RIGHT)).consume);
+        for &point in &points[1..] {
+            assert_eq!(engine.pointer_moved(point, 0), Decision::default());
+        }
+        let up = input(&mut engine, Up(RIGHT));
+        assert!(up.consume && up.replay.is_empty());
+        assert_eq!(up.triggered.as_slice(), hit.as_slice());
+        assert!(engine.take_gesture_choice().is_none());
+    }
+}
+
+#[test]
+fn protected_release_candidate_prevents_an_ambiguous_retry_from_becoming_a_launcher() {
+    let gesture = |id, points: &[(i32, i32)]| {
+        rule(
+            id,
+            &[],
+            Activation::Gesture {
+                button: RIGHT,
+                shape: GestureShape::from_polyline(points).unwrap(),
+            },
+        )
+    };
+    let full = [(0, 0), (8, 14), (16, 0), (16, 4)];
+    let unavailable = specific(&gesture(3, &full));
+    let left = gesture(1, &[(0, 0), (40, 100), (100, 0)]);
+    let right = gesture(2, &[(0, 0), (60, 100), (100, 0)]);
+    let mut engine = guarded(vec![left, right], unavailable, &[1]);
+    for process in ["chrome", "editor"] {
+        engine.set_foreground_process(Some(process)).unwrap();
+        engine.pointer_moved(full[0], 0);
+        assert!(input(&mut engine, Down(RIGHT)).consume);
+        for &pt in &full[1..] {
+            assert_eq!(engine.pointer_moved(pt, 0), Decision::default());
+        }
+        let up = input(&mut engine, Up(RIGHT));
+        assert!(up.consume && up.replay.is_empty() && up.triggered.is_empty());
+        let choice = engine.take_gesture_choice();
+        if process == "chrome" {
+            assert!(choice.is_none());
+        } else {
+            let mut ids: Vec<_> = choice.unwrap().candidates().map(|(id, _)| id).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, [1, 2]);
+        }
+    }
+}
+
+#[test]
 fn a_blocked_gesture_does_not_retarget_a_weaker_match() {
     let shape = |y| GestureShape::from_polyline(&[(0, 0), (100, y)]).unwrap();
     let straight = shape(0);

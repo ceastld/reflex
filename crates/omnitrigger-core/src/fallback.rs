@@ -16,6 +16,20 @@ impl TriggerSpec {
     /// 判断两条规则是否为同输入的专属规则与回退规则。
     /// 调用方负责判断当前应用范围是否同时命中，不按动作名、录制顺序或显示文本判断。
     pub fn shadows_fallback(&self, fallback: &Self) -> bool {
+        self.guards_fallback(fallback) && !self.only_guards_retry(fallback)
+    }
+
+    fn only_guards_retry(&self, fallback: &Self) -> bool {
+        matches!(
+            (self.activation, fallback.activation),
+            (Activation::Gesture { shape: a, .. }, Activation::Gesture { shape: b, .. })
+                if !a.same_template(&b)
+        )
+    }
+
+    /// 监听还要保留同一按钮上不同形状的专属规则。它们仅在完整笔迹命中时
+    /// 阻止把松手偏移解释成旧动作，不影响该按钮上其他手势的正常使用。
+    pub fn guards_fallback(&self, fallback: &Self) -> bool {
         if self.scope_priority() <= fallback.scope_priority()
             || self.held.len() != fallback.held.len()
             || !self.held.iter().all(|key| fallback.held.contains(key))
@@ -38,17 +52,8 @@ impl TriggerSpec {
             return false;
         }
         match (self.activation, fallback.activation) {
-            (
-                Activation::Gesture {
-                    button: a,
-                    shape: left,
-                },
-                Activation::Gesture {
-                    button: b,
-                    shape: right,
-                },
-            ) => a == b && left.same_template(&right),
-            (Activation::Hold { button: a, .. }, Activation::Hold { button: b, .. })
+            (Activation::Gesture { button: a, .. }, Activation::Gesture { button: b, .. })
+            | (Activation::Hold { button: a, .. }, Activation::Hold { button: b, .. })
             | (Activation::Drag { button: a, .. }, Activation::Drag { button: b, .. }) => a == b,
             (a, b) => a == b,
         }
@@ -57,9 +62,15 @@ impl TriggerSpec {
 
 #[derive(Default)]
 pub(crate) struct Guards {
-    // 每条专属规则只保存一次。按回退编号查找，不在输入路径上比较组合和手势形状。
+    // 每条专属规则只保存一次。按下时按回退编号查找，手势形状留到松开时比较。
     scopes: Vec<Scope>,
-    by_id: BTreeMap<u64, Vec<usize>>,
+    by_id: BTreeMap<u64, Vec<Guard>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Guard {
+    pub(crate) scope: usize,
+    pub(crate) retry_only: bool,
 }
 
 struct Scope {
@@ -78,10 +89,13 @@ impl Guards {
             let mut used = false;
             for fallback in bindings {
                 if policy.protected.contains(&fallback.id)
-                    && rule.shadows_fallback(fallback)
+                    && rule.guards_fallback(fallback)
                     && rule.scopes_overlap(fallback)
                 {
-                    result.by_id.entry(fallback.id).or_default().push(index);
+                    result.by_id.entry(fallback.id).or_default().push(Guard {
+                        scope: index,
+                        retry_only: rule.only_guards_retry(fallback),
+                    });
                     used = true;
                 }
             }
@@ -136,14 +150,14 @@ impl Guards {
         id: u64,
         point: Option<(i32, i32)>,
         screens: &'a [ScreenRect],
-    ) -> impl Iterator<Item = usize> + 'a {
+    ) -> impl Iterator<Item = Guard> + 'a {
         self.by_id
             .get(&id)
             .into_iter()
             .flatten()
             .copied()
-            .filter(move |&i| {
-                let scope = &self.scopes[i];
+            .filter(move |guard| {
+                let scope = &self.scopes[guard.scope];
                 scope.active
                     && scope
                         .spec
@@ -159,13 +173,28 @@ impl Guards {
         point: Option<(i32, i32)>,
         screens: &[ScreenRect],
     ) -> bool {
-        !self.by_id.is_empty() && self.matching(id, point, screens).next().is_some()
+        !self.by_id.is_empty()
+            && self
+                .matching(id, point, screens)
+                .any(|guard| !guard.retry_only)
+    }
+
+    pub(crate) fn blocks_retry(
+        &self,
+        id: u64,
+        matches: impl Fn(usize, &TriggerSpec) -> bool,
+    ) -> bool {
+        self.by_id.get(&id).is_some_and(|guards| {
+            guards
+                .iter()
+                .any(|g| g.retry_only && matches(g.scope, &self.scopes[g.scope].spec))
+        })
     }
 
     pub(crate) fn tracks_pointer(&self, id: u64) -> bool {
         self.by_id.get(&id).is_some_and(|indexes| {
-            indexes.iter().any(|&i| {
-                let spec = &self.scopes[i].spec;
+            indexes.iter().any(|guard| {
+                let spec = &self.scopes[guard.scope].spec;
                 !spec.pointer_scope.is_global() || !spec.conditions.is_empty()
             })
         })

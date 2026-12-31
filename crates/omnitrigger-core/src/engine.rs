@@ -69,20 +69,22 @@ struct PendingDrag {
     pointer_origin: Option<(i32, i32)>,
 }
 
-/// 一次鼠标手势会话。候选规则在按下时确定，位置条件不随轨迹移动重新判定。
-#[derive(Clone)]
 /// 松开手势键时的识别结果。
 enum Recognition {
     None,
+    Blocked,
     One(u64),
     Choice(crate::GestureChoice),
 }
 
+/// 一次鼠标手势会话。候选规则在按下时确定，位置条件不随轨迹移动重新判定。
 struct GestureSession {
     button: Button,
     candidates: PrefixOwners,
     // 有其他可用手势时，保留按下时的受限形状，只参与比较，不能派发或单独认领按压。
     blocked: PrefixOwners,
+    // 不同形状的专属手势不影响首轮，仅阻止其完整轨迹被截短后改派给旧入口。
+    retry_guards: PrefixOwners,
     /// 按下时位置未知则在首次移动时以该点为起点。
     tracker: Option<GestureTrace>,
     deadline_ms: u64,
@@ -856,15 +858,48 @@ impl Engine {
     /// 取相似度最高且达到阈值的一条；与最高分接近的其他候选若形状不同则交给用户选择，
     /// 形状相同（仅范围不同）的按候选排序保留最具体的一条。
     fn recognize_gesture(&self, gesture: &GestureSession) -> Recognition {
-        const KEPT: usize = 8;
-        type Key = (std::cmp::Reverse<u8>, u16, usize);
-        let Some(drawn) = gesture
-            .tracker
-            .as_ref()
-            .and_then(|trace| trace.shape().ok())
-        else {
+        let Some(trace) = gesture.tracker.as_ref() else {
             return Recognition::None;
         };
+        let Ok(drawn) = trace.shape() else {
+            return Recognition::None;
+        };
+        // 整笔先和所有候选比较。完整命中、候选选择和受限动作都不得被复核覆盖。
+        let result = self.recognize_shape(gesture, |template| template.match_score(&drawn));
+        if matches!(result, Recognition::None)
+            && let Some(shorter) = trace.release_variant()
+        {
+            let retry = self.recognize_shape(gesture, |template| template.release_score(&shorter));
+            // 仅复核即将派发的回退编号。按下时未生效的专属规则、其他普通动作不受影响。
+            let blocked = |id| {
+                self.guards.blocks_retry(id, |i, spec| {
+                    let Activation::Gesture { shape, .. } = spec.activation else {
+                        return false;
+                    };
+                    gesture.retry_guards.contains(i)
+                        && shape.match_score(&drawn) >= crate::GESTURE_ACCEPT
+                })
+            };
+            let denied = match &retry {
+                Recognition::One(id) => blocked(*id),
+                Recognition::Choice(choice) => choice.candidates().any(|(id, _)| blocked(id)),
+                Recognition::Blocked | Recognition::None => false,
+            };
+            if denied {
+                return Recognition::Blocked;
+            }
+            return retry;
+        }
+        result
+    }
+
+    fn recognize_shape(
+        &self,
+        gesture: &GestureSession,
+        score_for: impl Fn(&crate::GestureShape) -> u16,
+    ) -> Recognition {
+        const KEPT: usize = 8;
+        type Key = (std::cmp::Reverse<u8>, u16, usize);
         // 固定容量的前 KEPT 名，按相似度从高到低，同分按候选排序。
         let mut best: [Option<(u16, Key, u64, crate::GestureShape)>; KEPT] = [None; KEPT];
         for (index, binding) in self.bindings.iter().chain(self.guards.specs()).enumerate() {
@@ -874,7 +909,7 @@ impl Engine {
             let Activation::Gesture { shape, .. } = binding.activation else {
                 continue;
             };
-            let score = shape.match_score(&drawn);
+            let score = score_for(&shape);
             if score < crate::GESTURE_ACCEPT {
                 continue;
             }
@@ -927,7 +962,7 @@ impl Engine {
             // 同形但作用域更具体的可用规则仍能按原优先级取胜。
             let (_, _, index) = entry.1;
             if !superseded && gesture.blocked.contains(index) {
-                return Recognition::None;
+                return Recognition::Blocked;
             }
             if !superseded && len < kept.len() {
                 kept[len] = (entry.2, entry.0);
@@ -1168,6 +1203,7 @@ impl Engine {
             });
         let mut gesture_candidates = PrefixOwners::default();
         let mut blocked = PrefixOwners::default();
+        let mut retry_guards = PrefixOwners::default();
         if drag.is_none() && matches!(button, Button::Mouse(_)) {
             // 各应用范围的手势同时参与：松开时同一路径按候选顺序取最具体的范围。
             for &index in &self.active_bindings {
@@ -1177,12 +1213,16 @@ impl Engine {
                     && self.binding_held_matches(binding)
                     && self.in_region(binding)
                 {
-                    for i in self
-                        .guards
-                        .matching(binding.id, self.pointer_position, &self.screens)
+                    for guard in
+                        self.guards
+                            .matching(binding.id, self.pointer_position, &self.screens)
                     {
-                        blocked.insert(index);
-                        blocked.insert(self.bindings.len() + i);
+                        if guard.retry_only {
+                            retry_guards.insert(guard.scope);
+                        } else {
+                            blocked.insert(index);
+                            blocked.insert(self.bindings.len() + guard.scope);
+                        }
                     }
                     if !blocked.contains(index) {
                         gesture_candidates.insert(index);
@@ -1223,6 +1263,7 @@ impl Engine {
                 button,
                 candidates: gesture_candidates,
                 blocked,
+                retry_guards,
                 tracker: self.pointer_position.map(GestureTrace::new),
                 deadline_ms: self
                     .now_ms
@@ -1373,7 +1414,7 @@ impl Engine {
                         self.gesture_choice = Some(choice);
                         None
                     }
-                    Recognition::None => None,
+                    Recognition::None | Recognition::Blocked => None,
                 }
             }
             Some(gesture) if gesture.button == button => None,

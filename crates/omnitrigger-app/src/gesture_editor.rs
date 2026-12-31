@@ -51,6 +51,8 @@ impl Pad {
 #[derive(Default)]
 pub(crate) struct GestureDraft {
     pub(crate) shape: Option<GestureShape>,
+    /// 仅供试画未命中时复核，编辑和保存仍使用 shape。
+    pub(crate) release_variant: Option<GestureShape>,
     /// 只关联画板上的这一笔，重画或关闭画板后失效。
     pub(crate) issue: Option<String>,
     /// 试画时保留原绑定，另外提出一条新手势。关闭画板即重置。
@@ -117,6 +119,7 @@ impl GestureDraft {
     fn draw(&mut self, input: PadInput) -> bool {
         match input {
             PadInput::Start(position, scale) => {
+                self.release_variant = None;
                 let local = self.local(position);
                 self.trace = Some(GestureTrace::new(physical(position, scale)));
                 self.trail.clear();
@@ -132,7 +135,10 @@ impl GestureDraft {
                     return false;
                 };
                 match trace.shape() {
-                    Ok(shape) => self.shape = Some(shape),
+                    Ok(shape) => {
+                        self.shape = Some(shape);
+                        self.release_variant = trace.release_variant();
+                    }
                     Err(_) => self.too_short = true,
                 }
             }

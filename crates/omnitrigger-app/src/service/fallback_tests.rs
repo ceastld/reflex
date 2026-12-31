@@ -197,6 +197,46 @@ fn only_an_enabled_direct_override_protects_the_declared_launcher() {
 }
 
 #[test]
+fn release_retry_cannot_redirect_a_missing_scoped_gesture_to_a_legacy_launcher() {
+    let [mut legacy, mut direct] = pair(Verb::ClipToggle);
+    let button = Button::Mouse(MouseButton::Middle);
+    let full = [(0, 0), (8, 14), (16, 0), (16, 4)];
+    let gesture = |points: &[(i32, i32)]| Activation::Gesture {
+        button,
+        shape: GestureShape::from_polyline(points).unwrap(),
+    };
+    legacy.spec.held.clear();
+    direct.spec.held.clear();
+    legacy.spec.activation = gesture(&[(0, 0), (50, 100), (100, 0)]);
+    direct.spec.activation = gesture(&full);
+    assert!(!shadows_quicker(&direct, &legacy));
+    let bindings = [legacy, direct];
+    for (available, process, points, expected) in [
+        (false, "chrome", &full[..], None),
+        (true, "chrome", &full[..], Some(2)),
+        (false, "chrome", &full[..3], Some(1)),
+        (false, "editor", &full[..], Some(1)),
+    ] {
+        let (specs, policy) = listener_specs(
+            &bindings,
+            |a| available || !matches!(a, ActionSpec::Plugin(_)),
+            &HashMap::new(),
+        );
+        let mut engine = register(specs, policy);
+        engine.set_foreground_process(Some(process)).unwrap();
+        engine.pointer_moved(points[0], 0);
+        assert!(input(&mut engine, InputKind::Down(button)).consume);
+        for &point in &points[1..] {
+            assert_eq!(engine.pointer_moved(point, 0), Decision::default());
+        }
+        let up = input(&mut engine, InputKind::Up(button));
+        assert!(up.consume && up.replay.is_empty());
+        assert_eq!(up.triggered.as_slice(), expected.as_slice());
+        assert!(engine.take_gesture_choice().is_none());
+    }
+}
+
+#[test]
 fn same_shape_gesture_uses_the_same_policy_as_the_keyboard() {
     let mut gestures = pair(Verb::ClipToggle);
     assert_blocked_gesture(gestures.clone());
