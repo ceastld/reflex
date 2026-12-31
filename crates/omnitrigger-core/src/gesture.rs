@@ -482,6 +482,65 @@ impl<'a> Bend<'a> {
             && (0..2).any(|axis| direction(self, axis) * direction(other, axis) > 0)
     }
 
+    /// 快速画开口弧时两端可能错开。沿开口方向分摊横向偏移，保留原来的轴和绕行方向。
+    fn aligned_arc(&self) -> Option<GestureShape> {
+        let axis = (0..2).find(|&axis| {
+            let (gap, rest) = self.travel[axis];
+            let (drift, back) = self.travel[1 - axis];
+            // 开口跨过主轴八成。两端的错位介于另一轴的三分之一和三分之二。
+            gap >= 4 * rest && 2 * drift > back && drift <= 2 * back
+        })?;
+        let profile = self.chord_profile()?;
+        if !(540..=750).contains(&profile.ratio) {
+            return None;
+        }
+        // 到首尾连线的距离应先增后减。
+        let h = profile.heights;
+        let pivot = h.iter().position(|&v| v == 1000)?;
+        if largest_drop(h[..pivot].iter().copied()) > 70
+            || largest_drop(h[pivot + 1..].iter().rev().copied()) > 70
+        {
+            return None;
+        }
+        let points = self
+            .original
+            .points
+            .map(|(x, y)| [i32::from(x), i32::from(y)]);
+        let start = points[0];
+        let end = points[GESTURE_SHAPE_POINTS - 1];
+        let side = 1 - axis;
+        let span = end[axis] - start[axis];
+        let offset = end[side] - start[side];
+        // 先在原轨迹上检查回钩。对齐后再检查可能把收笔的折返抹掉。
+        let progress = points
+            .iter()
+            .map(|p| (p[axis] - start[axis]) * span.signum());
+        let inward = (points[pivot][side] - start[side]).signum();
+        let depth = |p: &[i32; 2]| (p[side] - start[side]) * inward;
+        if 12 * largest_drop(progress) > span.abs()
+            || depth(&points[1]) <= 0
+            || depth(&points[GESTURE_SHAPE_POINTS - 2]) <= depth(&end)
+        {
+            return None;
+        }
+        // 弧底最深的一成若占据全笔三分之一以上，更像一条平边。
+        let (drift, back) = self.travel[side];
+        let deepest = points.iter().map(depth).max()?;
+        let flat = points
+            .iter()
+            .filter(|p| 10 * (deepest - depth(p)) < drift + back)
+            .count();
+        if 3 * flat > GESTURE_SHAPE_POINTS {
+            return None;
+        }
+        // 主轴跨过至少八成，span 非零。归一化坐标之差至多 2000。
+        let aligned = points.map(|mut p| {
+            p[side] -= (p[axis] - start[axis]) * offset / span;
+            (p[0], p[1])
+        });
+        GestureShape::from_polyline(&aligned).ok()
+    }
+
     fn scaled_score(&self, other: &Self, direct: u16, area_diff: u32) -> u16 {
         let distance = (self.distance(other) + other.distance(self)) / 2 + area_diff / 3;
         let adjusted = 1000u32.saturating_sub(distance);
@@ -792,6 +851,7 @@ pub enum GestureCorrection {
     Start(GestureShape),
     Release(GestureShape),
     OffCenter(GestureShape),
+    AlignedArc(GestureShape),
     ShortFirst {
         drawn: GestureShape,
         directions: [GestureDirection; 2],
@@ -802,6 +862,16 @@ impl GestureCorrection {
     pub fn score(&self, template: &GestureShape) -> u16 {
         match self {
             Self::Start(shape) | Self::Release(shape) => template.release_score(shape),
+            Self::AlignedArc(aligned) => {
+                let (Some(a), Some(b)) = (Bend::new(template), Bend::new(aligned)) else {
+                    return 0;
+                };
+                if a.same_open_arc(&b) {
+                    template.match_score(aligned)
+                } else {
+                    0
+                }
+            }
             Self::ShortFirst { drawn, directions } => {
                 // 只和第一段较长的同向直角复核，保持原有判重分数和候选顺序。
                 if let Some((pivot, legs)) = Bend::new(template).and_then(|b| b.axis_corner())
@@ -1062,6 +1132,7 @@ impl GestureTrace {
                 (0..2)
                     .any(|axis| bend.pointed_turn(axis).is_some())
                     .then_some(GestureCorrection::OffCenter(*full))
+                    .or_else(|| bend.aligned_arc().map(GestureCorrection::AlignedArc))
             })
     }
 
@@ -1094,6 +1165,7 @@ impl GestureTrace {
             GestureCorrection::Release(variant) => Some(variant),
             GestureCorrection::Start(_)
             | GestureCorrection::OffCenter(_)
+            | GestureCorrection::AlignedArc(_)
             | GestureCorrection::ShortFirst { .. } => None,
         }
     }

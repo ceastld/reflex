@@ -499,6 +499,64 @@ fn open_circular_arc_matches_copy_even_when_the_template_spans_the_full_height()
 }
 
 #[test]
+fn sparse_c_with_offset_endpoints_retries_only_after_a_full_miss() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    let copy = templates[0];
+    for points in [
+        [(50, 0), (0, 35), (25, 85), (100, 100)],
+        [(90, 0), (15, 20), (0, 65), (40, 100)],
+        [(13, 0), (0, 9), (5, 20), (25, 25)],
+    ] {
+        // 快速划过时只收到两个移动坐标，最后一点由松手包提供。
+        let mut trace = GestureTrace::new(points[0]);
+        for &point in &points[1..] {
+            trace.push(point);
+        }
+        let full = trace.shape().unwrap();
+        assert!(copy.match_score(&full) < GESTURE_ACCEPT, "{points:?}");
+        assert!(
+            trace.correction().unwrap().score(&copy) >= GESTURE_ACCEPT,
+            "{points:?}"
+        );
+        check_release_packets(middle_engine(templates), &points, &[1]);
+        check_release_packets(middle_engine([copy, full]), &points, &[2]);
+
+        let mut reversed = points;
+        reversed.reverse();
+        check_release_packets(middle_engine([copy]), &reversed, &[]);
+        let mirrored = points.map(|(x, y)| (-x, y));
+        check_release_packets(middle_engine([copy]), &mirrored, &[]);
+    }
+}
+
+#[test]
+fn arc_alignment_preserves_hooks_and_long_flat_edges() {
+    let copy = GestureShape::from_polyline(COPY).unwrap();
+    for points in [
+        &[(46, 0), (3, 41), (26, 106), (104, 145), (113, 125)][..],
+        &[(12, 1), (0, 15), (5, 39), (31, 54), (35, 49)],
+        &[(12, 0), (0, 20), (7, 50), (39, 58), (37, 58)],
+        &[(23, -2), (0, 14), (3, 85), (58, 95)],
+    ] {
+        check_release_packets(middle_engine([copy]), points, &[]);
+    }
+}
+
+#[test]
+fn sparse_c_retry_excludes_a_blunt_angle_and_a_nearly_closed_loop() {
+    let copy = GestureShape::from_polyline(COPY).unwrap();
+    for points in [
+        &[(70, 0), (0, 46), (0, 54), (70, 100)][..],
+        &[(90, 35), (50, 0), (0, 30), (0, 70), (50, 100), (90, 65)],
+    ] {
+        let full = GestureShape::from_polyline(points).unwrap();
+        assert!(copy.similarity(&full) >= GESTURE_ACCEPT);
+        assert!(copy.match_score(&full) < GESTURE_ACCEPT);
+        check_release_packets(middle_engine([copy]), points, &[]);
+    }
+}
+
+#[test]
 fn a_similar_chord_does_not_hide_a_steep_first_leg_or_a_rounded_bottom() {
     // 这两笔到首尾连线的相对距离也接近折线，仍须区分起笔方向和尖角。
     check(&[(100, 0), (0, 50), (0, 15)], &[]);

@@ -427,6 +427,20 @@ fn isolated_gesture_review() {
                         assert!(v.practice_suggestion().is_none());
                     }
                     check_round(v, back, 2, 2);
+                    let copy = preview.ids[0];
+                    v.set_practice_target(Some(copy), cx);
+                    for route in [
+                        [[13, 0], [0, 9], [5, 20], [25, 25]],
+                        [[90, 0], [15, 20], [0, 65], [40, 100]],
+                    ] {
+                        draw_review_stroke(v, &route, cx);
+                        let matches = v.practice_matches();
+                        assert_eq!(matches.len(), 1);
+                        assert_eq!(matches[0].0, copy);
+                        check_round_feedback(v, "已对齐弧线两端");
+                        assert!(v.practice_suggestion().is_none());
+                    }
+                    check_round(v, copy, 2, 2);
                     assert!(v.home.draft.is_none() && !pending.exists());
                     for next in [paste_id, preview.ids[0]] {
                         draw_paste_misses(v, paste_id, cx);
