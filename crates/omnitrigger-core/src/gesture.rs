@@ -210,16 +210,24 @@ impl GestureShape {
         if a.opposite_endings(&b) {
             return 0;
         }
-        let area_diff = (a.area - b.area).unsigned_abs();
-        if a.area.signum() != b.area.signum() || area_diff > 250 || !a.same_travel(&b) {
+        if a.area.signum() != b.area.signum() {
             return direct;
         }
+        let area_diff = a.area.abs_diff(b.area);
         // 双向比较避免某段被单方面略过。面积差限制圆弧与尖角互相借分，
         // 同时保留一份原始比例得分，使更接近原模板的轨迹优先。
-        let distance = (a.distance(&b) + b.distance(&a)) / 2 + area_diff / 3;
-        let adjusted = 1000u32.saturating_sub(distance);
-        let score = ((5 * adjusted + u32::from(direct)) / 6) as u16;
-        direct.max(score.min(LIMIT))
+        let mut score = direct;
+        if area_diff <= 250 && a.same_travel(&b) {
+            let distance = (a.distance(&b) + b.distance(&a)) / 2 + area_diff / 3;
+            let adjusted = 1000u32.saturating_sub(distance);
+            let scaled = ((5 * adjusted + u32::from(direct)) / 6) as u16;
+            score = direct.max(scaled.min(LIMIT));
+        }
+        // 仅对仍未命中、整体轮廓有一定相似度的轨迹复核。不改变已有命中的分数。
+        if score < GESTURE_ACCEPT && direct >= 300 {
+            score = score.max(a.chord_score(&b, direct));
+        }
+        score
     }
 
     fn normalize(points: &[(i64, i64); GESTURE_SHAPE_POINTS]) -> Result<Self, GestureShapeError> {
@@ -251,7 +259,9 @@ impl GestureShape {
 }
 
 /// 仅用于有明显转弯的手写轨迹。沿用采样顺序和坐标轴，不做旋转、镜像或倒序。
-struct Bend {
+struct Bend<'a> {
+    original: &'a GestureShape,
+    twice_area: i64,
     points: [(i16, i16); GESTURE_SHAPE_POINTS],
     // 拉伸前各轴的首尾位移和未跨过的长度，保留主轴与小幅抖动的区别。
     travel: [(i32, i32); 2],
@@ -259,8 +269,8 @@ struct Bend {
     area: i32,
 }
 
-impl Bend {
-    fn new(shape: &GestureShape) -> Option<Self> {
+impl<'a> Bend<'a> {
+    fn new(shape: &'a GestureShape) -> Option<Self> {
         let (mut width, mut height) = (0i32, 0i32);
         let mut twice_area = 0i64;
         let mut previous = shape.points[GESTURE_SHAPE_POINTS - 1];
@@ -282,6 +292,8 @@ impl Bend {
         let dx = i32::from((x - u).abs());
         let dy = i32::from((y - v).abs());
         Some(Self {
+            original: shape,
+            twice_area,
             travel: [(dx, 2 * width - dx), (dy, 2 * height - dy)],
             points: shape
                 .points
@@ -314,6 +326,77 @@ impl Bend {
             .all(|(a, b)| a.max(b) <= 1600 || a.min(b) >= 1300)
     }
 
+    /// 以首尾连线为弦，比较整笔在弦的同一侧怎样弯曲。横笔倾斜或弧线两头
+    /// 长短不一时，不会像按外包框拉伸那样放大短轴误差。
+    fn chord_score(&self, other: &Self, direct: u16) -> u16 {
+        // 在原始方向上检查起笔与收笔，用四段合计的位移减少单点抖动。
+        const WINDOW: usize = 4;
+        let edge = |bend: &Self, i: usize| {
+            let (x, y) = bend.original.points[i];
+            let (u, v) = bend.original.points[i + WINDOW];
+            (i32::from(u - x), i32::from(v - y))
+        };
+        let mut slope = 0;
+        let mut tilted = false;
+        for i in [0, GESTURE_SHAPE_POINTS - 1 - WINDOW] {
+            let (x, y) = edge(self, i);
+            let (u, v) = edge(other, i);
+            let cross = (x * v - y * u).abs();
+            let dot = x * u + y * v;
+            // 两端偏角的正切都须小于 1/2，尖角折线进一步限制为 1/4。
+            if 2 * cross >= dot {
+                return 0;
+            }
+            tilted |= 4 * cross >= dot;
+            slope += (i64::from(cross) * 1000 / i64::from(dot)) as u32;
+        }
+        let (Some(a), Some(b)) = (self.chord_profile(), other.chord_profile()) else {
+            return 0;
+        };
+        if (tilted && a.ratio.max(b.ratio) > 800) || a.ratio.abs_diff(b.ratio) > 160 {
+            return 0;
+        }
+        let difference = a
+            .heights
+            .iter()
+            .zip(b.heights)
+            .map(|(x, y)| x.abs_diff(y))
+            .sum::<u32>()
+            / GESTURE_SHAPE_POINTS as u32;
+        if difference > 150 {
+            return 0;
+        }
+        let error = difference + slope / 6 + (1000 - u32::from(direct)) / 6;
+        // 复核最多高出门槛半个候选间距，清晰命中的其他模板仍优先。
+        (1000u32.saturating_sub(error) as u16).min(GESTURE_ACCEPT + GESTURE_CLOSE_MARGIN / 2)
+    }
+
+    fn chord_profile(&self) -> Option<ChordProfile> {
+        let points = &self.original.points;
+        let (x, y) = points[0];
+        let (u, v) = points[GESTURE_SHAPE_POINTS - 1];
+        let (dx, dy) = (i32::from(u - x), i32::from(v - y));
+        // 首尾过近时弦的方向不稳定。闭环、近直线和跨弦往返的多折线沿用原评分。
+        if dx.abs().max(dy.abs()) < 700 {
+            return None;
+        }
+        let offsets = points.map(|(p, q)| i32::from(p - x) * dy - i32::from(q - y) * dx);
+        let peak = *offsets.iter().max_by_key(|h| h.abs())?;
+        if peak.abs() < 500_000 {
+            return None;
+        }
+        // 最大三角形面积占整笔封闭面积的千分比。折线约为 1000，半椭圆约为 637。
+        let ratio = (i64::from(peak) * 1000 / self.twice_area) as i32;
+        if !(330..=1200).contains(&ratio) {
+            return None;
+        }
+        let heights = offsets.map(|h| (i64::from(h) * 1000 / i64::from(peak)) as i32);
+        if heights.iter().any(|&h| h < -80) {
+            return None;
+        }
+        Some(ChordProfile { heights, ratio })
+    }
+
     fn distance(&self, other: &Self) -> u32 {
         // 转角可能比模板提早或推迟。每个点只在相邻五个采样位置内寻找最近点。
         // 坐标差不超过 2000，32 项平方距离总和最多为 256_000_000。
@@ -332,6 +415,11 @@ impl Bend {
         }
         (sum / GESTURE_SHAPE_POINTS as u32).isqrt()
     }
+}
+
+struct ChordProfile {
+    heights: [i32; GESTURE_SHAPE_POINTS],
+    ratio: i32,
 }
 
 fn clamp_delta(value: i64) -> i64 {

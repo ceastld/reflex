@@ -14,6 +14,20 @@ const COPY: &[(i32, i32)] = &[
 const PASTE: &[(i32, i32)] = &[(0, 0), (50, 100), (100, 0)];
 const BACKSPACE: &[(i32, i32)] = &[(200, 100), (0, 100), (0, 0)];
 
+// 宽 120 的 C 松手前往右上方多画一小段。
+const WIDE_COPY_WITH_TAIL: &[(i32, i32)] = &[
+    (120, 10),
+    (80, 0),
+    (30, 8),
+    (3, 27),
+    (0, 53),
+    (5, 80),
+    (40, 96),
+    (80, 100),
+    (120, 90),
+    (135, 72),
+];
+
 fn middle_engine(templates: [GestureShape; 3]) -> Engine {
     let bindings = (1..).zip(templates).map(|(id, shape)| {
         let activation = Activation::Gesture {
@@ -28,6 +42,10 @@ fn middle_engine(templates: [GestureShape; 3]) -> Engine {
 // 用两种采样间距核对形状得分和引擎分派。三个手势共享中键，松开时只能命中预期项。
 fn check(points: &[(i32, i32)], expected: &[u64]) {
     let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    check_with_templates(templates, points, expected);
+}
+
+fn check_with_templates(templates: [GestureShape; 3], points: &[(i32, i32)], expected: &[u64]) {
     let sample = drawn(points);
     let scores = templates.map(|template| template.match_score(&sample));
     if let [id] = expected {
@@ -219,6 +237,68 @@ fn slight_wobbles_at_both_ends_keep_the_intended_action() {
     check(
         &[(198, 99), (200, 100), (4, 99), (0, 94), (1, 0), (3, 2)],
         &[3],
+    );
+}
+
+#[test]
+fn lifted_copy_and_slanted_left_then_up_yield_to_exact_bindings() {
+    let paste = GestureShape::from_polyline(PASTE).unwrap();
+    for (original, points, id) in [
+        (COPY, WIDE_COPY_WITH_TAIL, 1),
+        (BACKSPACE, &[(100, 17), (0, 25), (0, 0)][..], 3),
+        (BACKSPACE, &[(100, 12), (0, 25), (0, 0)][..], 3),
+    ] {
+        check(points, &[id]);
+        let template = GestureShape::from_polyline(original).unwrap();
+        let exact = GestureShape::from_polyline(points).unwrap();
+        assert!(template.similarity(&exact) < GESTURE_ACCEPT);
+        let adjusted = template.match_score(&exact);
+        assert_eq!(adjusted, exact.match_score(&template));
+        assert!(adjusted >= GESTURE_ACCEPT);
+        assert!(adjusted + GESTURE_CLOSE_MARGIN < GESTURE_DUPLICATE);
+
+        // 单独注册这种画法后，应直接触发新绑定，不能弹出二选一。
+        check_with_templates([template, exact, paste], points, &[2]);
+    }
+}
+
+#[test]
+fn reversed_or_nearly_closed_copy_and_extra_turn_stay_unmatched() {
+    let mut reversed = WIDE_COPY_WITH_TAIL.to_vec();
+    reversed.reverse();
+    check(&reversed, &[]);
+    check(
+        &[
+            (120, 5),
+            (50, 0),
+            (10, 20),
+            (0, 50),
+            (10, 80),
+            (45, 100),
+            (100, 100),
+            (130, 80),
+            (135, 20),
+        ],
+        &[],
+    );
+    check(&[(100, 12), (0, 25), (0, 0), (20, 0)], &[]);
+}
+
+#[test]
+fn a_similar_chord_does_not_hide_a_steep_first_leg_or_a_rounded_bottom() {
+    // 这两笔到首尾连线的相对距离也接近折线，仍须区分起笔方向和尖角。
+    check(&[(100, 0), (0, 50), (0, 15)], &[]);
+    check(
+        &[
+            (0, 0),
+            (8, 35),
+            (28, 90),
+            (80, 100),
+            (132, 90),
+            (152, 35),
+            (160, 0),
+        ],
+        &[],
     );
 }
 
