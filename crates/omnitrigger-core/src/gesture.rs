@@ -207,11 +207,23 @@ impl GestureShape {
     }
 
     fn score_with_similarity(&self, drawn: &Self, direct: u16) -> u16 {
-        // 分差恰好等于候选间距也会询问。补偿不能干扰达到判重线的直接命中。
-        const LIMIT: u16 = GESTURE_DUPLICATE - GESTURE_CLOSE_MARGIN - 1;
         if !(100..1000).contains(&direct) {
             return direct;
         }
+        let score = self.bend_score(drawn, direct);
+        // 逐点距离和宽高补偿都可能略过额外的折返。只复核可能派发的候选。
+        if score >= GESTURE_ACCEPT
+            && let (Some(a), Some(b)) = (self.turn_profile(), drawn.turn_profile())
+            && (a.has_extra_turn(&b) || b.has_extra_turn(&a))
+        {
+            return 0;
+        }
+        score
+    }
+
+    fn bend_score(&self, drawn: &Self, direct: u16) -> u16 {
+        // 分差恰好等于候选间距也会询问。补偿不能干扰达到判重线的直接命中。
+        const LIMIT: u16 = GESTURE_DUPLICATE - GESTURE_CLOSE_MARGIN - 1;
         let (Some(a), Some(b)) = (Bend::new(self), Bend::new(drawn)) else {
             return direct;
         };
@@ -243,6 +255,50 @@ impl GestureShape {
         score
     }
 
+    /// 以首尾连线为弦，叉积表示各点到弦的有向距离乘以弦长。
+    fn chord_offsets(&self) -> [i32; GESTURE_SHAPE_POINTS] {
+        let (x, y) = self.points[0];
+        let (u, v) = self.points[GESTURE_SHAPE_POINTS - 1];
+        let (dx, dy) = (i32::from(u - x), i32::from(v - y));
+        self.points
+            .map(|(p, q)| i32::from(p - x) * dy - i32::from(q - y) * dx)
+    }
+
+    fn turn_profile(&self) -> Option<TurnProfile> {
+        let (x, y) = self.points[0];
+        let (u, v) = self.points[GESTURE_SHAPE_POINTS - 1];
+        let (dx, dy) = (i32::from(u - x), i32::from(v - y));
+        let span = dx.abs().max(dy.abs());
+        // 接近闭环时弦的方向不稳定，接近直线时主拐点不稳定。
+        if span < 400 {
+            return None;
+        }
+        let offsets = self.chord_offsets();
+        let (pivot, &peak) = offsets.iter().enumerate().max_by_key(|(_, d)| d.abs())?;
+        if peak.abs() < 300 * span {
+            return None;
+        }
+
+        // 从两端分别向主拐点扫描。V 的高度大致递增，W 会先下降再升高。
+        // 取离开此前最高点的最大落差，避免累计零碎的手抖。
+        let heights = offsets.map(|offset| offset * peak.signum());
+        let before = largest_drop(heights[..pivot].iter().copied());
+        let after = largest_drop(heights[pivot + 1..].iter().rev().copied());
+        let mut width = 0;
+        let mut height = 0;
+        let along = largest_drop(self.points.iter().map(|&(p, q)| {
+            width = width.max(i32::from(p).abs());
+            height = height.max(i32::from(q).abs());
+            i32::from(p - x) * dx + i32::from(q - y) * dy
+        }));
+        Some(TurnProfile {
+            peak: peak / span,
+            across: before.max(after) / span,
+            along: along / span,
+            crosses_both: dx.abs() * 5 >= width * 8 && dy.abs() * 5 >= height * 8,
+        })
+    }
+
     fn normalize(points: &[(i64, i64); GESTURE_SHAPE_POINTS]) -> Result<Self, GestureShapeError> {
         let (mut left, mut top, mut right, mut bottom) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
         for &(x, y) in points {
@@ -268,6 +324,40 @@ impl GestureShape {
         Ok(Self {
             points: points.map(|(x, y)| (scale(x, left, right), scale(y, top, bottom))),
         })
+    }
+}
+
+fn largest_drop(values: impl Iterator<Item = i32>) -> i32 {
+    let mut high = 0;
+    let mut drop = 0;
+    for value in values {
+        high = high.max(value);
+        drop = drop.max(high - value);
+    }
+    drop
+}
+
+/// 叉积和点积都除以弦的最大轴向跨度，与归一化坐标使用相同单位。
+struct TurnProfile {
+    peak: i32,
+    across: i32,
+    along: i32,
+    crosses_both: bool,
+}
+
+impl TurnProfile {
+    fn has_extra_turn(&self, simple: &Self) -> bool {
+        // 只分开一笔明显折返、另一笔平顺的情况，保留两条多折轨迹之间的容差。
+        const SMALL: i32 = 100;
+        if simple.across > SMALL {
+            return false;
+        }
+        // 横向折返须达到主拐点高度的两成。折到弦的另一侧成为主峰时也算。
+        let secondary = self.across >= 160 && 5 * self.across >= self.peak.abs();
+        let flipped = self.across > SMALL && self.peak.signum() != simple.peak.signum();
+        // 先左后上等沿两轴都跨过八成的手势，还要检查沿弦后退的第三段。
+        let retraced = simple.crosses_both && simple.along <= SMALL && self.along >= 250;
+        secondary || flipped || retraced
     }
 }
 
@@ -410,12 +500,8 @@ impl<'a> Bend<'a> {
     }
 
     fn chord_profile(&self) -> Option<ChordProfile> {
-        let points = &self.original.points;
-        let (x, y) = points[0];
-        let (u, v) = points[GESTURE_SHAPE_POINTS - 1];
-        let (dx, dy) = (i32::from(u - x), i32::from(v - y));
         // 闭环、近直线和跨弦往返的多折线沿用原评分。
-        let offsets = points.map(|(p, q)| i32::from(p - x) * dy - i32::from(q - y) * dx);
+        let offsets = self.original.chord_offsets();
         let peak = *offsets.iter().max_by_key(|h| h.abs())?;
         if peak.abs() < 500_000 {
             return None;
@@ -619,21 +705,32 @@ impl GestureTrace {
         points[..self.len].copy_from_slice(&self.points[..self.len]);
         points[self.len] = self.tip;
         let points = &mut points[..=self.len];
-        let long_enough = |points: &[(i32, i32)]| {
+        let length = |points: &[(i32, i32)]| {
             let at = |index: usize| (i64::from(points[index].0), i64::from(points[index].1));
-            let length: i64 = (1..points.len())
+            (1..points.len())
                 .map(|index| segment_length(at(index - 1), at(index)))
-                .sum();
-            length >= i64::from(GESTURE_MIN_LENGTH_PX) * FIXED
+                .sum::<i64>()
         };
-        if !long_enough(points) {
+        let minimum = i64::from(GESTURE_MIN_LENGTH_PX) * FIXED;
+        let total = length(points);
+        if total < minimum {
             let Some((index, corner)) = self.clipped else {
                 return Err(GestureShapeError::TooShort);
             };
             // 只替换一个采样点，不把往返抖动累加到长度里，复测仍须达到原门槛。
             points[index] = corner;
-            if !long_enough(points) {
+            if length(points) < minimum {
                 return Err(GestureShapeError::TooShort);
+            }
+        } else if self.len >= 2 && self.spacing == TRACE_SPACING_PX {
+            // 未跨过初始采样间距的末点最多各偏 2 px。短笔归一化会放大这段回拉，
+            // 仅在它占全长至少 5% 且去掉它仍足长时，才用上一个采样点收笔。
+            let last = points[self.len - 1];
+            if self.tip != last && turn(points[self.len - 2], last, self.tip).0 < 0 {
+                let tail = length(&points[self.len - 1..]);
+                if tail * 20 >= total && total - tail >= minimum {
+                    return GestureShape::from_polyline(&points[..self.len]);
+                }
             }
         }
         GestureShape::from_polyline(points)

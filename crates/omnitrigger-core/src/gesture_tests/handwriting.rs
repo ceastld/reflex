@@ -302,6 +302,87 @@ fn a_similar_chord_does_not_hide_a_steep_first_leg_or_a_rounded_bottom() {
     );
 }
 
+#[test]
+fn extra_turns_require_their_own_binding() {
+    let w = |y| [(0, 0), (25, 100), (50, y), (75, 100), (100, 0)];
+    let left_up_right_down = |d| [(200, 100), (0, 100), (0, 0), (d, 0), (d, d)];
+    let copy = GestureShape::from_polyline(COPY).unwrap();
+
+    // 每组第一笔原本会靠手写补偿命中，第二笔仅凭逐点相似度就能越过门槛。
+    for (simple, extra) in [
+        (PASTE, w(50)),
+        (PASTE, w(70)),
+        (BACKSPACE, left_up_right_down(35)),
+        (BACKSPACE, left_up_right_down(20)),
+    ] {
+        check(&extra, &[]);
+        let original = GestureShape::from_polyline(simple).unwrap();
+        let separate = GestureShape::from_polyline(&extra).unwrap();
+        let score = original.match_score(&separate);
+        assert!(score < GESTURE_ACCEPT, "{extra:?} {score}");
+        assert_eq!(score, separate.match_score(&original));
+
+        let both = [copy, original, separate];
+        check_with_templates(both, simple, &[2]);
+        check_with_templates(both, &extra, &[3]);
+    }
+
+    // 单独注册 W 后，手写稍有偏差也应只命中 W。
+    let variant = [(0, 0), (24, 96), (50, 53), (77, 100), (104, 0)];
+    check(&variant, &[]);
+    let both = [COPY, PASTE, &w(50)[..]].map(|p| GestureShape::from_polyline(p).unwrap());
+    check_with_templates(both, &variant, &[3]);
+}
+
+#[test]
+fn a_clear_return_after_the_second_leg_stays_distinct_from_left_then_up() {
+    // 顶端转向右侧时，轨迹相对首尾连线仍只有一个峰，但已经沿连线明显后退。
+    let corner = GestureShape::from_polyline(BACKSPACE).unwrap();
+    let copy = GestureShape::from_polyline(COPY).unwrap();
+    let right = [(200, 100), (0, 100), (0, 0), (40, 0)];
+    let down = [(200, 100), (0, 100), (0, 0), (0, 45)];
+    for points in [right, down] {
+        check(&points, &[]);
+        let separate = GestureShape::from_polyline(&points).unwrap();
+        assert!(corner.similarity(&separate) >= GESTURE_ACCEPT);
+        assert!(!corner.same_template(&separate));
+        check_with_templates([copy, corner, separate], &points, &[3]);
+    }
+}
+
+#[test]
+fn a_tiny_release_on_a_minimum_length_corner_is_not_an_extra_turn() {
+    let template = GestureShape::from_polyline(BACKSPACE).unwrap();
+    for start in [(20, 12), (22, 10)] {
+        for dx in -2..=2 {
+            for dy in -2..=2 {
+                let mut trace = GestureTrace::new(start);
+                for point in [(0, start.1), (0, 0), (dx, dy)] {
+                    trace.push(point);
+                }
+                let sample = trace.shape().unwrap();
+                assert!(
+                    template.match_score(&sample) >= GESTURE_ACCEPT,
+                    "{start:?} {dx} {dy}"
+                );
+            }
+        }
+    }
+    // 这段回拉恰好使总长达到 32 px，不得截掉或改变原来的长度规则。
+    let points = [(20, 10), (0, 10), (0, 0), (0, 2)];
+    let mut trace = GestureTrace::new(points[0]);
+    for &point in &points[1..] {
+        trace.push(point);
+    }
+    assert_eq!(trace.shape(), GestureShape::from_polyline(&points));
+}
+
+#[test]
+fn slight_retraces_on_release_keep_paste_and_backspace() {
+    check(&[(0, 0), (50, 100), (100, 0), (96, 8)], &[2]);
+    check(&[(200, 100), (0, 100), (0, 0), (5, 0), (5, 6)], &[3]);
+}
+
 // 高 100 的下半椭圆，每 22.5° 取一点。横坐标按宽度的千分比取整。
 fn half_ellipse(width: i32) -> [(i32, i32); 9] {
     [
