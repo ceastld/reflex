@@ -60,7 +60,7 @@ pub(super) fn miss<'a>(
     let Some(best) = examples
         .iter()
         .max_by_key(|e| (e.relevance, e.binding.spec.id))
-        .filter(|e| e.relevance + 2 * GESTURE_CLOSE_MARGIN >= GESTURE_ACCEPT)
+        .filter(|e| near(e.relevance))
     else {
         return retry();
     };
@@ -103,4 +103,8 @@ pub(super) fn miss<'a>(
         text: format!("未命中。对照「{label}」，{hint}"),
         reference: Some(best.template),
     }
+}
+
+pub(super) fn near(score: u16) -> bool {
+    score + 2 * GESTURE_CLOSE_MARGIN >= GESTURE_ACCEPT
 }

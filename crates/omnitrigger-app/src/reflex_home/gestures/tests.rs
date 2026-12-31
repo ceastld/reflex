@@ -208,6 +208,10 @@ fn isolated_gesture_review() {
 
                     // 选择练习目标前的自由试画不计入本轮。纠偏命中算一笔。
                     let paste_id = preview.ids[1];
+                    // 同样的两次漏判在预览中只能练习，不能向待确认方案追加画法。
+                    draw_paste_misses(v, paste_id, cx);
+                    assert!(v.practice_suggestion().is_none());
+                    assert_eq!(std::fs::read(&pending).unwrap(), record);
                     v.set_practice_target(Some(paste_id), cx);
                     check_round(v, paste_id, 0, 0);
                     draw_short_v(v, cx);
@@ -381,7 +385,7 @@ fn isolated_gesture_review() {
                 })
                 .unwrap();
             draw(cx);
-            handle
+            let suggestion = handle
                 .update(cx, |v, _, cx| {
                     v.confirm_home(cx).unwrap();
                     assert_eq!(shape(v.binding(preview.ids[0]).unwrap()), Some(right()));
@@ -391,6 +395,75 @@ fn isolated_gesture_review() {
                     v.confirm_home(cx).unwrap();
                     assert_eq!(v.triggers.bindings(), preview.next);
                     assert_eq!(v.home.input.read(cx).text_ref(), "未提交的需求");
+                    v.toggle_practice(cx);
+                    let paste_id = preview.ids[1];
+                    for next in [paste_id, preview.ids[0]] {
+                        draw_paste_misses(v, paste_id, cx);
+                        let stale = v.practice_suggestion().unwrap();
+                        v.set_practice_target(Some(next), cx);
+                        check_round(v, next, 0, 0);
+                        assert!(v.practice_suggestion().is_none());
+                        v.stage_practice_suggestion(stale, cx);
+                        assert!(v.home.draft.is_none() && !pending.exists());
+                    }
+
+                    draw_paste_misses(v, paste_id, cx);
+                    let candidate = v.practice_suggestion().unwrap();
+                    assert_eq!(candidate.id, paste_id);
+                    assert_eq!(
+                        (candidate.before, candidate.after, candidate.total),
+                        (0, 2, 2)
+                    );
+                    draw_review_stroke(v, paths[1], cx);
+                    let retained = v.practice_suggestion().unwrap();
+                    assert_eq!(retained.id, paste_id);
+                    assert_eq!(retained.drawn, candidate.drawn);
+                    assert_eq!((retained.before, retained.after, retained.total), (1, 3, 3));
+                    check_round(v, paste_id, 1, 3);
+                    assert!(!pending.exists());
+                    retained
+                })
+                .unwrap();
+            draw(cx);
+            let added = handle
+                .update(cx, |v, _, cx| {
+                    // 回放不改真实成绩。只有点核对后才生成方案，原配置仍保持不变。
+                    assert_eq!(v.practice_suggestion(), Some(suggestion));
+                    check_round(v, suggestion.id, 1, 3);
+                    v.stage_practice_suggestion(suggestion, cx);
+                    assert!(v.home.practice.is_none() && pending.exists());
+                    let draft = v.home.draft.as_ref().unwrap();
+                    assert_eq!(v.triggers.bindings(), preview.next);
+                    assert_eq!(settings::load_from(&path).unwrap(), preview.next);
+                    check_added_stroke(&preview, draft, suggestion.id, suggestion.drawn)
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |v, _, cx| {
+                    v.confirm_home(cx).unwrap();
+                    assert_eq!(shape(v.binding(added).unwrap()), Some(suggestion.drawn));
+                    v.toggle_practice(cx);
+                    let mut exact = false;
+                    for route in &PASTE_MISSES {
+                        draw_review_stroke(v, route, cx);
+                        let matches = v.practice_matches();
+                        assert_eq!(matches.len(), 1);
+                        assert_eq!(matches[0].0, added);
+                        exact |= matches[0].1 == 1000;
+                    }
+                    assert!(exact, "至少一笔应与新增画法完全相同");
+                    draw_review_stroke(v, paths[1], cx);
+                    assert_eq!(v.practice_matches(), [(suggestion.id, 1000)]);
+                    v.toggle_practice(cx);
+                    v.home.draft = reflex::pending(&path, true).unwrap();
+                    assert_eq!(v.home.draft.as_ref().unwrap().ids, [added]);
+                    v.confirm_home(cx).unwrap();
+                    assert_eq!(v.triggers.bindings(), preview.next);
+                    assert_eq!(settings::load_from(&path).unwrap(), preview.next);
+                    assert_eq!(v.home.input.read(cx).text_ref(), "未提交的需求");
+                    assert!(v.hits.is_empty() && !pending.exists());
+                    assert_eq!(v.manual_run_count, 0);
                     // 给横段为竖段两倍的退格新增等长画法，原绑定必须保留。
                     v.toggle_practice(cx);
                     draw_corner(v, 100., cx);
@@ -515,6 +588,37 @@ fn isolated_gesture_review() {
             cx.quit();
         });
     recv.recv().unwrap();
+}
+
+const PASTE_MISSES: [[[i32; 2]; 3]; 2] = [
+    [[0, 0], [10, 100], [100, 0]],
+    [[0, 0], [10, 100], [100, 10]],
+];
+
+fn draw_paste_misses(v: &mut Workspace, target: u64, cx: &mut Context<Workspace>) {
+    v.set_practice_target(Some(target), cx);
+    for (index, route) in PASTE_MISSES.iter().enumerate() {
+        assert!(v.practice_suggestion().is_none());
+        draw_review_stroke(v, route, cx);
+        assert!(v.practice_matches().is_empty());
+        check_round(v, target, 0, index as u32 + 1);
+    }
+}
+
+fn check_added_stroke(saved: &Preview, draft: &Preview, source: u64, drawn: GestureShape) -> u64 {
+    assert_eq!(draft.ids.len(), 1);
+    let added = draft.ids[0];
+    assert!(saved.after(added).is_none());
+    let mut expected = saved.next.clone();
+    let mut alias = saved.after(source).unwrap().clone();
+    alias.spec.id = added;
+    let Activation::Gesture { shape, .. } = &mut alias.spec.activation else {
+        panic!("源操作应为手势");
+    };
+    *shape = drawn;
+    expected.push(alias);
+    assert_eq!(draft.next, expected);
+    added
 }
 
 fn check_round(v: &Workspace, target: u64, hits: u32, total: u32) {
@@ -681,6 +785,76 @@ fn acceptance_and_distance_from_the_best_are_both_inclusive() {
             ]
         );
     }
+}
+
+#[test]
+fn two_similar_misses_are_needed_within_the_same_replay_window() {
+    use practice::{Outcome, Round};
+    let preview = draft(vec![gesture("middle", 655)]);
+    let mut round = Round::new(preview.after(preview.ids[0]).unwrap().clone());
+    let mut pad = GestureDraft::default();
+    pad.load(Some(right()));
+    round.remember(&pad, Outcome::Miss, true, &preview.next);
+    assert!(round.replay.suggestion.is_none());
+    round.remember(&pad, Outcome::Miss, true, &preview.next);
+    let candidate = round.replay.suggestion.unwrap();
+    assert_eq!(candidate.drawn, right());
+    assert_eq!(
+        (candidate.before, candidate.after, candidate.total),
+        (0, 2, 2)
+    );
+    pad.load(None);
+    for _ in 0..10 {
+        round.remember(&pad, Outcome::Miss, true, &preview.next);
+    }
+    let latest = round.replay.suggestion.unwrap();
+    assert_eq!((latest.before, latest.after, latest.total), (0, 2, 12));
+    round.remember(&pad, Outcome::Miss, true, &preview.next);
+    assert!(round.replay.suggestion.is_none());
+}
+
+#[test]
+fn competing_actions_and_unrelated_strokes_do_not_teach_a_shortcut() {
+    use practice::{Outcome, Round};
+    for (score, enabled) in [(640, true), (1000, false), (1000, true)] {
+        let mut other = gesture("right", score);
+        other["action"]["keys"] = json!([162, 86]);
+        other["enabled"] = json!(enabled);
+        let preview = draft(vec![gesture("middle", 655), other]);
+        let mut round = Round::new(preview.after(preview.ids[0]).unwrap().clone());
+        let mut pad = GestureDraft::default();
+        for drawn in [right(), right().reversed()] {
+            pad.load(Some(drawn));
+            let empty = compare(&preview, &drawn).is_empty();
+            for _ in 0..2 {
+                round.remember(&pad, Outcome::Miss, empty, &preview.next);
+                assert!(round.replay.suggestion.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn adding_a_drawing_must_not_turn_another_action_into_a_choice() {
+    use practice::{Outcome, Round};
+    // 试画位于新画法与另一条操作的正中间，距两者各 210 个归一化单位。
+    let mut other = gesture("right", 1420);
+    other["action"]["keys"] = json!([162, 86]);
+    let preview = draft(vec![gesture("middle", 655), other]);
+    let mut round = Round::new(preview.after(preview.ids[0]).unwrap().clone());
+    let mut pad = GestureDraft::default();
+    pad.load(Some(right()));
+    for _ in 0..2 {
+        round.remember(&pad, Outcome::Miss, true, &preview.next);
+    }
+    let suggested = round.replay.suggestion.unwrap();
+    let midway = draft(vec![gesture("middle", 1210)]);
+    let drawn = shape(midway.after(midway.ids[0]).unwrap()).unwrap();
+    assert_eq!(compare(&preview, &drawn), [(preview.ids[1], 790)]);
+    assert_eq!(suggested.drawn.match_score(&drawn), 790);
+    pad.load(Some(drawn));
+    round.remember(&pad, Outcome::Miss, false, &preview.next);
+    assert!(round.replay.suggestion.is_none());
 }
 
 #[test]

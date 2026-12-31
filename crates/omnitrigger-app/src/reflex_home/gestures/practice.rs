@@ -5,6 +5,7 @@ pub(super) struct Round {
     pub(super) target: Binding,
     pub(super) hits: u32,
     pub(super) total: u32,
+    pub(super) replay: replay::Replay,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,11 +31,12 @@ impl Round {
             target,
             hits: 0,
             total: 0,
+            replay: replay::Replay::default(),
         }
     }
 
     // 同名操作可能做不同的事。只对按键和时序完全一致的快捷键合并画法。
-    fn accepts(&self, item: &Binding) -> bool {
+    pub(super) fn accepts(&self, item: &Binding) -> bool {
         self.target == *item
             || (matches!(self.target.action, ActionSpec::SendShortcut(_))
                 && item.action == self.target.action)
@@ -139,9 +141,23 @@ impl Workspace {
             return;
         }
         // 先让全部已启用的画法参与比较，再判定目标是否胜出。
-        let outcome = round.outcome(&self.practice_matches(), |id| self.practice_binding(id));
-        if let Some(round) = self.home.practice.as_mut().and_then(|p| p.round.as_mut()) {
-            round.record(outcome);
+        let matches = self.practice_matches();
+        let outcome = round.outcome(&matches, |id| self.practice_binding(id));
+        let saved = self.home_idle() && !self.home_changes_pending();
+        let Some(practice) = &mut self.home.practice else {
+            return;
+        };
+        let Some(round) = &mut practice.round else {
+            return;
+        };
+        round.record(outcome);
+        if saved && matches!(round.target.action, ActionSpec::SendShortcut(_)) {
+            round.remember(
+                &practice.pad,
+                outcome,
+                matches.is_empty(),
+                self.triggers.bindings(),
+            );
         }
     }
 

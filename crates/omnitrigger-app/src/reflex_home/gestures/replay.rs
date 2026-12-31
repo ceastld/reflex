@@ -1,0 +1,305 @@
+//! 仅用当前练习中最近的几笔验证一条新增画法，不监听日常输入。
+use super::practice::{Outcome, Round};
+use super::*;
+use std::collections::VecDeque;
+
+const WINDOW: usize = 12;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Suggestion {
+    pub(super) id: u64,
+    pub(super) drawn: GestureShape,
+    pub(super) before: usize,
+    pub(super) after: usize,
+    pub(super) total: usize,
+}
+
+struct Attempt {
+    drawn: Option<GestureShape>,
+    correction: Option<GestureCorrection>,
+    outcome: Outcome,
+    empty: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Replay {
+    recent: VecDeque<Attempt>,
+    pub(super) suggestion: Option<Suggestion>,
+}
+
+struct Baseline<'a> {
+    attempt: &'a Attempt,
+    matches: Vec<(u64, u16)>,
+    corrected: bool,
+}
+
+impl Baseline<'_> {
+    // 多一个候选只会提高最高分，原来落在选择范围之外的候选不会再次入围。
+    // 新画法若直接命中，整笔优先，原先通过纠偏入围的所有候选均作废。
+    fn with_extra(&self, id: u64, template: GestureShape) -> Vec<(u64, u16)> {
+        let Some(drawn) = self.attempt.drawn else {
+            return Vec::new();
+        };
+        let mut score = template.match_score(&drawn);
+        if self.corrected {
+            if score >= GESTURE_ACCEPT {
+                return vec![(id, score)];
+            }
+            score = self.attempt.correction.map_or(0, |c| c.score(&template));
+        }
+        rank_scores(self.matches.iter().copied().chain([(id, score)]))
+    }
+}
+
+impl Round {
+    pub(super) fn remember(
+        &mut self,
+        pad: &GestureDraft,
+        outcome: Outcome,
+        empty: bool,
+        live: &[Binding],
+    ) {
+        if self.replay.recent.len() == WINDOW {
+            self.replay.recent.pop_front();
+        }
+        self.replay.recent.push_back(Attempt {
+            drawn: pad.shape,
+            correction: pad.correction,
+            outcome,
+            empty,
+        });
+        self.replay.suggestion = self.suggest(live);
+    }
+
+    // 用实际评分寻找接近目标的漏判。反向判重或被形状检查判零的笔迹不作为候选。
+    fn plausible(&self, drawn: GestureShape, live: &[Binding]) -> bool {
+        let mut target = 0;
+        let mut other = 0;
+        for item in live {
+            let Some(template) = shape(item) else {
+                continue;
+            };
+            if !item.enabled {
+                if template.same_template(&drawn) {
+                    return false;
+                }
+                continue;
+            }
+            let score = template.match_score(&drawn);
+            if self.accepts(item) {
+                if template.same_template(&drawn.reversed()) {
+                    return false;
+                }
+                target = target.max(score);
+            } else {
+                other = other.max(score);
+            }
+        }
+        advice::near(target) && target < GESTURE_ACCEPT && target > other + GESTURE_CLOSE_MARGIN
+    }
+
+    fn suggest(&self, live: &[Binding]) -> Option<Suggestion> {
+        let recent = &self.replay.recent;
+        let misses: Vec<_> = recent
+            .iter()
+            .filter(|a| a.empty && a.outcome == Outcome::Miss)
+            .filter_map(|a| a.drawn)
+            .collect();
+        if misses.len() < 2 || !matches!(self.target.action, ActionSpec::SendShortcut(_)) {
+            return None;
+        }
+        let candidates: Vec<_> = misses
+            .into_iter()
+            .filter(|&d| self.plausible(d, live))
+            .collect();
+        if candidates.len() < 2 {
+            return None;
+        }
+        // 临时编号只用于本次回放，不向服务分配真实编号。
+        let extra = live.iter().map(|b| b.spec.id).max()?.checked_add(1)?;
+        let lookup = |id| {
+            if id == extra {
+                Some(&self.target)
+            } else {
+                live.iter().find(|b| b.spec.id == id)
+            }
+        };
+        if lookup(self.target.spec.id) != Some(&self.target) {
+            return None;
+        }
+        let current = || templates(None, live).map(|(b, route)| (b.spec.id, route));
+        let mut baseline = Vec::new();
+        for attempt in recent {
+            let Some(drawn) = &attempt.drawn else {
+                continue;
+            };
+            let (matches, corrected) = compare_stroke(current, drawn, attempt.correction.as_ref());
+            if matches.is_empty() != attempt.empty
+                || self.outcome(&matches, lookup) != attempt.outcome
+            {
+                return None;
+            }
+            baseline.push(Baseline {
+                attempt,
+                matches,
+                corrected,
+            });
+        }
+        let before = recent.iter().filter(|a| a.outcome == Outcome::Hit).count();
+        candidates
+            .iter()
+            .copied()
+            .filter_map(|drawn| {
+                // 至少还有另一笔支持该模板，不能只拿自身的满分当证据。
+                if candidates
+                    .iter()
+                    .filter(|d| drawn.same_template(d))
+                    .take(2)
+                    .count()
+                    < 2
+                {
+                    return None;
+                }
+                let mut after = 0;
+                for sample in &baseline {
+                    let result = sample.with_extra(extra, drawn);
+                    let hit = self.outcome(&result, lookup) == Outcome::Hit;
+                    // 不损失原有命中，也不抢走其他操作或改变原有的选择结果。
+                    if sample.attempt.outcome == Outcome::Hit {
+                        if !hit {
+                            return None;
+                        }
+                    } else if !sample.matches.is_empty() && result != sample.matches {
+                        return None;
+                    }
+                    after += usize::from(hit);
+                }
+                (after >= before + 2).then_some(Suggestion {
+                    id: self.target.spec.id,
+                    drawn,
+                    before,
+                    after,
+                    total: recent.len(),
+                })
+            })
+            .max_by_key(|s| s.after)
+    }
+}
+
+impl Workspace {
+    pub(super) fn practice_suggestion(&self) -> Option<Suggestion> {
+        let practice = self.home.practice.as_ref()?;
+        let round = practice.round.as_ref()?;
+        if !self.home_idle()
+            || self.home_changes_pending()
+            || practice.pad.is_drawing()
+            || !self.can_pick_practice()
+            || self.practice_target(round.target.spec.id) != Some(&round.target)
+            || self
+                .action_unavailable_reason(&round.target.action)
+                .is_some()
+        {
+            return None;
+        }
+        round.replay.suggestion
+    }
+
+    pub(super) fn stage_practice_suggestion(
+        &mut self,
+        expected: Suggestion,
+        cx: &mut Context<Self>,
+    ) {
+        if self.practice_suggestion() != Some(expected) {
+            return;
+        }
+        let live = self.triggers.bindings();
+        let current = self
+            .home
+            .practice
+            .as_ref()
+            .and_then(|p| p.round.as_ref())
+            .and_then(|round| round.suggest(live));
+        if current != Some(expected) {
+            return;
+        }
+        let request = additional(&settings::path(), live, expected.id, expected.drawn);
+        match request {
+            Ok(request) => self.stage_home(request, cx),
+            Err(reason) => {
+                if let Some(practice) = &mut self.home.practice {
+                    practice.issue = Some(reason);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn practice_suggestion_view(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let suggestion = self.practice_suggestion()?;
+        let text = format!(
+            "保留原手势，加上这笔后，最近 {} 笔回放命中 {} → {} 次。",
+            suggestion.total, suggestion.before, suggestion.after
+        );
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(review_icon(
+                    suggestion.drawn,
+                    44.,
+                    rgb(theme::ACCENT).into(),
+                ))
+                .child(detail_line(text, theme::TEXT_SOFT).flex_1().min_w_0())
+                .child(
+                    small(button(
+                        "practice-review-add",
+                        "核对新画法",
+                        Tone::Secondary,
+                        true,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.stage_practice_suggestion(suggestion, cx);
+                    })),
+                ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incremental_replay_matches_a_fresh_comparison_including_corrections() {
+        let v = GestureShape::from_polyline(&[(0, 0), (8, 14), (16, 0)]).unwrap();
+        let full = GestureShape::from_polyline(&[(0, 0), (8, 14), (16, 0), (16, 4)]).unwrap();
+        let other = v.reversed();
+        let attempt = Attempt {
+            drawn: Some(full),
+            correction: Some(GestureCorrection::Release(v)),
+            outcome: Outcome::Hit,
+            empty: false,
+        };
+        for original in [v, full, other] {
+            let (matches, corrected) = compare_stroke(
+                || [(7, original)].into_iter(),
+                &full,
+                attempt.correction.as_ref(),
+            );
+            let baseline = Baseline {
+                attempt: &attempt,
+                matches,
+                corrected,
+            };
+            for extra in [v, full, other] {
+                let (expected, _) = compare_stroke(
+                    || [(7, original), (8, extra)].into_iter(),
+                    &full,
+                    attempt.correction.as_ref(),
+                );
+                assert_eq!(baseline.with_extra(8, extra), expected);
+            }
+        }
+    }
+}

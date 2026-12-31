@@ -10,6 +10,7 @@ mod advice;
 mod practice;
 #[cfg(test)]
 mod replacement_tests;
+mod replay;
 #[cfg(test)]
 mod tests;
 
@@ -218,8 +219,11 @@ fn rank_by(
     templates: impl Iterator<Item = (u64, GestureShape)>,
     score_for: impl Fn(&GestureShape) -> u16,
 ) -> Vec<(u64, u16)> {
-    let mut results: Vec<_> = templates
-        .map(|(id, template)| (id, score_for(&template)))
+    rank_scores(templates.map(|(id, template)| (id, score_for(&template))))
+}
+
+fn rank_scores(scores: impl Iterator<Item = (u64, u16)>) -> Vec<(u64, u16)> {
+    let mut results: Vec<_> = scores
         .filter(|(_, score)| *score >= GESTURE_ACCEPT)
         .collect();
     results.sort_by_key(|&(_, score)| std::cmp::Reverse(score));
@@ -227,6 +231,22 @@ fn rank_by(
         results.retain(|&(_, score)| score + GESTURE_CLOSE_MARGIN >= best);
     }
     results
+}
+
+// 试画和添加画法前的回放都先看完整轨迹。第二个返回值表示是否进入过纠偏。
+fn compare_stroke<I: Iterator<Item = (u64, GestureShape)>>(
+    candidates: impl Fn() -> I,
+    drawn: &GestureShape,
+    correction: Option<&GestureCorrection>,
+) -> (Vec<(u64, u16)>, bool) {
+    let full = rank(candidates(), drawn);
+    let Some(correction) = correction.filter(|_| full.is_empty()) else {
+        return (full, false);
+    };
+    (
+        rank_by(candidates(), |template| correction.score(template)),
+        true,
+    )
 }
 
 impl Workspace {
@@ -327,11 +347,7 @@ impl Workspace {
             templates(self.home.draft.as_ref(), self.triggers.bindings())
                 .map(|(b, s)| (b.spec.id, s))
         };
-        let full = rank(candidates(), drawn);
-        let Some(correction) = pad.correction.as_ref().filter(|_| full.is_empty()) else {
-            return full;
-        };
-        rank_by(candidates(), |template| correction.score(template))
+        compare_stroke(candidates, drawn, pad.correction.as_ref()).0
     }
 
     fn feedback(&self, practice: &Practice, matches: &[(u64, u16)]) -> Feedback {
@@ -527,7 +543,8 @@ impl Workspace {
                             })
                             .child(detail_line(feedback.text, theme::ACCENT).flex_1().min_w_0())
                     }
-                }),
+                })
+                .children(self.practice_suggestion_view(cx)),
         )
     }
 }
