@@ -165,6 +165,50 @@ fn tiny_v_keeps_its_tip_across_rounded_mouse_packets() {
 }
 
 #[test]
+fn tiny_v_survives_rounding_across_two_short_steps_before_the_tip() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    let recorded = |points: &[(i32, i32)]| {
+        let mut trace = GestureTrace::new(points[0]);
+        for &point in &points[1..] {
+            trace.push(point);
+        }
+        trace.shape()
+    };
+    // 实际走过 32 px，漏掉 (8, 14) 后只剩约 29 px。
+    for points in [
+        &[(0, 0), (5, 9), (6, 12), (8, 14), (16, 0)][..],
+        &[(0, 0), (5, 9), (6, 12), (7, 13), (8, 14), (16, 0)],
+        &[(0, 0), (5, 9), (6, 12), (8, 13), (8, 14), (16, 0)],
+        &[(0, 0), (5, 9), (6, 12), (8, 14), (16, 0), (16, 0)],
+        &[(0, 0), (5, 9), (6, 12), (8, 14), (10, 10), (13, 5), (16, 0)],
+    ] {
+        assert!(recorded(points).is_ok(), "{points:?}");
+        check_release_packets(middle_engine(templates), points, &[2]);
+    }
+
+    // 原采样已足长时保持原形状。真正短的笔画和往返抖动仍不能凑足长度。
+    let original = recorded(&[(0, 0), (5, 9), (6, 12), (21, 0)]).unwrap();
+    let long = [(0, 0), (5, 9), (6, 12), (8, 14), (21, 0)];
+    assert_eq!(recorded(&long), Ok(original));
+    let short = [(0, 0), (5, 9), (6, 12), (8, 14), (14, 0)];
+    let jitter = |p| [(0, 0), (5, 9), (6, 12), (8, 14), p, (8, 14), p, (16, 0)];
+    let steep = [(0, 0), (1, 6), (1, 10), (1, 13), (2, 15), (13, 0)];
+    let marginal = [(0, 0), (1, 3), (1, 7), (3, 10), (3, 12), (20, 2)];
+    let slanted = [(20, 2), (14, 5), (9, 7), (3, 11), (1, 11), (0, 0)];
+    for points in [
+        &short[..],
+        &jitter((6, 12)),
+        &jitter((5, 11)),
+        &steep,
+        &marginal,
+        &slanted,
+    ] {
+        assert_eq!(recorded(points), Err(GestureShapeError::TooShort));
+        check_release_packets(middle_engine(templates), points, &[]);
+    }
+}
+
+#[test]
 fn tip_recovery_ignores_short_strokes_jitter_and_already_long_enough_shapes() {
     let mut trace = GestureTrace::new((0, 0));
     for point in [(7, 11), (8, 13), (16, 0)] {

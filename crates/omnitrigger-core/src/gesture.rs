@@ -896,6 +896,8 @@ pub struct GestureTrace {
     // 斜线取整后可能不再严格共线。仅在常规采样太短时试用最近一次确认的拐点。
     rounded: Option<(i32, i32)>,
     clipped: Option<(usize, (i32, i32))>,
+    // 两小段都取整时，仅看相邻点会错过尖点。另记原始落点和回程的首个采样下标。
+    skipped_tip: Option<(usize, (i32, i32))>,
     // 仅用于收笔复核。保留间距内首个达到 2 px 的中间点，避免抹掉小拐角。
     pending_step: Option<(i32, i32)>,
     last_step: Option<(i32, i32)>,
@@ -916,6 +918,7 @@ impl GestureTrace {
             corner: None,
             rounded: None,
             clipped: None,
+            skipped_tip: None,
             pending_step: None,
             last_step: None,
             opening: Opening::default(),
@@ -958,6 +961,9 @@ impl GestureTrace {
             self.opening.push(position);
         }
         if within_spacing {
+            if moved && self.len >= 2 && self.spacing == TRACE_SPACING_PX {
+                self.track_short_tip(last, position);
+            }
             if (dx, dy) == (0, 0) {
                 self.corner = None;
                 self.rounded = None;
@@ -1003,6 +1009,7 @@ impl GestureTrace {
         }
         if self.len == TRACE_POINTS {
             self.clipped = None;
+            self.skipped_tip = None;
             // 隔点抽稀并把间距加倍：形状保持，长轨迹的工作量与内存仍有界。
             for index in 1..TRACE_POINTS / 2 {
                 self.points[index] = self.points[index * 2];
@@ -1143,6 +1150,50 @@ impl GestureTrace {
         Some(variant)
     }
 
+    // 沿整段来向保留采样间距内走得最远的一点。退回采样点或其后方即作废。
+    fn track_short_tip(&mut self, last: (i32, i32), point: (i32, i32)) {
+        let pending = self.skipped_tip.filter(|(at, _)| *at == self.len);
+        let advance = |p| turn(self.origin, last, p).0;
+        let distance = advance(point);
+        if distance <= 0 {
+            if pending.is_some() {
+                self.skipped_tip = None;
+            }
+        } else if pending.is_none_or(|(_, old)| advance(old) < distance)
+            && follows_segment(self.origin, &[last], point)
+        {
+            self.skipped_tip = Some((self.len, point));
+        }
+    }
+
+    // 仅在常规采样和原有拐点修复都太短时，复核由两条直边组成的整笔。
+    // 两边各自沿线前进，距离只计起点、实际经过的尖点和松手点，不累加取整或抖动。
+    fn short_corner(&self) -> Option<GestureShape> {
+        let (at, corner) = self.skipped_tip.filter(|(i, _)| *i < self.len)?;
+        let (dot, cross, _) = turn(self.origin, corner, self.tip);
+        let end = self.len - usize::from(self.points[self.len - 1] == self.tip);
+        let path = [self.origin, corner, self.tip];
+        let first = path_length(&path[..=1]);
+        let second = path_length(&path[1..]);
+        // 短尾、原路回退和接近直线的移动不能补成折线。
+        if cross.abs() <= dot
+            || 2 * cross.abs() <= -dot
+            || first + second < i64::from(GESTURE_MIN_LENGTH_PX) * FIXED
+            || 4 * first.min(second) < first + second
+            || !follows_segment(self.origin, &self.points[1..at], corner)
+            || !follows_segment(corner, &self.points[at..end], self.tip)
+        {
+            return None;
+        }
+        // 斜边在两个轴上的位移都须超过一个采样间距。只有一边接近竖直或水平时，
+        // 不把取整造成的偏移当成 V，也不把斜折线当成横竖直角。
+        let diagonal = [self.origin, self.tip]
+            .iter()
+            .all(|p| p.0.abs_diff(corner.0).min(p.1.abs_diff(corner.1)) > TRACE_SPACING_PX as u32);
+        let shape = GestureShape::from_polyline(&path).ok()?;
+        (diagonal || Bend::new(&shape)?.axis_corner().is_some()).then_some(shape)
+    }
+
     fn finish(
         &self,
         corrected_start: Option<(i32, i32)>,
@@ -1162,16 +1213,19 @@ impl GestureTrace {
         let minimum = i64::from(GESTURE_MIN_LENGTH_PX) * FIXED;
         let total = path_length(points);
         if total < minimum {
-            let Some((index, corner)) = self.clipped.filter(|(i, _)| *i > start && i + 1 < end)
-            else {
-                return Err(GestureShapeError::TooShort);
-            };
-            // 只替换一个采样点，不把往返抖动累加到长度里，复测仍须达到原门槛。
-            points[index - start] = corner;
-            if path_length(points) < minimum {
-                return Err(GestureShapeError::TooShort);
+            if let Some((index, corner)) = self.clipped.filter(|(i, _)| *i > start && i + 1 < end) {
+                // 只替换一个采样点，不把往返抖动累加到长度里，复测仍须达到原门槛。
+                points[index - start] = corner;
+                if path_length(points) >= minimum {
+                    return GestureShape::from_polyline(points);
+                }
             }
-        } else if len >= 2 && self.spacing == TRACE_SPACING_PX {
+            if start == 0 && end == self.len {
+                return self.short_corner().ok_or(GestureShapeError::TooShort);
+            }
+            return Err(GestureShapeError::TooShort);
+        }
+        if len >= 2 && self.spacing == TRACE_SPACING_PX {
             // 未跨过初始采样间距的末点最多各偏 2 px。短笔归一化会放大这段回拉，
             // 仅在它占全长至少 5% 且去掉它仍足长时，才用上一个采样点收笔。
             let last = points[len - 1];

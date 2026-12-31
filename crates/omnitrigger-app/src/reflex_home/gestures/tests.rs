@@ -180,6 +180,12 @@ fn isolated_gesture_review() {
                     let feedback = v.feedback(pad, &[]);
                     assert_eq!(feedback.text, initial_feedback);
                     assert!(feedback.reference.is_none());
+                    // 快速小 V 的尖点距前一采样各 2 px，最后一段只收到松手坐标。
+                    draw_review_stroke(v, &[[0, 0], [5, 9], [6, 12], [8, 14], [16, 0]], cx);
+                    let matches = v.practice_matches();
+                    assert_eq!(matches.len(), 1);
+                    assert_eq!(matches[0].0, preview.ids[1]);
+                    assert!(!v.home.practice.as_ref().unwrap().pad.too_short());
                     // 预览与已保存列表都按物理坐标复核。此处 2 倍缩放，抬起偏移 4 px。
                     draw_short_v(v, cx);
                     let matches = v.practice_matches();
