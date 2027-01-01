@@ -510,6 +510,94 @@ fn the_most_similar_gesture_wins() {
 }
 
 #[test]
+fn gesture_context_overlaps_requires_the_same_button_and_physical_prefixes() {
+    let gesture_on = |button, held: &[Button]| {
+        spec(
+            2,
+            held,
+            Activation::Gesture {
+                button,
+                shape: shape(&[Down]),
+            },
+        )
+    };
+    let x1 = Button::Mouse(MouseButton::X1);
+    let ctrl = Button::Key(0xa2);
+    let a = gesture_on(x1, &[CAPS, ctrl]);
+    let b = gesture_on(x1, &[ctrl, CAPS]);
+    assert_eq!(a.gesture_context_overlaps(&b), Ok(true));
+    assert_eq!(b.gesture_context_overlaps(&a), Ok(true));
+    for other in [
+        gesture_on(MIDDLE, &a.held),
+        gesture_on(Button::Mouse(MouseButton::X2), &a.held),
+        gesture_on(x1, &[CAPS]),
+        gesture_on(x1, &[CAPS, Button::Key(0xa3)]),
+        gesture_on(x1, &[CAPS, Button::Key(0x11)]),
+        spec(3, &a.held, Activation::Press(x1)),
+    ] {
+        assert_eq!(a.gesture_context_overlaps(&other), Ok(false));
+        assert_eq!(other.gesture_context_overlaps(&a), Ok(false));
+    }
+}
+
+#[test]
+fn gesture_context_overlaps_checks_foreground_and_pointer_independently() {
+    let mut a = gesture(1, &[Up]);
+    a.process_scope.allow.push("Chrome.EXE".into());
+    a.pointer_scope.allow.push("Reader.exe".into());
+    let mut b = gesture(2, &[Left]);
+    assert_eq!(a.gesture_context_overlaps(&b), Ok(true));
+    b.process_scope.allow.push("chrome".into());
+    b.pointer_scope.allow.push("READER".into());
+    assert_eq!(a.gesture_context_overlaps(&b), Ok(true));
+    b.process_scope.allow.clear();
+    b.process_scope.deny.push("chrome".into());
+    assert_eq!(a.gesture_context_overlaps(&b), Ok(false));
+    b.process_scope.deny.clear();
+    b.pointer_scope.allow = vec!["chrome".into()];
+    assert_eq!(a.gesture_context_overlaps(&b), Ok(false));
+}
+
+#[test]
+fn gesture_context_overlaps_checks_regions_and_propagates_invalid_scopes() {
+    let mut a = gesture(1, &[Right]);
+    let mut b = gesture(2, &[Right]);
+    a.conditions.push(TriggerCondition::PointerRegion(
+        PointerRegion::ScreenCorner {
+            corner: ScreenCorner::TopLeft,
+            size_px: 10,
+        },
+    ));
+    let edge = |edge| {
+        TriggerCondition::PointerRegion(PointerRegion::ScreenEdge {
+            edge,
+            thickness_px: 4,
+        })
+    };
+    b.conditions.push(edge(ScreenEdge::Left));
+    assert_eq!(a.gesture_context_overlaps(&b), Ok(true));
+    b.conditions[0] = edge(ScreenEdge::Right);
+    assert_eq!(a.gesture_context_overlaps(&b), Ok(false));
+    // 单像素边界包括显示器接缝，沿用注册时的保守判断。
+    b.conditions[0] = TriggerCondition::PointerRegion(PointerRegion::ScreenBoundary {
+        edge: ScreenEdge::Right,
+    });
+    assert_eq!(a.gesture_context_overlaps(&b), Ok(true));
+    b.conditions.clear();
+    b.pointer_scope.allow.push("bad/path".into());
+    assert!(matches!(
+        a.gesture_context_overlaps(&b),
+        Err(ProcessScopeError::InvalidName { .. })
+    ));
+    b.pointer_scope.allow.clear();
+    a.process_scope.allow = vec!["chrome.exe".into(), "CHROME".into()];
+    assert!(matches!(
+        a.gesture_context_overlaps(&b),
+        Err(ProcessScopeError::DuplicateName { .. })
+    ));
+}
+
+#[test]
 fn same_shape_prefers_the_most_specific_scope_while_other_scopes_still_join() {
     let mut scoped = gesture(1, &[Right]);
     scoped.process_scope.allow = vec!["chrome.exe".into()];

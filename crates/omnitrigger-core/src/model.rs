@@ -106,6 +106,46 @@ pub struct TriggerSpec {
 }
 
 impl TriggerSpec {
+    /// 保守判断两条手势能否在同一次按下时成为练习候选。
+    /// 接受注册前的有效配置，不要求前缀已排序或进程名已规范化。
+    /// 此处只比较输入条件，不考虑动作、轨迹分数和范围优先级。
+    pub fn gesture_context_overlaps(&self, other: &Self) -> Result<bool, crate::ProcessScopeError> {
+        fn overlap(a: &ProcessScope, b: &ProcessScope) -> Result<bool, crate::ProcessScopeError> {
+            // 全局范围不限制另一方，仍须校验非全局一侧的名单。
+            if a.is_global() && b.is_global() {
+                return Ok(true);
+            }
+            let a = a.normalized()?;
+            let b = b.normalized()?;
+            Ok(a.is_global() || b.is_global() || a.intersects(&b))
+        }
+
+        let (
+            Activation::Gesture {
+                button: Button::Mouse(a),
+                ..
+            },
+            Activation::Gesture {
+                button: Button::Mouse(b),
+                ..
+            },
+        ) = (self.activation, other.activation)
+        else {
+            return Ok(false);
+        };
+        // 手势要求完整的物理前缀集合，左右修饰键和鼠标侧键各自独立。
+        if a != b
+            || self.held.len() != other.held.len()
+            || !self.held.iter().all(|key| other.held.contains(key))
+            || !crate::regions::conditions_overlap(&self.conditions, &other.conditions)
+        {
+            return Ok(false);
+        }
+        let foreground = overlap(&self.process_scope, &other.process_scope)?;
+        let pointer = overlap(&self.pointer_scope, &other.pointer_scope)?;
+        Ok(foreground && pointer)
+    }
+
     /// 观察模式中的泛型修饰键代表任一物理侧，捕获规则仍按原键码比较。
     pub(crate) fn accepts_held_button(&self, button: Button) -> bool {
         if self.keyboard.matching.observes_modifiers() {

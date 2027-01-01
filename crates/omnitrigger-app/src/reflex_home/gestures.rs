@@ -94,6 +94,17 @@ pub(super) fn has_gestures(preview: &Preview) -> bool {
     templates(Some(preview), &[]).next().is_some()
 }
 
+// 自由试画跨按键查找。指定目标时先筛输入条件，再比较整笔，避免无关满分挡住纠偏。
+fn candidates<'a>(
+    preview: Option<&'a Preview>,
+    saved: &'a [Binding],
+    round: Option<&'a practice::Round>,
+) -> impl Iterator<Item = (u64, GestureShape)> + 'a {
+    templates(preview, saved)
+        .filter(move |(item, _)| round.is_none_or(|r| r.competes(item)))
+        .map(|(item, route)| (item.spec.id, route))
+}
+
 #[cfg(test)]
 fn compare(preview: &Preview, drawn: &GestureShape) -> Vec<(u64, u16)> {
     rank(
@@ -369,12 +380,14 @@ impl Workspace {
         let Some(drawn) = pad.shape.as_ref() else {
             return Vec::new();
         };
-        let candidates = || {
-            templates(self.home.draft.as_ref(), self.triggers.bindings())
-                .map(|(b, s)| (b.spec.id, s))
-        };
         compare_stroke(
-            candidates,
+            || {
+                candidates(
+                    self.home.draft.as_ref(),
+                    self.triggers.bindings(),
+                    practice.round.as_ref(),
+                )
+            },
             drawn,
             pad.correction.as_ref(),
             pad.start,
@@ -551,9 +564,9 @@ impl Workspace {
         let editable = self.replacement_stroke();
         let hint = if practice.round.is_some() {
             if self.home.draft.is_some() {
-                "按住左键练习，只比较本方案中的画法。短笔和需选择的手势计为未命中，不执行动作。"
+                "按住左键练习。只比较方案中按键相同、范围可能重叠的手势，不执行动作。"
             } else {
-                "按住左键练习，不执行动作。短笔和需选择计为未命中。回到「自由试画」可调整最后一笔。"
+                "按住左键练习。只比较按键相同、范围可能重叠的手势，不执行动作。自由试画可调整最后一笔。"
             }
         } else if self.home.draft.is_some() {
             "按住左键试画，或选下方「练习」统计命中。只比较本方案中启用的画法，不执行动作。"

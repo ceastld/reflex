@@ -35,11 +35,20 @@ impl Round {
         }
     }
 
-    // 同名操作可能做不同的事。只对按键和时序完全一致的快捷键合并画法。
+    // 练习只排除确定不可能同时生效的操作，不猜测起笔时的具体前台窗口或位置。
+    pub(super) fn competes(&self, item: &Binding) -> bool {
+        self.target
+            .spec
+            .gesture_context_overlaps(&item.spec)
+            .unwrap_or(true)
+    }
+
+    // 同名操作可能做不同的事。只合并触发条件有交集、按键和时序完全相同的快捷键。
     pub(super) fn accepts(&self, item: &Binding) -> bool {
         self.target == *item
             || (matches!(self.target.action, ActionSpec::SendShortcut(_))
-                && item.action == self.target.action)
+                && item.action == self.target.action
+                && self.competes(item))
     }
 
     pub(super) fn outcome<'a>(
@@ -141,7 +150,7 @@ impl Workspace {
             self.home.practice = Some(Box::default());
             return;
         }
-        // 先让全部已启用的画法参与比较，再判定目标是否胜出。
+        // 同一组输入可触发的其他动作也要参加排名。
         let matches = self.practice_matches();
         let outcome = round.outcome(&matches, |id| self.practice_binding(id));
         let saved = self.home_idle() && !self.home_changes_pending();
@@ -178,8 +187,8 @@ impl Workspace {
             .as_ref()
             .and_then(|p| p.round.as_ref())
             .is_some_and(|round| {
-                round.accepts(item)
-                    && self.practice_target(round.target.spec.id) == Some(&round.target)
+                // 应用范围只部分重叠时，切换到另一条同快捷键操作可能改变候选。
+                round.target == *item && self.practice_target(id) == Some(item)
             });
         small(button(
             ("practice-target", id),
@@ -209,7 +218,7 @@ impl Workspace {
                 }
             }
         }
-        let mut name = round.target.message.clone();
+        let mut name = format!("{} · {}", round.target.message, chord(&round.target));
         if let ActionSpec::SendShortcut(keys) = &round.target.action {
             name.push_str(&format!(" · {}", keys.display()));
         }

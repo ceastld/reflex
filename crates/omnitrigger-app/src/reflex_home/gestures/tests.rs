@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::Value;
 
+mod focused;
+
 pub(super) fn draft(changes: Vec<Value>) -> Preview {
     let dir = tempfile::tempdir().unwrap();
     let request = Request {
@@ -403,6 +405,7 @@ fn isolated_gesture_review() {
                     assert_eq!(v.home.input.read(cx).text_ref(), "未提交的需求");
                     v.toggle_practice(cx);
                     let paste_id = preview.ids[1];
+                    focused::check(v, paste_id, cx);
                     // 尖点稍偏的 V 应直接计为命中，重复练习也不建议新增画法。
                     v.set_practice_target(Some(paste_id), cx);
                     for x in [10, 90] {
@@ -1255,7 +1258,9 @@ fn two_similar_misses_are_needed_within_the_same_replay_window() {
 fn competing_actions_and_unrelated_strokes_do_not_teach_a_shortcut() {
     use practice::{Outcome, Round};
     for (score, enabled) in [(640, true), (1000, false), (1000, true)] {
-        let mut other = gesture("right", score);
+        // 同一鼠标键上的应用专用手势也可能与全局手势一起生效。
+        let mut other = gesture("middle", score);
+        other["process_scope"] = json!({"allow":["editor.exe"]});
         other["action"]["keys"] = json!([162, 86]);
         other["enabled"] = json!(enabled);
         let preview = draft(vec![gesture("middle", 655), other]);
@@ -1276,7 +1281,7 @@ fn competing_actions_and_unrelated_strokes_do_not_teach_a_shortcut() {
 fn adding_a_drawing_must_not_turn_another_action_into_a_choice() {
     use practice::{Outcome, Round};
     // 试画位于新画法与另一条操作的正中间，距两者各 210 个归一化单位。
-    let mut other = gesture("right", 1420);
+    let mut other = gesture("middle", 1420);
     other["action"]["keys"] = json!([162, 86]);
     let preview = draft(vec![gesture("middle", 655), other]);
     let mut round = Round::new(preview.after(preview.ids[0]).unwrap().clone());
@@ -1298,9 +1303,9 @@ fn adding_a_drawing_must_not_turn_another_action_into_a_choice() {
 #[test]
 fn practice_round_counts_actions_once_and_distinguishes_choices_from_misses() {
     use practice::{Outcome, Round};
-    let mut other = gesture("left", 1000);
+    let mut other = gesture("middle", 600);
     other["action"]["keys"] = json!([162, 86]);
-    let preview = draft(vec![gesture("middle", 1000), gesture("right", 1000), other]);
+    let preview = draft(vec![gesture("middle", 1000), gesture("middle", 800), other]);
     let (first, alias, different) = (preview.ids[0], preview.ids[1], preview.ids[2]);
     let lookup = |id| preview.after(id);
     let mut round = Round::new(lookup(first).unwrap().clone());
@@ -1316,6 +1321,29 @@ fn practice_round_counts_actions_once_and_distinguishes_choices_from_misses() {
         round.record(round.outcome(result, lookup));
     }
     assert_eq!(round.summary(), "命中 2/3 · 67%");
+}
+
+#[test]
+fn unrelated_buttons_cannot_block_or_claim_a_new_practice_stroke() {
+    use practice::{Outcome, Round};
+    for (score, enabled) in [(640, true), (1000, false), (1000, true)] {
+        let mut other = gesture("right", score);
+        other["enabled"] = json!(enabled);
+        let preview = draft(vec![gesture("middle", 655), other]);
+        let mut round = Round::new(preview.after(preview.ids[0]).unwrap().clone());
+        assert!(!round.accepts(preview.after(preview.ids[1]).unwrap()));
+        let mut pad = GestureDraft::default();
+        pad.load(Some(right()));
+        for _ in 0..2 {
+            round.remember(&pad, Outcome::Miss, true, &preview.next);
+        }
+        let candidate = round.replay.suggestion.unwrap();
+        assert_eq!(candidate.id, preview.ids[0]);
+        assert_eq!(
+            (candidate.before, candidate.after, candidate.total),
+            (0, 2, 2)
+        );
+    }
 }
 
 #[test]

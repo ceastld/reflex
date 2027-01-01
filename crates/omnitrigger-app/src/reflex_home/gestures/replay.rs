@@ -39,18 +39,19 @@ struct Baseline<'a> {
 impl Baseline<'_> {
     // 多一个候选只会提高最高分，原来落在选择范围之外的候选不会再次入围。
     // 新画法若直接命中，整笔优先，原先通过纠偏入围的所有候选均作废。
-    fn with_extra(&self, id: u64, template: GestureShape, live: &[Binding]) -> Vec<(u64, u16)> {
+    fn with_extra(
+        &self,
+        id: u64,
+        template: GestureShape,
+        current: &[(u64, GestureShape)],
+    ) -> Vec<(u64, u16)> {
         let Some(drawn) = self.attempt.drawn else {
             return Vec::new();
         };
         if self.attempt.start == StrokeStart::CompactArc {
             // 新画法可能使原先唯一命中的小弧线产生歧义，不能直接合并同快捷键。
             return compare_stroke(
-                || {
-                    templates(None, live)
-                        .map(|(b, route)| (b.spec.id, route))
-                        .chain([(id, template)])
-                },
+                || current.iter().copied().chain([(id, template)]),
                 &drawn,
                 None,
                 self.attempt.start,
@@ -103,6 +104,9 @@ impl Round {
             let Some(template) = shape(item) else {
                 continue;
             };
+            if !self.competes(item) {
+                continue;
+            }
             if !item.enabled {
                 if template.same_template(&drawn) {
                     return false;
@@ -167,14 +171,15 @@ impl Round {
         if lookup(self.target.spec.id) != Some(&self.target) {
             return None;
         }
-        let current = || templates(None, live).map(|(b, route)| (b.spec.id, route));
+        // 原画法与加入新画法后的整轮重算共用同一组手势，临时编号仍在完整列表分配。
+        let current: Vec<_> = super::candidates(None, live, Some(self)).collect();
         let mut baseline = Vec::new();
         for attempt in recent {
             let Some(drawn) = &attempt.drawn else {
                 continue;
             };
             let (matches, corrected) = compare_stroke(
-                current,
+                || current.iter().copied(),
                 drawn,
                 attempt.correction.as_ref(),
                 attempt.start,
@@ -208,7 +213,7 @@ impl Round {
                 }
                 let mut after = 0;
                 for sample in &baseline {
-                    let result = sample.with_extra(extra, drawn, live);
+                    let result = sample.with_extra(extra, drawn, &current);
                     let hit = self.outcome(&result, lookup) == Outcome::Hit;
                     // 不损失原有命中，也不抢走其他操作或改变原有的选择结果。
                     if sample.attempt.outcome == Outcome::Hit {
@@ -394,8 +399,10 @@ mod tests {
         .unwrap();
         let drawn = GestureShape::from_polyline(&SMALL_C.map(|[x, y]| (x, y))).unwrap();
         let start = StrokeStart::CompactArc;
+        let round = Round::new(preview.after(id).unwrap().clone());
+        let current: Vec<_> = candidates(None, live, Some(&round)).collect();
         let (matches, corrected) = compare_stroke(
-            || templates(None, live).map(|(b, route)| (b.spec.id, route)),
+            || current.iter().copied(),
             &drawn,
             None,
             start,
@@ -426,9 +433,9 @@ mod tests {
             matches,
             corrected,
         };
-        assert!(baseline.with_extra(id + 1, wide, live).is_empty());
+        assert!(baseline.with_extra(id + 1, wide, &current).is_empty());
         assert_eq!(
-            baseline.with_extra(id + 1, wide.reversed(), live),
+            baseline.with_extra(id + 1, wide.reversed(), &current),
             baseline.matches
         );
     }
