@@ -220,7 +220,8 @@ impl Workspace {
             return;
         }
         if let Some(id) = id {
-            if needs_pause(self.listener(), self.triggers.bindings()) {
+            if !self.practice_includes(id) || needs_pause(self.listener(), self.triggers.bindings())
+            {
                 return;
             }
             let Some(target) = self.practice_target(id).cloned() else {

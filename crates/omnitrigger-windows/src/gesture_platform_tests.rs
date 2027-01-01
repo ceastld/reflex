@@ -17,7 +17,12 @@ fn setup_gesture(button: Button, shape: GestureShape) -> (ThreadState, Receiver<
     let mut state = ThreadState::new(sender);
     state.test_foreground = Some(foreground_context::Identity { hwnd: 100, pid: 10 });
     state.gesture_trail = Some(GestureTrail::default());
-    state.command(BackendCommand::SetBindings(vec![TriggerSpec {
+    state.command(BackendCommand::SetBindings(vec![gesture(button, shape)]));
+    (state, receiver)
+}
+
+fn gesture(button: Button, shape: GestureShape) -> TriggerSpec {
+    TriggerSpec {
         pointer_scope: Default::default(),
         wheel: Default::default(),
         keyboard: Default::default(),
@@ -26,8 +31,7 @@ fn setup_gesture(button: Button, shape: GestureShape) -> (ThreadState, Receiver<
         id: 7,
         held: vec![],
         activation: Activation::Gesture { button, shape },
-    }]));
-    (state, receiver)
+    }
 }
 
 fn triggered(events: &Receiver<BackendEvent>) -> Vec<u64> {
@@ -209,6 +213,171 @@ fn middle_packet(state: &mut ThreadState, kind: Option<InputKind>, point: (i32, 
         assert!(!state.physical_held.contains(&MIDDLE));
         assert_eq!(state.engine.gesture_session(), None);
     }
+}
+
+fn daily_configuration(inbox: Option<&crate::GestureMissInbox>) -> BackendCommand {
+    BackendCommand::SetTriggerConfiguration {
+        bindings: vec![gesture(MIDDLE, GestureShape::from_polyline(&V).unwrap())],
+        excluded_applications: Default::default(),
+        fallback_policy: Default::default(),
+        gesture_misses: inbox.cloned(),
+    }
+}
+
+fn horizontal_miss(state: &mut ThreadState, at: u64) {
+    middle_packet(state, Some(InputKind::Down(MIDDLE)), V[0], at);
+    middle_packet(state, Some(InputKind::Up(MIDDLE)), V[2], at + 1);
+    assert!(state.engine.take_gesture_miss().is_none());
+}
+
+#[test]
+fn daily_miss_keeps_only_the_latest_shape_without_changing_trail_or_actions() {
+    let (mut state, events) = setup();
+    let inbox = crate::GestureMissInbox::default();
+    state.command(daily_configuration(Some(&inbox)));
+    horizontal_miss(&mut state, 1);
+    let hook = [(0, 0), (10, 20), (20, 0), (20, 2), (22, 2), (22, 4)];
+    middle_packet(&mut state, Some(InputKind::Down(MIDDLE)), hook[0], 10);
+    for &point in &hook[1..5] {
+        middle_packet(&mut state, None, point, 20);
+    }
+    let before = Instant::now();
+    middle_packet(&mut state, Some(InputKind::Up(MIDDLE)), hook[5], 30);
+    let after = Instant::now();
+    assert_eq!(
+        state.gesture_trail.as_ref().unwrap().events().last(),
+        Some(&TrailEvent::End {
+            matched: false,
+            point: hook[5]
+        })
+    );
+    assert!(events
+        .try_iter()
+        .all(|e| matches!(e, BackendEvent::PointerPressed { .. })));
+    // 后续正常命中仍只派发一次，不改写最近一次漏判。
+    middle_packet(&mut state, Some(InputKind::Down(MIDDLE)), V[0], 40);
+    middle_packet(&mut state, None, V[1], 50);
+    middle_packet(&mut state, Some(InputKind::Up(MIDDLE)), V[2], 60);
+    assert_eq!(triggered(&events), [7]);
+    assert_eq!(format!("{inbox:?}"), "GestureMissInbox { .. }");
+    let (at, miss) = inbox.take().unwrap();
+    assert!((before..=after).contains(&at));
+    assert_eq!(
+        miss.shape(),
+        GestureShape::from_polyline(&[hook[0], hook[1], hook[2], hook[5]]).unwrap()
+    );
+    assert_eq!(miss.ending(), omnitrigger_core::GestureEnding::Hook);
+    assert_eq!(miss.candidates().collect::<Vec<_>>(), [7]);
+    assert!(inbox.take().is_none());
+}
+
+#[test]
+fn miss_inbox_changes_only_when_configuration_is_accepted() {
+    let (mut state, events) = setup();
+    let old = crate::GestureMissInbox::default();
+    let new = crate::GestureMissInbox::default();
+    state.command(daily_configuration(Some(&old)));
+    let mut invalid = daily_configuration(Some(&new));
+    if let BackendCommand::SetTriggerConfiguration { bindings, .. } = &mut invalid {
+        bindings.push(bindings[0].clone());
+    }
+    state.command(invalid);
+    assert!(matches!(events.try_recv(), Ok(BackendEvent::Error(_))));
+    horizontal_miss(&mut state, 1);
+    assert!(old.take().is_some() && new.take().is_none());
+    state.command(daily_configuration(Some(&new)));
+    horizontal_miss(&mut state, 10);
+    assert!(new.take().is_some() && old.take().is_none());
+
+    let plain = gesture(MIDDLE, GestureShape::from_polyline(&V).unwrap());
+    for command in [
+        BackendCommand::SetBindings(vec![plain]),
+        daily_configuration(None),
+    ] {
+        state.command(daily_configuration(Some(&new)));
+        state.command(command);
+        horizontal_miss(&mut state, 20);
+        assert!(old.take().is_none() && new.take().is_none());
+    }
+}
+
+#[test]
+fn practice_recording_and_panel_owned_prefixes_cannot_publish_daily_misses() {
+    let (mut state, events, pad) = practice_pad();
+    let inbox = crate::GestureMissInbox::default();
+    state.command(daily_configuration(Some(&inbox)));
+    horizontal_miss(&mut state, 1);
+    assert!(events
+        .try_iter()
+        .any(|e| matches!(e, BackendEvent::GesturePractice { .. })));
+    drop(pad);
+    state.command(BackendCommand::StartRecording);
+    horizontal_miss(&mut state, 10);
+    assert!(events
+        .try_iter()
+        .any(|e| matches!(e, BackendEvent::Recorded(_))));
+
+    // 面板接管的方向键没有进入核心。在中键之前释放它也不能把这笔当作单独按下。
+    state.command(BackendCommand::SetPanelWindow(Some(42)));
+    let left = Button::Key(0x25);
+    assert!(
+        state
+            .input_at(Some(InputKind::Down(left)), None, None, 20)
+            .consume
+    );
+    assert!(state.panel_consumed.contains(&left));
+    middle_packet(&mut state, Some(InputKind::Down(MIDDLE)), V[0], 21);
+    assert_eq!(state.engine.gesture_session(), Some((MIDDLE, false)));
+    assert!(
+        state
+            .input_at(Some(InputKind::Up(left)), None, None, 22)
+            .consume
+    );
+    middle_packet(&mut state, Some(InputKind::Down(MIDDLE)), V[0], 23);
+    middle_packet(&mut state, Some(InputKind::Up(MIDDLE)), V[2], 24);
+    assert!(inbox.take().is_none());
+    horizontal_miss(&mut state, 30);
+    assert!(inbox.take().is_some());
+}
+
+#[test]
+fn only_physical_packets_reach_the_miss_inbox_even_with_a_full_event_queue() {
+    let (mut state, _) = setup();
+    // 唯一的通知位置会由真实的 PointerPressed 占用。
+    let (sender, events) = mpsc::sync_channel(1);
+    state.events = sender;
+    let inbox = crate::GestureMissInbox::default();
+    state.command(daily_configuration(Some(&inbox)));
+    install_input_state(state);
+    for (injected, tag, physical) in [
+        (true, 0, false),
+        (false, REPLAY_TAG, false),
+        (false, SHORTCUT_TAG, false),
+        (false, PRIORITY_PROBE_TAG, false),
+        (false, 0, true),
+    ] {
+        for (kind, pointer) in [
+            (InputKind::Down(MIDDLE), V[0]),
+            (InputKind::Up(MIDDLE), V[2]),
+        ] {
+            let packet = MousePacket {
+                kind: Some(kind),
+                movement: false,
+                pointer,
+                injected,
+                tag,
+            };
+            assert_eq!(process_mouse_packet_at(packet, 1, Some(1)), physical);
+        }
+        assert_eq!(inbox.take().is_some(), physical);
+    }
+    STATE.with(|slot| assert!(!slot.borrow().as_ref().unwrap().overflow_reported));
+    clear_input_state();
+    assert!(matches!(
+        events.try_recv(),
+        Ok(BackendEvent::PointerPressed { .. })
+    ));
+    assert!(events.try_recv().is_err());
 }
 
 #[test]

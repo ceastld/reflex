@@ -793,6 +793,8 @@ struct ThreadState {
     /// 首次加载手势绑定时创建；测试不创建窗口线程。
     gesture_trail: Option<GestureTrail>,
     practice: gesture_practice::Capture,
+    gesture_misses: Option<crate::GestureMissInbox>,
+    bare_middle: bool,
 }
 
 impl ThreadState {
@@ -897,6 +899,8 @@ impl ThreadState {
             screen_context_ready: false,
             gesture_trail: None,
             practice: Default::default(),
+            gesture_misses: None,
+            bare_middle: false,
         }
     }
 
@@ -1168,14 +1172,18 @@ impl ThreadState {
                 self.replay.owned_left_request(*request, preheld);
                 return;
             }
-            BackendCommand::SetBindings(bindings) => self.set_trigger_configuration(bindings, None),
+            BackendCommand::SetBindings(bindings) => {
+                self.set_trigger_configuration(bindings, None, None)
+            }
             BackendCommand::SetTriggerConfiguration {
                 bindings,
                 excluded_applications,
                 fallback_policy,
+                gesture_misses,
             } => self.set_trigger_configuration(
                 bindings,
                 Some((excluded_applications, fallback_policy)),
+                gesture_misses,
             ),
             BackendCommand::StartRecording => {
                 self.release_check = None;
@@ -1236,6 +1244,7 @@ impl ThreadState {
         &mut self,
         bindings: Vec<TriggerSpec>,
         policies: Option<(ExcludedApplications, FallbackPolicy)>,
+        gesture_misses: Option<crate::GestureMissInbox>,
     ) {
         if self.recording.is_some() {
             self.notify(BackendEvent::Error("请先结束录制，再更新触发器".into()));
@@ -1267,6 +1276,8 @@ impl ThreadState {
                     self.process_resolved = false;
                     self.failed_context_probes = 0;
                     self.hold_specs = hold_specs;
+                    self.gesture_misses = gesture_misses;
+                    self.bare_middle = false;
                     if has_gesture {
                         self.ensure_gesture_trail();
                     }
@@ -1879,6 +1890,15 @@ impl ThreadState {
         match kind {
             InputKind::Down(button) => {
                 if !self.physical_held.contains(&button) {
+                    // 面板、录制等可能已接管其他按键，核心看不到这些物理前缀。
+                    // 只有新的单独中键按压可记录，重复 Down 不能在前缀松开后重新取得资格。
+                    self.bare_middle = button == gesture_practice::MIDDLE
+                        && self.physical_held.is_empty()
+                        && self.gesture_misses.is_some()
+                        && self.enabled
+                        && self.recording.is_none()
+                        && !practice_input
+                        && pointer.is_some();
                     self.replay.new_press(button);
                 }
                 self.physical_held.insert(button);
@@ -2000,6 +2020,15 @@ impl ThreadState {
         current: Option<InputKind>,
         drag_press: u64,
     ) -> HookOutcome {
+        if current == Some(InputKind::Up(gesture_practice::MIDDLE)) {
+            let eligible = std::mem::take(&mut self.bare_middle) && self.physical_held.is_empty();
+            let miss = self.with_engine(Engine::take_gesture_miss);
+            if let (Some(slot), Some(miss)) =
+                (self.gesture_misses.as_ref().filter(|_| eligible), miss)
+            {
+                slot.offer(miss);
+            }
+        }
         // 待选候选与触发一样算作识别成功：轨迹按“已匹配”收起，选择交给界面。
         let choice = self.engine.take_gesture_choice();
         self.sync_gesture_trail(!decision.triggered.is_empty() || choice.is_some(), current);

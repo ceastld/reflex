@@ -2,6 +2,9 @@
 
 use omnitrigger_core::{Activation, Button, MouseButton, TriggerSpec, WheelDirection};
 
+mod gesture_miss;
+pub use gesture_miss::GestureMissInbox;
+
 mod raishot_resident;
 #[cfg(windows)]
 pub use raishot_resident::{find_raishot_resident, request_raishot_resident_region};
@@ -352,6 +355,8 @@ pub enum BackendCommand {
         excluded_applications: omnitrigger_core::ExcludedApplications,
         /// 与本批绑定一起生效，不可用的专属入口仅用于阻止误触旧动作。
         fallback_policy: omnitrigger_core::FallbackPolicy,
+        /// 仅日常监听按需提供。试按、预览和未提供收件槽的配置不保留漏判。
+        gesture_misses: Option<GestureMissInbox>,
     },
     StartRecording,
     CancelRecording,

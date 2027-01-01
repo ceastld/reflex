@@ -324,6 +324,45 @@ fn isolated_gesture_review() {
                     v.home
                         .input
                         .update(cx, |i, cx| i.set_text("未提交的需求", cx));
+                    recent::tests::prepare(v, preview.ids[1], cx);
+                    assert!(!pending.exists());
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |v, _, cx| {
+                    recent::tests::open(v, cx);
+                    assert!(v.reviewing_gesture_miss());
+                    assert!(v.practice_matches().is_empty());
+                    check_round_feedback(v, "收笔多了回钩");
+                    let drawn = v.replacement_stroke().unwrap();
+                    let other = preview.ids[0];
+                    assert!(!v.practice_includes(other));
+                    v.stage_stroke(other, drawn, cx);
+                    v.set_practice_target(Some(other), cx);
+                    assert!(v.reviewing_gesture_miss() && !pending.exists());
+                    assert!(v.hits.is_empty() && v.manual_run_count == 0);
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |v, _, cx| {
+                    let paste_id = preview.ids[1];
+                    v.set_practice_target(Some(paste_id), cx);
+                    check_round(v, paste_id, 0, 0);
+                    v.toggle_practice(cx);
+                    recent::tests::load_for_addition(v, paste_id, cx);
+                    let missed = v.replacement_stroke().unwrap();
+                    v.keep_stroke(missed, false, cx);
+                    assert!(v.home.practice.as_ref().unwrap().keep_original);
+                    assert!(!pending.exists());
+                    v.stage_stroke(paste_id, missed, cx);
+                    let draft = v.home.draft.as_ref().unwrap();
+                    check_added_stroke(&preview, draft, paste_id, missed);
+                    assert_eq!(settings::load_from(&path).unwrap(), preview.next);
+                    assert_eq!(v.home.input.read(cx).text_ref(), "未提交的需求");
+                    reflex::discard(&path, Some(draft)).unwrap();
+                    v.reload_home(cx);
                     v.toggle_practice(cx);
                     draw_review_stroke(v, &w, cx);
                     let matches = v.practice_matches();

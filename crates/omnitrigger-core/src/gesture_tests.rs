@@ -1,5 +1,6 @@
 use crate::*;
 mod handwriting;
+mod miss;
 
 use GestureDirection::{Down, DownRight, Left, Right, Up};
 

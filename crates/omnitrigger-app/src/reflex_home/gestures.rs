@@ -9,6 +9,8 @@ use omnitrigger_core::{
 
 mod advice;
 mod practice;
+mod recent;
+pub(super) use recent::Recent;
 #[cfg(test)]
 mod replacement_tests;
 mod replay;
@@ -19,6 +21,7 @@ mod tests;
 #[derive(Default)]
 pub(super) struct Practice {
     pad: GestureDraft,
+    missed_candidates: Option<std::collections::BTreeSet<u64>>,
     middle: Option<std::rc::Rc<omnitrigger_windows::GesturePracticePad>>,
     left_started_at: Option<Instant>,
     round: Option<practice::Round>,
@@ -306,7 +309,7 @@ impl Workspace {
     }
 
     fn keep_stroke(&mut self, drawn: GestureShape, keep: bool, cx: &mut Context<Self>) {
-        if self.replacement_stroke() != Some(drawn) {
+        if self.reviewing_gesture_miss() || self.replacement_stroke() != Some(drawn) {
             return;
         }
         if let Some(pad) = &mut self.home.practice {
@@ -317,7 +320,7 @@ impl Workspace {
     }
 
     fn stage_stroke(&mut self, id: u64, drawn: GestureShape, cx: &mut Context<Self>) {
-        if self.replacement_stroke() != Some(drawn) {
+        if !self.practice_includes(id) || self.replacement_stroke() != Some(drawn) {
             return;
         }
         let build = if self.home.practice.as_ref().is_some_and(|p| p.keep_original) {
@@ -378,6 +381,10 @@ impl Workspace {
         let Some(practice) = &self.home.practice else {
             return Vec::new();
         };
+        // 回看只解释已发生的漏判，不在新的前台环境下重新派发或改判。
+        if practice.missed_candidates.is_some() {
+            return Vec::new();
+        }
         let pad = &practice.pad;
         let Some(drawn) = pad.shape.as_ref() else {
             return Vec::new();
@@ -426,7 +433,8 @@ impl Workspace {
         let binding = |id| self.practice_binding(id);
         let result = match matches {
             [] => {
-                let candidates = templates(self.home.draft.as_ref(), self.triggers.bindings());
+                let candidates = templates(self.home.draft.as_ref(), self.triggers.bindings())
+                    .filter(|(b, _)| self.practice_includes(b.spec.id));
                 return match round {
                     Some(round) => round.miss(candidates, drawn, pad.ending),
                     None => advice::miss(candidates, drawn, pad.ending),
@@ -499,7 +507,7 @@ impl Workspace {
     }
 
     pub(crate) fn review_gesture_input(&mut self, input: PadInput, cx: &mut Context<Self>) {
-        if self.page != Page::Home {
+        if self.page != Page::Home || self.reviewing_gesture_miss() {
             return;
         }
         let input = if matches!(input, PadInput::Start(..) | PadInput::End(_))
@@ -529,7 +537,13 @@ impl Workspace {
         let saved = self.home.draft.is_none();
         small(button(
             "home-practice-gesture",
-            if open { "收起试画" } else { "试画手势" },
+            if self.reviewing_gesture_miss() {
+                "结束核对"
+            } else if open {
+                "收起试画"
+            } else {
+                "试画手势"
+            },
             Tone::Secondary,
             true,
         ))
@@ -548,6 +562,9 @@ impl Workspace {
     ) -> Option<Div> {
         let practice = self.home.practice.as_ref()?;
         let pad = &practice.pad;
+        if practice.missed_candidates.is_some() {
+            return Some(self.missed_gesture_view(practice));
+        }
         if needs_pause(self.listener(), self.triggers.bindings()) {
             return Some(detail_line(
                 "已启用单独使用左键的操作。请先暂停监听再试画，完成后恢复监听。",

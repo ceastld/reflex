@@ -48,7 +48,7 @@ mod registration;
 mod scene;
 mod wheel_input;
 
-pub use engine::Engine;
+pub use engine::{Engine, GestureMiss};
 pub use fallback::FallbackPolicy;
 pub use gesture::{
     GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN, GESTURE_DUPLICATE, GESTURE_MIN_LENGTH_PX,

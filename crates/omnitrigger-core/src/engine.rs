@@ -1,6 +1,7 @@
 //! 事件匹配、长按与拖拽计时、消费及回退状态。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[path = "retained.rs"]
 mod retained;
@@ -77,9 +78,44 @@ enum Recognition {
     Choice(crate::GestureChoice),
 }
 
+/// 一次中键手势的未命中结果。只保留归一化笔迹、收笔类型和按下时的候选编号。
+#[derive(Clone)]
+pub struct GestureMiss {
+    shape: crate::GestureShape,
+    ending: crate::GestureEnding,
+    candidates: PrefixOwners,
+    binding_ids: Arc<[u64]>,
+}
+
+impl std::fmt::Debug for GestureMiss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GestureMiss").finish_non_exhaustive()
+    }
+}
+
+impl GestureMiss {
+    pub fn shape(&self) -> crate::GestureShape {
+        self.shape
+    }
+
+    pub fn ending(&self) -> crate::GestureEnding {
+        self.ending
+    }
+
+    /// 按配置顺序返回参与识别的可执行绑定，不含仅用于阻止回退的规则。
+    pub fn candidates(&self) -> impl Iterator<Item = u64> + '_ {
+        self.binding_ids
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.candidates.contains(*index))
+            .map(|(_, &id)| id)
+    }
+}
+
 /// 一次鼠标手势会话。候选规则在按下时确定，位置条件不随轨迹移动重新判定。
 struct GestureSession {
     button: Button,
+    bare_middle: bool,
     candidates: PrefixOwners,
     // 有其他可用手势时，保留按下时的受限形状，只参与比较，不能派发或单独认领按压。
     blocked: PrefixOwners,
@@ -122,6 +158,8 @@ pub struct Engine {
     gesture: Option<GestureSession>,
     /// 最近一次松开得到的待选候选，由外层取走；不参与后续输入决策。
     gesture_choice: Option<crate::GestureChoice>,
+    gesture_miss: Option<GestureMiss>,
+    binding_ids: Arc<[u64]>,
     next_drag_session: Option<u64>,
     pointer_position: Option<(i32, i32)>,
     /// 首个等待中的鼠标前缀按下时的指针位置；移出容差后放弃组合并回放，交还拖拽。
@@ -174,6 +212,8 @@ impl Engine {
             active_drag: None,
             gesture: None,
             gesture_choice: None,
+            gesture_miss: None,
+            binding_ids: Arc::default(),
             next_drag_session: Some(1),
             pointer_position: None,
             prefix_origin: None,
@@ -363,6 +403,8 @@ impl Engine {
     }
 
     fn compile_process_scopes(&mut self) {
+        // 与候选位图共用配置下标。松手时只需共享这份编号表。
+        self.binding_ids = self.bindings.iter().map(|binding| binding.id).collect();
         self.uses_mouse_modifier_snapshot = self
             .bindings
             .iter()
@@ -580,6 +622,7 @@ impl Engine {
 
     /// 取消上下文并消费旧按压的后续释放；活动拖拽的终止事件与收尾决策同步返回。
     pub fn cancel(&mut self) -> Decision {
+        self.gesture_miss = None;
         self.ordinary_prefix_sessions.clear();
         self.mouse_modifier_context = None;
         if let Some(gate) = &mut self.mouse_modifier_gate {
@@ -680,6 +723,7 @@ impl Engine {
     ) -> Decision {
         self.mouse_modifier_context = None;
         if event.injected {
+            self.gesture_miss = None;
             return Decision::default();
         }
         if let Some(input) = context
@@ -754,6 +798,7 @@ impl Engine {
 
     /// 时间单调前进；倒退的时间戳按最近时间处理，避免重复触发或延长等待。
     pub fn advance_time(&mut self, now_ms: u64) -> Decision {
+        self.gesture_miss = None;
         let mut decision = self.reconcile_conditions();
         self.now_ms = self.now_ms.max(now_ms);
         if self.tap_restore.is_some_and(|tap| {
@@ -841,6 +886,12 @@ impl Engine {
         self.gesture_choice.take()
     }
 
+    /// 在处理本次松手结果时取走单独按中键画出的未命中笔迹。
+    /// 后续输入、时间推进或取消会清除尚未取走的结果。
+    pub fn take_gesture_miss(&mut self) -> Option<GestureMiss> {
+        self.gesture_miss.take()
+    }
+
     fn has_pending_activation(&self) -> bool {
         self.hold.is_some() || self.drag.is_some() || self.gesture_pending()
     }
@@ -885,7 +936,7 @@ impl Engine {
     /// 松开手势键时只在按下时确定的候选中选择，绘制途中指针窗口变化不增删候选。
     /// 取相似度最高且达到阈值的一条；与最高分接近的其他候选若形状不同则交给用户选择，
     /// 形状相同（仅范围不同）的按候选排序保留最具体的一条。
-    fn recognize_gesture(&self, gesture: &GestureSession) -> Recognition {
+    fn recognize_gesture(&mut self, gesture: &GestureSession) -> Recognition {
         let Some(trace) = gesture.tracker.as_ref() else {
             return Recognition::None;
         };
@@ -894,7 +945,7 @@ impl Engine {
         };
         // 整笔先和所有候选比较。完整命中、候选选择和受限动作都不得被复核覆盖。
         let ending = trace.ending();
-        let result = self.recognize_shape(gesture, |template| ending.score(template, &drawn));
+        let mut result = self.recognize_shape(gesture, |template| ending.score(template, &drawn));
         if matches!(result, Recognition::None)
             && let Some(correction) = trace.correction_for(&drawn, ending)
         {
@@ -908,7 +959,19 @@ impl Engine {
             if denied {
                 return Recognition::Blocked;
             }
-            return retry;
+            result = retry;
+        }
+        if matches!(result, Recognition::None)
+            && gesture.bare_middle
+            && self.pressed.len() == 1
+            && self.pressed.contains_key(&gesture.button)
+        {
+            self.gesture_miss = Some(GestureMiss {
+                shape: drawn,
+                ending,
+                candidates: gesture.candidates,
+                binding_ids: Arc::clone(&self.binding_ids),
+            });
         }
         result
     }
@@ -1283,6 +1346,8 @@ impl Engine {
         }
         let gesture = gesture_candidates.is_active();
         if hold.is_some() || drag.is_some() || gesture {
+            let bare_middle =
+                button == Button::Mouse(crate::MouseButton::Middle) && self.pressed.is_empty();
             self.terminal_presses.insert(button);
             self.reset_wheel();
             let suppressed = self.dedicated_leader.is_some() && matches!(button, Button::Key(_));
@@ -1312,6 +1377,7 @@ impl Engine {
             });
             self.gesture = gesture.then(|| GestureSession {
                 button,
+                bare_middle,
                 candidates: gesture_candidates,
                 blocked,
                 retry_guards,

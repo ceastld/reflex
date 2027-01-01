@@ -82,6 +82,7 @@ fn fallback_policy_requests_both_contexts_and_set_bindings_clears_the_guard() {
     state.command(BackendCommand::SetTriggerConfiguration {
         bindings: vec![global.clone()],
         excluded_applications: Default::default(),
+        gesture_misses: None,
         fallback_policy: FallbackPolicy {
             unavailable: vec![scoped],
             protected: BTreeSet::from([global.id]),
@@ -143,6 +144,7 @@ fn fallback_policy_reloads_raw_image_names_and_drops_them_on_window_change() {
     let configure = || BackendCommand::SetTriggerConfiguration {
         bindings: vec![global.clone()],
         excluded_applications: Default::default(),
+        gesture_misses: None,
         fallback_policy: FallbackPolicy {
             unavailable: vec![scoped.clone()],
             protected: BTreeSet::from([global.id]),

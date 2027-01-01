@@ -1675,6 +1675,7 @@ impl Workspace {
             return;
         }
         self.restarting = true;
+        self.reset_gesture_misses(None);
         self.stop_wheel_trial(cx);
         self.hide_wheel(cx);
         self.ready = false;
@@ -1761,6 +1762,9 @@ impl Workspace {
     }
 
     fn send(&mut self, command: BackendCommand) -> bool {
+        if let BackendCommand::SetTriggerConfiguration { gesture_misses, .. } = &command {
+            self.reset_gesture_misses(gesture_misses.clone());
+        }
         if matches!(
             command,
             BackendCommand::SetTriggerConfiguration { .. }
@@ -1813,6 +1817,7 @@ impl Workspace {
             .active_specs(|action| self.action_available(action));
         self.send(BackendCommand::SetTriggerConfiguration {
             bindings: specs,
+            gesture_misses: Some(Default::default()),
             fallback_policy,
             excluded_applications: self.excluded_applications.saved().clone(),
         });
@@ -1820,6 +1825,9 @@ impl Workspace {
 
     fn poll(&mut self, cx: &mut Context<Self>) {
         self.poll_home(cx);
+        if self.poll_gesture_misses() && self.page == Page::Home {
+            cx.notify();
+        }
         if let Some(page) = self
             .workspace_instance
             .as_ref()
@@ -2259,6 +2267,7 @@ impl Workspace {
                                 .into(),
                         );
                         self.status = "监听已断开。".into();
+                        self.reset_gesture_misses(None);
                         self.backend.take();
                         changed = true;
                     }
@@ -6638,6 +6647,7 @@ fn smoke_test(wheel_input_policy: WheelInputPolicy) -> Result<(), String> {
     }
     backend.send(BackendCommand::SetTriggerConfiguration {
         bindings: bindings.into_iter().map(|binding| binding.spec).collect(),
+        gesture_misses: None,
         fallback_policy: Default::default(),
         excluded_applications: omnitrigger_core::ExcludedApplications::new(vec![
             "omnitrigger-hook-smoke-excluded.exe".into(),

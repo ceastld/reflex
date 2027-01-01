@@ -42,6 +42,7 @@ pub(super) struct Home {
     include_packages: bool,
     pub trial: Option<Trial>,
     practice: Option<Box<gestures::Practice>>,
+    recent_gesture: gestures::Recent,
     notice_review: Option<notices::Review>,
     // 试画和整理提示均不使用首页已填写的需求，保存或撤销时保留输入。
     preserve_input: bool,
@@ -84,6 +85,7 @@ impl Home {
             include_packages: true,
             trial: None,
             practice: None,
+            recent_gesture: Default::default(),
             notice_review: None,
             preserve_input: false,
             expanded: false,
@@ -433,6 +435,7 @@ impl Workspace {
         omnitrigger_core::Engine::new(bindings.clone()).map_err(|e| e.to_string())?;
         if self.send(BackendCommand::SetTriggerConfiguration {
             bindings,
+            gesture_misses: None,
             fallback_policy,
             excluded_applications: self.excluded_applications.saved().clone(),
         }) {
@@ -975,6 +978,7 @@ impl Workspace {
             body = body.child(detail_line(message.clone(), theme::ACCENT));
         }
         if self.home_idle() && !practice {
+            body = body.children(self.recent_gesture_entry(cx));
             body = body.children(self.undo_retirement_entry(cx));
             body = body.children(self.local_route_entries(cx));
         }
@@ -1079,7 +1083,9 @@ impl Workspace {
                 .triggers
                 .bindings()
                 .iter()
-                .filter(|b| !practice || gestures::enabled(b))
+                .filter(|b| {
+                    !practice || (gestures::enabled(b) && self.practice_includes(b.spec.id))
+                })
                 .collect();
             let scores: HashMap<_, _> = matches.iter().copied().collect();
             bindings.sort_by_key(|b| {
@@ -1097,7 +1103,9 @@ impl Workspace {
                             .flex_1()
                             .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(if practice {
+                            .child(if practice && self.reviewing_gesture_miss() {
+                                format!("当时参与匹配的手势 · {count}")
+                            } else if practice {
                                 format!("已启用的手势 · {count}")
                             } else {
                                 format!("已保存的操作 · {count}")
