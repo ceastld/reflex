@@ -1104,6 +1104,11 @@ pub enum GestureCorrection {
     UnevenTip(GestureShape),
     AlignedArc(GestureShape),
     TiltedArc(GestureShape),
+    TiltedCorner {
+        drawn: GestureShape,
+        directions: [GestureDirection; 2],
+        pivot: u8,
+    },
     SmallJitter(GestureShape),
     Smoothed(GestureShape),
     CornerJitter {
@@ -1237,6 +1242,22 @@ impl GestureCorrection {
                 };
                 if a.same_open_arc(&b) {
                     template.match_score(aligned)
+                } else {
+                    0
+                }
+            }
+            Self::TiltedCorner {
+                drawn,
+                directions,
+                pivot,
+            } => {
+                // 保留模板原来的方向、顺序和转角比例，不对所有手势做旋转归一化。
+                if let Some((at, legs)) = Bend::new(template).and_then(|b| b.axis_corner())
+                    && legs == *directions
+                    && at.abs_diff(usize::from(*pivot)) <= GESTURE_SHAPE_POINTS / 5
+                    && (500..GESTURE_ACCEPT).contains(&template.match_score(drawn))
+                {
+                    GESTURE_ACCEPT
                 } else {
                     0
                 }
@@ -2036,7 +2057,7 @@ impl GestureTrace {
         small_jitter: bool,
         stop: Option<CornerStop>,
     ) -> Option<GestureCorrection> {
-        use GestureDirection::{Down, Left, Right, Up};
+        use GestureDirection::{Left, Right};
         let inner = profile.is_some_and(TurnProfile::inner_turn);
         let jitter = profile.is_some_and(|p| p.secondary_peak() || p.retraced());
         if stop.is_none() && inner && !jitter {
@@ -2049,17 +2070,8 @@ impl GestureTrace {
             .iter()
             .enumerate()
             .max_by_key(|(_, p)| turn(self.origin, **p, tip).1.abs())?;
-        let leg = |(x, y): (i32, i32), (u, v): (i32, i32)| {
-            let dx = i64::from(x.abs_diff(u));
-            let dy = i64::from(y.abs_diff(v));
-            if dx >= dy {
-                (if u < x { Left } else { Right }, dx, dy)
-            } else {
-                (if v < y { Up } else { Down }, dy, dx)
-            }
-        };
-        let (first, long, drift) = leg(self.origin, corner);
-        let (last, short, side) = leg(corner, tip);
+        let (first, long, drift) = corner_leg(self.origin, corner);
+        let (last, short, side) = corner_leg(corner, tip);
         let horizontal = |d| matches!(d, Left | Right);
         if horizontal(first) == horizontal(last) {
             return None;
@@ -2096,6 +2108,14 @@ impl GestureTrace {
                 });
             }
         }
+        if stop.is_none()
+            && !small_jitter
+            && self.started
+            && self.spacing == TRACE_SPACING_PX
+            && profile.is_some_and(|p| p.is_simple() && !p.retraced())
+        {
+            return self.tilted_corner(full, steps, i, directions);
+        }
         // 只复核两段都足够明确的短直角。抖动增加的路程不计入长度，
         // 每段沿主轴须持续前进，防止把末尾横移或回钩当成轻抖。
         let length = long + short;
@@ -2116,6 +2136,48 @@ impl GestureTrace {
             drawn: *full,
             directions,
             small_jitter,
+        })
+    }
+
+    fn tilted_corner(
+        &self,
+        full: &GestureShape,
+        steps: &[(i32, i32)],
+        i: usize,
+        directions: [GestureDirection; 2],
+    ) -> Option<GestureCorrection> {
+        // 采样可能削去拐点，使本来竖直的短边看起来也斜了。若相邻采样间距
+        // 中有更远的实际落点，按它量两段，旧采样点仍须通过第一段的检查。
+        let distance = |p| turn(self.origin, p, self.tip).1.abs();
+        let (at, corner, before) = match self.clipped {
+            Some((at, p)) if (i..=i + 1).contains(&at) && distance(p) > distance(steps[i]) => {
+                (at, p, at)
+            }
+            _ => (i + 1, steps[i], i),
+        };
+        let (first, a, lean_a) = corner_leg(self.origin, corner);
+        let (last, b, lean_b) = corner_leg(corner, self.tip);
+        let (dot, cross, _) = turn(self.origin, corner, self.tip);
+        // 两段各自偏斜 1/8 到 1/3，夹角与直角相差不超过约 7°。
+        // 短边至少占四分之一，长短比在 3:1 边界允许 1 px 取整。
+        if [first, last] != directions
+            || a.min(b) < i64::from(GESTURE_START_PX)
+            || a.max(b) > 3 * a.min(b) + 1
+            || !(3 * lean_a..=8 * lean_a).contains(&a)
+            || !(3 * lean_b..=8 * lean_b).contains(&b)
+            || 8 * dot.abs() > cross.abs()
+            || !self.progress.follows(at, directions, false)
+            || !follows_segment_with_tolerance(self.origin, &steps[..before], corner, 3)
+            || !follows_segment_with_tolerance(corner, &steps[at..], self.tip, 3)
+        {
+            return None;
+        }
+        let total = a + b;
+        let pivot = ((GESTURE_SHAPE_POINTS - 1) as i64 * a + total / 2) / total;
+        Some(GestureCorrection::TiltedCorner {
+            drawn: *full,
+            directions,
+            pivot: pivot as u8,
         })
     }
 
@@ -2227,6 +2289,7 @@ impl GestureTrace {
             | GestureCorrection::OffCenter(_)
             | GestureCorrection::UnevenTip(_)
             | GestureCorrection::TiltedArc(_)
+            | GestureCorrection::TiltedCorner { .. }
             | GestureCorrection::SmallJitter(_)
             | GestureCorrection::CornerJitter { .. }
             | GestureCorrection::Smoothed(_)
@@ -2404,6 +2467,17 @@ impl GestureTrace {
             }
         }
         GestureShape::from_polyline(points)
+    }
+}
+
+fn corner_leg((x, y): (i32, i32), (u, v): (i32, i32)) -> (GestureDirection, i64, i64) {
+    use GestureDirection::{Down, Left, Right, Up};
+    let dx = i64::from(x.abs_diff(u));
+    let dy = i64::from(y.abs_diff(v));
+    if dx >= dy {
+        (if u < x { Left } else { Right }, dx, dy)
+    } else {
+        (if v < y { Up } else { Down }, dy, dx)
     }
 }
 

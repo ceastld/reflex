@@ -13,6 +13,7 @@ mod rounded_corner;
 mod short_arc;
 mod short_turn;
 mod tilted_c;
+mod tilted_corner;
 mod uneven_v;
 
 const COPY: &[(i32, i32)] = &[

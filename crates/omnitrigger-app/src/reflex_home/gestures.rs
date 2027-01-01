@@ -474,6 +474,7 @@ impl Workspace {
             Some(GestureCorrection::OffCenter(_)) => format!("{result}（已识别偏斜尖角）"),
             Some(GestureCorrection::UnevenTip(_)) => format!("{result}（已识别两边不等长的尖角）"),
             Some(GestureCorrection::TiltedArc(_)) => format!("{result}（已识别倾斜的弧线开口）"),
+            Some(GestureCorrection::TiltedCorner { .. }) => format!("{result}（已识别倾斜的直角）"),
             Some(GestureCorrection::SmallJitter(_)) => format!("{result}（已忽略中途轻微抖动）"),
             Some(GestureCorrection::CornerJitter { .. }) => {
                 format!("{result}（已忽略直角手势的轻微抖动）")

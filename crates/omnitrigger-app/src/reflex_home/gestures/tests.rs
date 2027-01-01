@@ -454,6 +454,7 @@ fn isolated_gesture_review() {
                     v.toggle_practice(cx);
                     let paste_id = preview.ids[1];
                     check_short_turns(v, paste_id, preview.ids[2], cx);
+                    check_tilted_corner(v, preview.ids[2], cx);
                     focused::check(v, paste_id, cx);
                     check_middle_strokes(v, paste_id, cx);
                     // 尖点稍偏的 V 应直接计为命中，重复练习也不建议新增画法。
@@ -1046,6 +1047,18 @@ fn check_short_turns(v: &mut Workspace, paste: u64, back: u64, cx: &mut Context<
         check_round_feedback(v, "命中");
         check_round(v, target, 1, 1);
     }
+    v.set_practice_target(None, cx);
+}
+
+fn check_tilted_corner(v: &mut Workspace, back: u64, cx: &mut Context<Workspace>) {
+    v.set_practice_target(Some(back), cx);
+    for route in [[[107, 15], [10, 39], [0, 0]], [[40, 51], [0, 40], [11, 0]]] {
+        draw_review_stroke(v, &route, cx);
+        assert_eq!(v.practice_matches(), [(back, GESTURE_ACCEPT)]);
+        check_round_feedback(v, "已识别倾斜的直角");
+        assert!(v.practice_suggestion().is_none());
+    }
+    check_round(v, back, 2, 2);
     v.set_practice_target(None, cx);
 }
 
