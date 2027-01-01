@@ -7,6 +7,7 @@ mod hooked_tail;
 mod inner_turn;
 mod jitter;
 mod noisy_u;
+mod press_drift;
 mod release_steps;
 mod rounded_corner;
 mod short_arc;

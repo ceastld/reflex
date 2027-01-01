@@ -1270,26 +1270,35 @@ impl GestureCorrection {
     }
 }
 
-/// 前两个采样间距内的原始落点。按下偏移 4 px 时，真正转向处可能比首个
-/// 采样点多走了 1 px。只保留有限个不同位置，太复杂就放弃起笔纠偏。
+/// 起笔时的原始落点。按下偏移最多 6 px，掉头后再核实两个采样间距。
+/// 第二、三个采样点把原始落点分段，后续溢出不影响已结束的区段。
 #[derive(Clone, Debug, Default)]
 struct Opening {
-    points: [(i32, i32); 8],
+    points: [(i32, i32); 12],
     len: usize,
+    second: usize,
+    third: usize,
 }
 
 impl Opening {
-    fn push(&mut self, point: (i32, i32)) {
+    fn push(&mut self, point: (i32, i32), sample: usize) {
         if let Some(slot) = self.points.get_mut(self.len) {
             *slot = point;
             self.len += 1;
         } else {
             self.len = self.points.len() + 1;
         }
+        if sample < 2 {
+            self.second = self.len;
+        }
+        if sample < 3 {
+            self.third = self.len;
+        }
     }
 
     fn pivot(&self, origin: (i32, i32), next: (i32, i32)) -> Option<(i32, i32)> {
-        let steps = self.points.get(..self.len)?;
+        // 原来的 3–4 px 分支仍只考虑第二个采样点之前的至多 8 步。
+        let steps = self.points[..8].get(..self.second)?;
         for (i, &start) in steps.iter().enumerate() {
             let (dot, cross, span) = turn(origin, start, next);
             // 不能把继续向前的第 5 个像素算作主体的第一步，即使之后明显转向。
@@ -1307,6 +1316,36 @@ impl Opening {
             }
         }
         None
+    }
+
+    fn reverse_pivot(&self, samples: &[(i32, i32)]) -> Option<(usize, (i32, i32))> {
+        let origin = samples[0];
+        // 看实际掉头的位置。快速划动时，下一包可能已经远远越过按下点。
+        let prefix = self.points.get(..self.second + 2)?;
+        let i = prefix.windows(2).position(|pair| {
+            let (dot, _, span) = turn(origin, pair[0], pair[1]);
+            (5..=6).contains(&span) && dot < 0
+        })?;
+        let start = prefix[i];
+        let (index, end) = if i == self.second {
+            (2, self.len)
+        } else {
+            (1, self.third)
+        };
+        let &[next, after, ..] = samples.get(index + 1..)? else {
+            return None;
+        };
+        let (dot, side, _) = turn(origin, start, next);
+        if -dot < side.abs() || !follows_segment(origin, &prefix[..i], start) {
+            return None;
+        }
+        // 转角可能从采样点移到其后 1–2 px 的真实落点。用修正后的位置
+        // 分开前后两段，分包时也不能漏掉掉头后的第二次折返。
+        let following = self.points.get(i + 1..end)?;
+        let at = following.iter().position(|&p| p == next)?;
+        (follows_segment(start, &following[..at], next)
+            && follows_segment(next, &following[at + 1..], after))
+        .then_some((index, start))
     }
 }
 
@@ -1641,8 +1680,9 @@ impl GestureTrace {
             self.started =
                 dx.abs() >= start || dy.abs() >= start || dx * dx + dy * dy >= start * start;
         }
-        if moved && (self.len == 1 || (self.len == 2 && within_spacing)) {
-            self.opening.push(position);
+        if moved && (self.len < 4 || (self.len == 4 && within_spacing)) {
+            self.opening
+                .push(position, self.len - usize::from(within_spacing));
         }
         if within_spacing {
             if moved && self.len >= 2 && self.spacing == TRACE_SPACING_PX {
@@ -1772,7 +1812,14 @@ impl GestureTrace {
             retry
         };
         match retry {
-            None if profile.is_some_and(|p| p.has_reversal()) => self.corner_release(None),
+            None if profile.as_ref().is_some_and(TurnProfile::has_reversal) => {
+                self.corner_release(None).or_else(|| {
+                    if profile?.inner_turn() {
+                        return None;
+                    }
+                    self.reverse_start().map(GestureCorrection::Start)
+                })
+            }
             Some(GestureCorrection::Release(body)) => self.corner_release(Some(&body)).or(retry),
             _ => retry,
         }
@@ -2120,22 +2167,46 @@ impl GestureTrace {
         if self.len < 4 || self.spacing != TRACE_SPACING_PX {
             return None;
         }
-        let [origin, _, next, after, ..] = self.points;
-        let start = self.opening.pivot(origin, next)?;
+        let start = self.opening.pivot(self.origin, self.points[2])?;
+        self.start_body(1, start, 0).map(|(body, _)| body)
+    }
+
+    // 5–6 px 的反向偏移可能刚好到达第二个采样点。只在完整轨迹多出
+    // 一次折返且没有其他纠偏时尝试，主体必须有一个明确、平顺的转弯。
+    fn reverse_start(&self) -> Option<GestureShape> {
+        if !self.started || self.len < 4 || self.spacing != TRACE_SPACING_PX {
+            return None;
+        }
+        let (index, start) = self.opening.reverse_pivot(&self.points[..self.len])?;
+        let offset = path_length(&[self.origin, start]);
+        // 原规则允许 32 px 的主体带 4 px 起笔偏移。偏移变长时，
+        // 主体也须至少是它的八倍，按实际距离计入斜向偏移。
+        let (body, profile) = self.start_body(index, start, 8 * offset)?;
+        (profile.is_simple() && !profile.retraced()).then_some(body)
+    }
+
+    fn start_body(
+        &self,
+        index: usize,
+        start: (i32, i32),
+        minimum: i64,
+    ) -> Option<(GestureShape, TurnProfile)> {
+        let &[next, after, ..] = self.points.get(index + 1..self.len)? else {
+            return None;
+        };
         // 紧跟着的短段须与后续笔画方向一致，避免把连续的小折角删成单折线。
         let (forward, side, step) = turn(start, next, after);
         if step <= 6 && forward <= 2 * side.abs() {
             return None;
         }
         let length = path_length(&[start, next])
-            + path_length(&self.points[2..self.len])
+            + path_length(&self.points[index + 1..self.len])
             + path_length(&[self.points[self.len - 1], self.tip]);
-        if length > 2 * i64::from(GESTURE_MIN_LENGTH_PX) * FIXED {
+        if length < minimum || length > 2 * i64::from(GESTURE_MIN_LENGTH_PX) * FIXED {
             return None;
         }
-        let variant = self.finish(Some(start), self.len, self.tip).ok()?;
-        variant.turn_profile()?;
-        Some(variant)
+        let variant = self.finish(Some((index, start)), self.len, self.tip).ok()?;
+        Some((variant, variant.turn_profile()?))
     }
 
     /// 仅在完整轨迹没有任何匹配（包括被保护的候选）时复核短笔的收尾。
@@ -2288,16 +2359,16 @@ impl GestureTrace {
 
     fn finish(
         &self,
-        corrected_start: Option<(i32, i32)>,
+        corrected_start: Option<(usize, (i32, i32))>,
         end: usize,
         tip: (i32, i32),
     ) -> Result<GestureShape, GestureShapeError> {
-        let start = usize::from(corrected_start.is_some());
+        let start = corrected_start.map_or(0, |(index, _)| index);
         let samples = &self.points[start..end];
         let len = samples.len();
         let mut points = [(0, 0); TRACE_POINTS + 1];
         points[..len].copy_from_slice(samples);
-        if let Some(pivot) = corrected_start {
+        if let Some((_, pivot)) = corrected_start {
             points[0] = pivot;
         }
         points[len] = tip;
