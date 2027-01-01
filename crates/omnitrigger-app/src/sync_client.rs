@@ -2,6 +2,7 @@
 mod api;
 pub(super) mod credentials;
 mod loopback;
+mod progress;
 mod projection;
 #[cfg(all(test, windows))]
 mod tests;
@@ -75,6 +76,83 @@ struct Journal {
 struct Device {
     baseline: Option<Snapshot>,
     ids: BTreeMap<u64, Uuid>,
+}
+
+const MISSING_BINDINGS: &str = "找不到原触发器配置。请先恢复文件或在本机明确保存新的配置，再同步。";
+
+impl Device {
+    fn check_files(&self, config: &Path, local: &WorkspaceData) -> Result<(), String> {
+        let Some(previous) = &self.baseline else {
+            return Ok(());
+        };
+        let base = &previous.data;
+        // 初次运行时内置配置可能没有文件。仅当缺失会被当成一次修改时暂停。
+        if (local.triggers != base.triggers
+            || (base.excluded_applications.is_some()
+                && local.excluded_applications != base.excluded_applications))
+            && !config.try_exists().map_err(|e| e.to_string())?
+        {
+            return Err(MISSING_BINDINGS.into());
+        }
+        if base.theme.is_some()
+            && local.theme != base.theme
+            && !appearance::path_for(config)
+                .try_exists()
+                .map_err(|e| e.to_string())?
+        {
+            return Err("找不到原主题配置。请先恢复文件或在本机重新保存主题，再同步。".into());
+        }
+        Ok(())
+    }
+
+    fn check_version(&self, remote: &Snapshot) -> Result<(), String> {
+        if self.baseline.as_ref().is_some_and(|base| {
+            base.revision > remote.revision
+                || (base.revision == remote.revision && base.data != remote.data)
+        }) {
+            return Err("云端版本与上次同步记录不一致，请检查服务端的数据恢复状态。".into());
+        }
+        Ok(())
+    }
+
+    // 检查进度和执行同步共用首次关联、编号分配和缺失文件的解释。
+    // 只有同步执行方可以将本次生成的编号写回设备记录。
+    fn project(
+        &self,
+        config: &Path,
+        theme: appearance::Mode,
+        configuration: &settings::TriggerConfiguration,
+        remote: &Snapshot,
+        collection: Collection,
+    ) -> Result<(WorkspaceData, BTreeMap<u64, Uuid>), String> {
+        self.check_version(remote)?;
+        let empty = WorkspaceData::default();
+        let base = self.baseline.as_ref().map_or(&empty, |last| &last.data);
+        let mut ids = self.ids.clone();
+        let mut local = projection::extract(
+            theme,
+            configuration,
+            &mut ids,
+            base,
+            &remote.data,
+            collection,
+        );
+        if self.baseline.is_none() && remote.revision > 0 {
+            // 没有配置文件时，应用内置的默认值并非此设备保存的修改。
+            if !appearance::path_for(config)
+                .try_exists()
+                .map_err(|e| e.to_string())?
+            {
+                local.theme = remote.data.theme;
+            }
+            if !config.try_exists().map_err(|e| e.to_string())? {
+                local.excluded_applications = remote.data.excluded_applications.clone();
+                local.triggers = remote.data.triggers.clone();
+            }
+        }
+        self.check_files(config, &local)?;
+        Ok((local, ids))
+    }
 }
 
 #[derive(Clone)]
@@ -432,6 +510,18 @@ fn synchronize(
     if (link.gestures || link.wheels) && api.account(&token)?.id != link.account.id {
         return Err(Error::SignedOut);
     }
+    if link.gestures && !config.try_exists().map_err(|e| e.to_string())? {
+        // 基础同步可能先创建新文件。已同步的手势不能因此被视为明确删除。
+        let previous = Journal::read(&config.with_file_name("account-gestures.json"))?;
+        if previous
+            .devices
+            .get(&account_key(link))
+            .and_then(|device| device.baseline.as_ref())
+            .is_some_and(|base| !base.data.triggers.is_empty())
+        {
+            return Err(MISSING_BINDINGS.to_owned().into());
+        }
+    }
     for collection in [Collection::Basic, Collection::Gestures] {
         if collection == Collection::Gestures && !link.gestures {
             break;
@@ -472,44 +562,14 @@ fn sync_collection(
         Collection::Gestures => config.with_file_name("account-gestures.json"),
     };
     let mut journal = Journal::read(&path)?;
+    let remote = api.workspace(token, collection)?;
     let theme = appearance::load(config)?;
     let configuration = settings::load_trigger_configuration(config, true)?;
-    let remote = api.workspace(token, collection)?;
     let key = account_key(link);
     let device = journal.devices.entry(key.clone()).or_default();
-    if device
-        .baseline
-        .as_ref()
-        .is_some_and(|base| base.revision > remote.revision)
-    {
-        return Err("云端修订早于上次同步，请检查服务端的数据恢复状态。"
-            .to_owned()
-            .into());
-    }
+    let (local, ids) = device.project(config, theme, &configuration, &remote, collection)?;
     let empty = WorkspaceData::default();
     let base = device.baseline.as_ref().map_or(&empty, |last| &last.data);
-    let mut ids = device.ids.clone();
-    let mut local = projection::extract(
-        theme,
-        &configuration,
-        &mut ids,
-        base,
-        &remote.data,
-        collection,
-    );
-    if device.baseline.is_none() && remote.revision > 0 {
-        // 没有配置文件时，应用内置的默认值并非此设备保存的修改。
-        if !appearance::path_for(config)
-            .try_exists()
-            .map_err(|e| e.to_string())?
-        {
-            local.theme = remote.data.theme;
-        }
-        if !config.try_exists().map_err(|e| e.to_string())? {
-            local.excluded_applications = remote.data.excluded_applications.clone();
-            local.triggers = remote.data.triggers.clone();
-        }
-    }
     let selected = choice.and_then(|(review, selected)| {
         (review.remote == remote && review.local == local).then_some(selected)
     });

@@ -66,6 +66,7 @@ fn chrome_wheels_sync_across_devices_web_edits_conflicts_and_private_slots() {
     updated(&b, &second);
     assert!(!path(&b).exists());
     let first = set_collection(&a.config(), &first, SyncScope::Wheels, true).unwrap();
+    check_progress(&a, "wheels", "upload");
     let old_view = config_view(&a);
     assert_eq!(old_view["portable"], json!([true, true, true, true, false]));
     assert!(!old_view.to_string().contains("private.exe"));
@@ -73,6 +74,7 @@ fn chrome_wheels_sync_across_devices_web_edits_conflicts_and_private_slots() {
     updated(&b, &second);
     assert!(!path(&b).exists());
     let second = set_collection(&b.config(), &second, SyncScope::Wheels, true).unwrap();
+    check_progress(&b, "wheels", "download");
     assert_eq!(
         web::handle(&b.config(), json!({"op":"status"})).unwrap()["wheelSync"],
         true
@@ -80,6 +82,8 @@ fn chrome_wheels_sync_across_devices_web_edits_conflicts_and_private_slots() {
     let result = sync(&b.config(), &second, None);
     assert!(matches!(result.result.unwrap(), SyncResult::Updated));
     assert!(result.changes.configuration);
+    check_progress(&a, "wheels", "synced");
+    check_progress(&b, "wheels", "synced");
     assert_eq!(portable(&a), portable(&b));
     let received = portable(&b);
     let slots = &received.wheels["main"].apps["chrome.exe"];
@@ -100,6 +104,7 @@ fn chrome_wheels_sync_across_devices_web_edits_conflicts_and_private_slots() {
     rename(&a, old_view.clone(), 0, "打开新页").unwrap();
     rename(&b, config_view(&b), 1, "文件操作").unwrap();
     updated(&a, &first);
+    check_progress(&b, "wheels", "merge");
     updated(&b, &second);
     updated(&a, &first);
     assert!(rename(&a, old_view, 0, "过期").is_err());
@@ -121,6 +126,7 @@ fn chrome_wheels_sync_across_devices_web_edits_conflicts_and_private_slots() {
     rename(&a, config_view(&a), 2, "本机").unwrap();
     rename(&b, config_view(&b), 2, "云端").unwrap();
     updated(&b, &second);
+    check_progress(&a, "wheels", "conflict");
     let current = std::fs::read(path(&a)).unwrap();
     let SyncResult::Conflict(review) = sync(&a.config(), &first, None).result.unwrap() else {
         panic!("同一方位应提示冲突");
@@ -145,12 +151,14 @@ fn chrome_wheels_sync_across_devices_web_edits_conflicts_and_private_slots() {
     ));
     assert_eq!(portable(&a), portable(&b));
     let paused = set_collection(&a.config(), &first, SyncScope::Wheels, false).unwrap();
+    check_progress(&a, "wheels", "off");
     let saved = std::fs::read(path(&a)).unwrap();
     std::fs::write(path(&b), br#"{"version":8,"wheels":[]}"#).unwrap();
     updated(&b, &second);
     updated(&a, &paused);
     assert_eq!(std::fs::read(path(&a)).unwrap(), saved);
     let resumed = set_collection(&a.config(), &paused, SyncScope::Wheels, true).unwrap();
+    check_progress(&a, "wheels", "conflict");
     assert!(sync(&a.config(), &resumed, None).result.is_err());
     assert_eq!(std::fs::read(path(&a)).unwrap(), saved);
 
@@ -158,7 +166,9 @@ fn chrome_wheels_sync_across_devices_web_edits_conflicts_and_private_slots() {
     let c = DeviceRoot::new();
     let third = c.connect(&endpoint, &user, "login");
     let third = set_collection(&c.config(), &third, SyncScope::Wheels, true).unwrap();
+    check_progress(&c, "wheels", "pending");
     updated(&c, &third);
+    check_progress(&c, "wheels", "synced");
     let journal = std::fs::read(c.config().with_file_name("account-wheels.json")).unwrap();
     let snapshots: BTreeMap<String, omnitrigger_sync::wheels::Snapshot> =
         serde_json::from_slice(&journal).unwrap();

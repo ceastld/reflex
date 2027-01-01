@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import type { AccountSnapshot, AccountStatus, accountRequest } from "./account";
+import { useEffect, useRef, useState } from "react";
+import {
+  syncLabels, syncProgress, type SyncProgress, type AccountSnapshot, type AccountStatus, type accountRequest,
+} from "./account";
 import { Glyph } from "./Glyph";
 import "./account.css";
 
@@ -12,6 +14,20 @@ type Props = {
 };
 
 const themes = [["system", "跟随系统", "window"], ["light", "浅色", "sun"], ["dark", "深色", "moon"]] as const;
+const sections = [["basic", "基础配置", "sliders"], ["gestures", "鼠标手势", "gesture"], ["wheels", "轮盘", "wheel"]] as const;
+
+function Progress({ data }: { data: SyncProgress | "checking" | "failed" }) {
+  if (data === "failed") return <p className="account-check-error">暂时无法核对同步状态，请重新读取或更新本机 Reflex。</p>;
+  return <dl className="account-progress" aria-label="已保存配置的同步状态" aria-live="polite">
+    {sections.map(([key, title, icon]) => {
+      const state = data === "checking" ? null : data[key];
+      return <div key={key}>
+        <dt><Glyph name={icon} size={16}/>{title}</dt>
+        <dd data-state={state}>{state ? syncLabels[state] : "正在核对…"}</dd>
+      </div>;
+    })}
+  </dl>;
+}
 
 function addNames(current: string[], input: string) {
   const items = input.split(";").map(item => item.trim().toLowerCase()).filter(Boolean);
@@ -52,12 +68,19 @@ export function AccountWorkspace({ account, request, refresh, openWheels, openBi
   const [input, setInput] = useState("");
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState<"read" | "settings" | "save" | null>(null);
+  const [progress, setProgress] = useState<SyncProgress | "checking" | "failed">("checking");
+  const [round, setRound] = useState(0);
+  const editingCloud = busy === "save" || busy === "read";
+  const gestureSync = account?.state === "enabled" && account.gestureSync;
+  const wheelSync = account?.state === "enabled" && account.wheelSync;
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const names = draft?.excluded ?? [];
   const dirty = !!(draft && base && (draft.theme !== base.theme || input.trim()
     || JSON.stringify(names) !== JSON.stringify(base.excluded ?? [])
     || draft.triggers.some((item, i) => item.enabled !== base.triggers[i].enabled)));
+
+  const mounted = useRef(false);
 
   useEffect(() => {
     if (!dirty) return;
@@ -81,6 +104,7 @@ export function AccountWorkspace({ account, request, refresh, openWheels, openBi
     if (busy) return;
     if (op === "read" && dirty && !window.confirm("重新读取后会放弃未保存的账号修改。继续吗？")) return;
     setBusy(op);
+    if (op !== "settings") setProgress("checking");
     setError("");
     setNote("");
     try {
@@ -88,12 +112,13 @@ export function AccountWorkspace({ account, request, refresh, openWheels, openBi
         await request({ op });
         setNote("已请求打开 Reflex 的「账号与同步」。");
       } else if (op === "read") {
-        accept(snapshot(await request({ op, accountKey }), accountKey));
+        accept(snapshot(await request({ op, accountKey }, () => mounted.current), accountKey));
       } else if (base && draft && dirty) {
         const excluded = input.trim() ? addNames(names, input) : names;
         const enabled = Object.fromEntries(draft.triggers.filter((item, i) => item.enabled !== base.triggers[i].enabled)
           .map(item => [item.id, item.enabled]));
-        const result = await request({ op, accountKey, revision: base.revision, theme: draft.theme, excluded, enabled });
+        const result = await request({ op, accountKey, revision: base.revision, theme: draft.theme, excluded, enabled },
+          () => mounted.current);
         accept(snapshot(result, accountKey));
         setNote("已保存到账号。桌面端会在空闲时同步。");
       }
@@ -101,34 +126,53 @@ export function AccountWorkspace({ account, request, refresh, openWheels, openBi
       setError(reason instanceof Error ? reason.message : "账号操作失败，请稍后重试。");
     } finally {
       setBusy(null);
+      if (op !== "settings") setRound(n => n + 1);
     }
   }
 
   // 外层用账号与同步状态作为组件 key。轮询刷新相同账号时保留未保存的编辑。
   useEffect(() => {
     if (!accountKey) return;
+    mounted.current = true;
     const timer = window.setTimeout(() => void perform("read"), 0);
-    return () => window.clearTimeout(timer);
+    return () => { mounted.current = false; window.clearTimeout(timer); };
   }, [accountKey]);
 
-  // 只在前台且没有草稿时更新。用户开始编辑或离开账号时，丢弃仍在途的旧结果。
+  // 基础配置读取可能因冲突失败。独立核对各项，兼容不支持核对的旧版桌面端。
   useEffect(() => {
-    if (!accountKey || dirty || busy || !base || error) return;
+    if (!accountKey || editingCloud || !round) return;
     let active = true;
+    setProgress("checking");
+    void request({ op: "progress", accountKey }, () => active).then(value => {
+      if (active) setProgress(syncProgress(value, accountKey));
+    }).catch(() => { if (active) setProgress("failed"); });
+    return () => { active = false; };
+  }, [accountKey, editingCloud, round, gestureSync, wheelSync, request]);
+
+  // 有草稿或出现错误时仅核对已保存的内容，避免覆盖正在编辑的配置。
+  useEffect(() => {
+    if (!accountKey || busy || !round) return;
+    let active = true;
+    let reading = false;
     const id = window.setInterval(async () => {
-      if (document.hidden) return;
+      if (document.hidden || reading) return;
+      reading = true;
       try {
-        const latest = snapshot(await request({ op: "read", accountKey }), accountKey);
+        if (dirty || !base || error) return;
+        const latest = snapshot(await request({ op: "read", accountKey }, () => active), accountKey);
         if (active && latest.revision !== base.revision) {
           accept(latest);
           setNote("已载入账号的最新修改。");
         }
       } catch (reason) {
         if (active) setError(reason instanceof Error ? reason.message : "无法刷新账号配置。");
+      } finally {
+        reading = false;
+        if (active) setRound(n => n + 1);
       }
     }, 30000);
     return () => { active = false; window.clearInterval(id); };
-  }, [accountKey, dirty, busy, base, error, request]);
+  }, [accountKey, dirty, busy, base, error, round, request]);
 
   function edit(update: Partial<AccountSnapshot>) {
     if (draft) setDraft({ ...draft, ...update });
@@ -170,10 +214,8 @@ export function AccountWorkspace({ account, request, refresh, openWheels, openBi
 
       {accountKey && <div className="account-local">
         <div>
-          <h3>本机日常配置</h3>
-          <p>手势同步{account?.state === "enabled" && account.gestureSync ? "已开启" : "未开启"}
-            {" · "}轮盘同步{account?.state === "enabled" && account.wheelSync ? "已开启" : "未开启"}</p>
-          <p>在桌面端的「账号与同步」中分别设置。场景和程序参数仅保存在本机。</p>
+          <h3>本机与云端</h3>
+          <p>仅核对已保存的可同步内容。场景和程序参数保留在本机。</p>
         </div>
         <button className="control outline" disabled={blocked} onClick={openBindings}>
           <Glyph name="keyboard"/>本机触发器
@@ -181,6 +223,7 @@ export function AccountWorkspace({ account, request, refresh, openWheels, openBi
         <button className="control primary" disabled={blocked} onClick={openWheels}>
           <Glyph name="wheel"/>编辑本机轮盘
         </button>
+        <Progress data={progress}/>
       </div>}
 
       {accountKey && draft && <>

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer as createViteServer } from "vite";
 import { accountBridge } from "./account-bridge.mjs";
 
 const accountKey = "a".repeat(64);
@@ -222,6 +224,87 @@ test("账号页只展示桌面手势开关，网页不能自行开启上传", as
   assert.equal((await (await post({ op: "status" })).json()).gestureSync, true);
   assert.equal((await (await post({ op: "read", accountKey })).json()).gestureSync, false);
   assert.equal((await post({ op: "status" })).status, 502);
+});
+
+test("只读对账按当前账号返回三项状态，拒绝改动参数与未公开的字段", async t => {
+  const body = { op: "progress", accountKey };
+  let view = { accountKey, basic: "synced", gestures: "off", wheels: "unsupported" };
+  const { post, calls } = await setup(t, { reply: () => JSON.stringify(view) });
+  for (const bad of [
+    { op: "progress" }, { ...body, accountKey: "x" }, { ...body, revision: "12" },
+    { ...body, enabled: {} }, { ...body, wheelSync: true }, { ...body, gestures: "off" },
+  ]) assert.equal((await post(bad)).status, 400);
+  assert.deepEqual(calls, []);
+  for (const result of [
+    view, { accountKey, basic: "upload", gestures: "merge", wheels: "download" },
+    { accountKey, basic: "conflict", gestures: "pending", wheels: "error" },
+    { accountKey, basic: "synced", gestures: "pending", wheels: "review" },
+  ]) {
+    view = result;
+    const response = await post(body);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), result);
+    assert.deepEqual(calls.slice(-2), [["--help", undefined], ["--web-account", JSON.stringify(body)]]);
+  }
+  const valid = view;
+  for (const invalid of [
+    { accountKey: "b".repeat(64) }, { token: "secret" }, { basic: "secret" },
+    { gestures: ["synced"] }, { wheels: true }, { basic: undefined }, { gestures: null },
+  ]) {
+    view = { ...valid, ...invalid };
+    const response = await post(body);
+    assert.equal(response.status, 502);
+    assert.doesNotMatch(await response.text(), /secret/);
+  }
+});
+
+test("旧版支持读取账号但无法对账时提示升级，不影响读取配置", async t => {
+  const { post } = await setup(t, { reply: input => JSON.stringify(
+    JSON.parse(input).op === "progress" ? { error: "账号请求格式无效，请刷新后重试。" } : snapshot,
+  ) });
+  const response = await post({ op: "progress", accountKey });
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).error, /更新本机 Reflex/);
+  assert.deepEqual(await (await post({ op: "read", accountKey })).json(), snapshot);
+});
+
+test("网页核对与本机编辑按顺序发送，丢弃过期账号请求且失败不阻塞后续操作", async t => {
+  const vite = await createViteServer({
+    root: fileURLToPath(new URL("..", import.meta.url)), configFile: false, envFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] }, appType: "custom",
+  });
+  t.after(() => vite.close());
+  const { accountRequest, syncProgress } = await vite.ssrLoadModule("/src/account.ts");
+  const states = { basic: "synced", gestures: "review", wheels: "merge" };
+  assert.deepEqual(syncProgress({ ...states, accountKey }, accountKey), states);
+  assert.throws(() => syncProgress({ ...states, accountKey }, "b".repeat(64)));
+  assert.throws(() => syncProgress({ ...states, accountKey, wheels: "toString" }, accountKey));
+
+  const calls = [];
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  globalThis.window = { self: null, top: null };
+  t.after(() => { delete globalThis.window; });
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { op } = JSON.parse(init.body);
+    calls.push(op);
+    if (op === "progress") await waiting;
+    return Response.json({ op });
+  });
+  let active = true;
+  const checking = accountRequest({ op: "progress", accountKey });
+  const edit = accountRequest(save, () => active);
+  const reading = accountRequest({ op: "wheels", accountKey });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["progress"]);
+  active = false;
+  release();
+  await checking;
+  await assert.rejects(edit, /离开/);
+  await reading;
+  assert.deepEqual(calls, ["progress", "wheels"]);
 });
 
 test("不允许网页开启轮盘同步或伪造逐槽同步范围，拒绝数量错位和场景标记", async t => {

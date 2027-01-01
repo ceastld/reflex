@@ -24,6 +24,10 @@ const LOCAL: &str = "无法核对本机设置，请先在 Reflex 中检查配置
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Status {},
+    Progress {
+        #[serde(rename = "accountKey")]
+        account_key: String,
+    },
     Read {
         #[serde(rename = "accountKey")]
         account_key: String,
@@ -199,6 +203,7 @@ fn preflight(
             local.excluded_applications = None;
         }
     }
+    device.check_files(config, &local)?;
     let merged = checked_merge(base, &local, current, next)?;
     // 只预演桌面合并。未同步的本机修改不会随网页保存一并上传。
     projection::plan(&configuration, theme, &ids, &merged, Collection::Basic)
@@ -215,18 +220,24 @@ pub(crate) fn handle(config: &Path, input: Value) -> Result<Value, String> {
                 Some(link) => status(&link),
             });
         }
+        Request::Progress { account_key } => {
+            return with_session(config, &account_key, |link, api, token, device| {
+                let (basic, gestures, wheels) =
+                    super::progress::read(config, link, api, token, device)?;
+                Ok(json!({
+                    "accountKey": public_key(link),
+                    "basic": basic,
+                    "gestures": gestures,
+                    "wheels": wheels,
+                }))
+            });
+        }
         Request::Read { account_key } => (account_key, None),
         Request::Save(edit) => (edit.account_key.clone(), Some(edit)),
     };
     with_session(config, &key, |link, api, token, device| {
         let remote = api.workspace(token, Collection::Basic).map_err(api_error)?;
-        if device
-            .baseline
-            .as_ref()
-            .is_some_and(|base| base.revision > remote.revision)
-        {
-            return Err("云端修订早于本机同步记录，请先在 Reflex 中核对。".into());
-        }
+        device.check_version(&remote)?;
         let next = match edit {
             Some(edit) => edited(&remote, edit)?,
             None => remote.data.clone(),
@@ -360,6 +371,10 @@ mod tests {
 
     #[test]
     fn only_explicit_fields_can_be_submitted() {
+        let mut progress = json!({"op":"progress","accountKey":"test"});
+        assert!(serde_json::from_value::<Request>(progress.clone()).is_ok());
+        progress["theme"] = json!("dark");
+        assert!(serde_json::from_value::<Request>(progress).is_err());
         let mut input = json!({
             "op": "save", "accountKey": "test", "revision": "1", "excluded": [], "enabled": {}
         });

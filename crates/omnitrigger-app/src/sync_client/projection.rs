@@ -353,6 +353,12 @@ pub(super) fn plan(
 }
 
 impl Plan {
+    pub(super) fn changes(&self, previous: &TriggerConfiguration, previous_theme: Mode) -> bool {
+        self.bindings != previous.bindings
+            || self.excluded != previous.excluded_applications
+            || self.theme != previous_theme
+    }
+
     pub(super) fn apply(
         self,
         config: &Path,

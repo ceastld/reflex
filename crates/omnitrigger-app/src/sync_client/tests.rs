@@ -72,6 +72,14 @@ fn updated(device: &DeviceRoot, link: &Link) {
     ));
 }
 
+fn check_progress(device: &DeviceRoot, collection: &str, expected: &str) {
+    use serde_json::json;
+    let config = device.config();
+    let status = web::handle(&config, json!({"op":"status"})).unwrap();
+    let request = json!({"op":"progress","accountKey":status["accountKey"]});
+    assert_eq!(web::handle(&config, request).unwrap()[collection], expected);
+}
+
 #[test]
 #[ignore = "在隔离目录中验证 Windows 凭据写入和本机浏览器回调"]
 fn desktop_callback_saves_the_session_before_showing_success() {
@@ -164,6 +172,13 @@ fn two_local_profiles_sync_changes_conflicts_and_deletions() {
         appearance::load(&second.config()).unwrap(),
         appearance::Mode::Dark
     );
+    let theme_file = appearance::path_for(&first.config());
+    let theme = std::fs::read(&theme_file).unwrap();
+    std::fs::remove_file(&theme_file).unwrap();
+    check_progress(&first, "basic", "error");
+    assert!(sync(&first.config(), &first_link, None).result.is_err());
+    assert!(!theme_file.exists());
+    std::fs::write(&theme_file, theme).unwrap();
     let activation = first.read().bindings[0].spec.activation;
     let local_only = CommandAction {
         program: r"C:local-onlyprivate-action.exe".into(),
@@ -205,6 +220,13 @@ fn two_local_profiles_sync_changes_conflicts_and_deletions() {
         .all(|binding| binding.spec.id != 500));
     updated(&first, &first_link);
     assert_eq!(first.read().excluded_applications.names(), ["chat"]);
+    let original = std::fs::read(first.config()).unwrap();
+    std::fs::remove_file(first.config()).unwrap();
+    check_progress(&first, "basic", "error");
+    assert!(sync(&first.config(), &first_link, None).result.is_err());
+    assert!(!first.config().exists());
+    check_progress(&second, "basic", "synced");
+    std::fs::write(first.config(), original).unwrap();
     first.edit(|configuration| {
         configuration
             .bindings
@@ -278,7 +300,9 @@ fn gestures_opt_in_roundtrip_with_two_devices_and_web_edits() {
     updated(&b, &other);
     assert!(gestures(&b).is_empty());
     let first = change(&a, &basic, true);
+    check_progress(&a, "gestures", "upload");
     updated(&a, &first);
+    check_progress(&a, "gestures", "synced");
     updated(&b, &other);
     assert!(gestures(&b).is_empty());
     assert!(!std::fs::read_to_string(journal_path(&a.config()))
@@ -287,7 +311,9 @@ fn gestures_opt_in_roundtrip_with_two_devices_and_web_edits() {
     b.edit(|c| c.excluded_applications = ExcludedApplications::new(vec!["game".into()]).unwrap());
     updated(&b, &other);
     let second = change(&b, &other, true);
+    check_progress(&b, "gestures", "download");
     updated(&b, &second);
+    check_progress(&b, "gestures", "synced");
     let imported = gestures(&b);
     assert_eq!(imported.len(), 4);
     for original in &authored {
@@ -296,6 +322,15 @@ fn gestures_opt_in_roundtrip_with_two_devices_and_web_edits() {
         assert_eq!(found.action, original.action);
         assert_eq!(found.message, original.message);
     }
+    // 已有基础修改待下载时，也不能先新建配置再把旧手势当成删除上传。
+    let saved = std::fs::read(a.config()).unwrap();
+    std::fs::remove_file(a.config()).unwrap();
+    check_progress(&a, "gestures", "error");
+    let failed = sync(&a.config(), &first, None);
+    assert!(matches!(failed.result, Err(Error::Failed(reason)) if reason == MISSING_BINDINGS));
+    assert!(!a.config().exists());
+    check_progress(&b, "gestures", "synced");
+    std::fs::write(a.config(), saved).unwrap();
     // 第二台在网页切换开关，编号和轨迹在两边都不可互换。
     let status = web::handle(&b.config(), json!({"op":"status"})).unwrap();
     assert_eq!(status["gestureSync"], true);
@@ -312,7 +347,9 @@ fn gestures_opt_in_roundtrip_with_two_devices_and_web_edits() {
         json!({"op":"saveBindings","accountKey":key,"revision":view["revision"],
         "enabled":{(copy.spec.id.to_string()):false}}),
     );
+    check_progress(&b, "gestures", "upload");
     updated(&b, &second);
+    check_progress(&a, "gestures", "download");
     updated(&a, &first);
     assert_eq!(a.read().excluded_applications.names(), ["game"]);
     assert!(
@@ -332,6 +369,7 @@ fn gestures_opt_in_roundtrip_with_two_devices_and_web_edits() {
             .message = "本机修改".into()
     });
     updated(&a, &first);
+    check_progress(&b, "gestures", "conflict");
     let SyncResult::Conflict(review) = sync(&b.config(), &second, None).result.unwrap() else {
         panic!("应提示手势删除冲突");
     };
@@ -346,6 +384,7 @@ fn gestures_opt_in_roundtrip_with_two_devices_and_web_edits() {
     assert_eq!(gestures(&b).len(), 3);
     assert!(gestures(&b).iter().any(|item| item.message == "另一条粘贴"));
     let paused = change(&b, &second, false);
+    check_progress(&b, "gestures", "off");
     a.edit(|c| c.bindings.retain(|binding| binding.spec.id != 44));
     updated(&a, &first);
     updated(&b, &paused);

@@ -1,6 +1,7 @@
 //! 轮盘和基础配置分开对账。调用方在整个操作期间持有日常档的账号锁。
 use super::{
-    account_key, wheel_projection, Api, ApiError, Changes, Error, Link, Review, Save, SyncResult,
+    account_key, progress::Progress, wheel_projection, Api, ApiError, Changes, Error, Link, Review,
+    Save, SyncResult,
 };
 use crate::{settings, wheels::Wheels};
 use omnitrigger_sync::{
@@ -80,29 +81,20 @@ fn check_hidden_layouts(before: &Wheels, base: &Data, local: &Data) -> Result<()
     Ok(())
 }
 
-pub(super) fn sync(
-    config: &Path,
-    link: &Link,
-    api: &Api,
-    token: &str,
-    choice: Option<(&WheelReview, ConflictChoice)>,
-    changes: &mut Changes,
-) -> Result<SyncResult, Error> {
-    let path = config.with_file_name("account-wheels.json");
-    let mut journal = history(&path)?;
-    let key = account_key(link);
-    let last = journal.get(&key);
-    let remote = api.wheels(token)?;
+struct Input {
+    exists: bool,
+    before: Wheels,
+    current: settings::TriggerConfiguration,
+    local: Data,
+}
+
+fn load(config: &Path, last: Option<&Snapshot>, remote: &Snapshot) -> Result<Input, String> {
     if let Some(last) = last {
         last.data.validate().map_err(str::to_owned)?;
         if last.revision > remote.revision
             || (last.revision == remote.revision && last.data != remote.data)
         {
-            return Err(
-                "云端轮盘版本与上次同步记录不一致，请检查服务端的数据恢复状态。"
-                    .to_owned()
-                    .into(),
-            );
+            return Err("云端轮盘版本与上次同步记录不一致，请检查服务端的数据恢复状态。".into());
         }
     }
     let (exists, before, current) = settings::read_config_pair(config, || {
@@ -122,11 +114,7 @@ pub(super) fn sync(
         wheel_projection::extract(&before)?
     } else if !base.wheels.is_empty() {
         // 文件缺失有可能来自外部编辑尚未落盘。仅显式保存的空轮盘表示删除。
-        return Err(
-            "找不到原轮盘文件，已暂停轮盘同步。请在本机恢复或保存轮盘后重试。"
-                .to_owned()
-                .into(),
-        );
+        return Err("找不到原轮盘文件，已暂停轮盘同步。请在本机恢复或保存轮盘后重试。".into());
     } else {
         // 空白设备启动时的内置轮盘不是本机编辑。
         Data::default()
@@ -134,6 +122,63 @@ pub(super) fn sync(
     if exists {
         check_hidden_layouts(&before, base, &local)?;
     }
+    Ok(Input {
+        exists,
+        before,
+        current,
+        local,
+    })
+}
+
+pub(super) fn progress(config: &Path, link: &Link, remote: &Snapshot) -> Result<Progress, String> {
+    let journal = history(&config.with_file_name("account-wheels.json"))?;
+    let last = journal.get(&account_key(link));
+    let Input {
+        before,
+        current,
+        local,
+        ..
+    } = load(config, last, remote)?;
+    let empty = Data::default();
+    let base = last.map_or(&empty, |last| &last.data);
+    let merged = wheels::reconcile(base, &local, &remote.data, None);
+    if !merged.conflicts.is_empty() {
+        return Ok(Progress::Conflict);
+    }
+    let download = !wheels::equivalent(&local, &merged.data);
+    let upload = !wheels::equivalent(&remote.data, &merged.data);
+    if download || upload {
+        if settings::reflex::has_pending(config)? {
+            return Ok(Progress::Review);
+        }
+        if prepare(&before, &current, &merged.data).is_err() {
+            return Ok(Progress::Conflict);
+        }
+    }
+    Ok(Progress::compare(upload, download, last == Some(remote)))
+}
+
+pub(super) fn sync(
+    config: &Path,
+    link: &Link,
+    api: &Api,
+    token: &str,
+    choice: Option<(&WheelReview, ConflictChoice)>,
+    changes: &mut Changes,
+) -> Result<SyncResult, Error> {
+    let path = config.with_file_name("account-wheels.json");
+    let mut journal = history(&path)?;
+    let key = account_key(link);
+    let last = journal.get(&key);
+    let remote = api.wheels(token)?;
+    let Input {
+        exists,
+        before,
+        current,
+        local,
+    } = load(config, last, &remote)?;
+    let empty = Data::default();
+    let base = last.map_or(&empty, |last| &last.data);
     let selected = choice.and_then(|(review, selected)| {
         (review.local == local && review.remote == remote).then_some(selected)
     });

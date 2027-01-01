@@ -26,6 +26,17 @@
   border-radius:14px;padding:20px 22px;margin-top:24px;
 }
 .account-local>div {flex:1 1 300px}
+.account-local .account-check-error {flex-basis:100%;color:var(--DANGER);margin:0}
+.account-progress {
+  flex-basis:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;
+  margin:0;padding:14px 0 0;border-top:1px solid color-mix(in srgb,var(--blue) 16%,var(--rule));font-size:13px;
+}
+.account-progress>div,.account-progress dt {display:flex;align-items:center;gap:7px}
+.account-progress dt {font-weight:550}
+.account-progress dt svg {color:var(--minor)}
+.account-progress dd {margin:0;color:var(--minor)}
+.account-progress dd[data-state="synced"] {color:var(--blue)}
+.account-progress dd:is([data-state="error"],[data-state="conflict"],[data-state="unsupported"],[data-state="review"]) {color:var(--DANGER)}
 .account-heading {margin:30px 0 15px}
 .account-fields {display:grid;gap:14px;min-inline-size:0;border:0;margin:0;padding:0}
 .account-card {min-width:0;padding:20px 22px;background:var(--paper);border:1px solid var(--rule);border-radius:14px}
@@ -70,6 +81,10 @@
 }
 .account-footer>div:first-child {flex:1 1 160px}
 .account-footer [role=alert] {color:var(--DANGER)}
+@container (max-width:680px) {
+  .account-progress {grid-template-columns:1fr}
+  .account-progress>div {justify-content:space-between}
+}
 @container (max-width:580px) {
   .account-head .account-actions {flex-basis:100%}
   .account-local,.account-card {padding:16px}

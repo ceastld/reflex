@@ -8,6 +8,7 @@ const busy = "正在处理账号请求，请稍后再试。";
 const hex = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const syncStates = new Set(["synced", "upload", "download", "merge", "conflict", "pending", "review", "unsupported", "error", "off"]);
 
 function sameOrigin(req) {
   const { host, origin, "sec-fetch-site": site, "sec-fetch-dest": dest } = req.headers;
@@ -79,7 +80,7 @@ function valid(body) {
   if (body.op === "settings" || body.op === "status") return only(body, ["op"]);
   if (typeof body.accountKey !== "string" || !hex.test(body.accountKey)) return false;
   const common = ["op", "accountKey"];
-  if (["read", "wheels", "bindings"].includes(body.op)) return only(body, common);
+  if (["read", "wheels", "bindings", "progress"].includes(body.op)) return only(body, common);
   const { revision, file, theme, excluded, enabled } = body;
   if (typeof revision !== "string") return false;
   if (body.op === "saveBindings") {
@@ -109,6 +110,10 @@ function publicResult(body, result) {
     return only(result, status) && ["paused", "enabled"].includes(result.state) && hex.test(result.accountKey);
   }
   if (body.accountKey !== result.accountKey) return false;
+  if (body.op === "progress") {
+    return only(result, ["accountKey", "basic", "gestures", "wheels"])
+      && [result.basic, result.gestures, result.wheels].every(state => syncStates.has(state));
+  }
   if (body.op === "bindings" || body.op === "saveBindings") {
     return only(result, ["accountKey", "revision", "rows"]) && typeof result.revision === "string"
       && hex.test(result.revision) && Array.isArray(result.rows) && result.rows.length <= 512
@@ -248,8 +253,14 @@ export function accountBridge({ invoke = installed, timeout = 30000 } = {}) {
         if (typeof output !== "string" || Buffer.byteLength(output) > limit) return send(502, unavailable);
         const result = JSON.parse(output);
         if (!record(result)) return send(502, unavailable);
-        if (Object.hasOwn(result, "error")) return send(400, safeError(result.error));
+        if (Object.hasOwn(result, "error")) {
+          if (request.body.op === "progress" && result.error === "账号请求格式无效，请刷新后重试。") {
+            return send(503, "请更新本机 Reflex 后再查看同步进度。");
+          }
+          return send(400, safeError(result.error));
+        }
         if (!publicResult(request.body, result)) return send(502, unavailable);
+        if (request.body.op === "progress") return send(200, JSON.stringify(result));
         // 不经过 JSON.stringify，防止把轮盘参数中的大整数舍入。
         send(200, output);
       } catch (error) {
