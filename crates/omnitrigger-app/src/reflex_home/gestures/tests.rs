@@ -471,6 +471,7 @@ fn isolated_gesture_review() {
                     v.set_practice_target(None, cx);
                     let raw = GestureShape::from_polyline(&corner.map(|[x, y]| (x, y))).unwrap();
                     assert_eq!(v.replacement_stroke(), Some(raw));
+                    check_backspace_release(v, back, cx);
                     let copy = preview.ids[0];
                     v.set_practice_target(Some(copy), cx);
                     for route in [
@@ -897,6 +898,32 @@ fn draw_review_stroke(v: &mut Workspace, route: &[[i32; 2]], cx: &mut Context<Wo
         v.review_gesture_input(PadInput::Move(at(p), 1.), cx);
     }
     v.review_gesture_input(PadInput::End(Some((at(end), 1.))), cx);
+}
+
+fn check_backspace_release(v: &mut Workspace, back: u64, cx: &mut Context<Workspace>) {
+    let drift = [[20, 12], [0, 12], [0, 0], [0, 1], [1, 2], [0, 3]];
+    v.set_practice_target(Some(back), cx);
+    for _ in 0..2 {
+        draw_review_stroke(v, &drift, cx);
+        let matches = v.practice_matches();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].0, back);
+        check_round_feedback(v, "已忽略松手偏移");
+        assert!(v.practice_suggestion().is_none());
+    }
+    check_round(v, back, 2, 2);
+    v.set_practice_target(None, cx);
+    // 只在识别时忽略收尾，手工保存仍保留最后 3 px。
+    let full = GestureShape::from_polyline(&[(20, 12), (0, 12), (0, 0), (0, 3)]).unwrap();
+    assert_eq!(v.replacement_stroke(), Some(full));
+
+    // 松手位置相同，但采样间隔内曾反向 4 px，不能再按轻微偏移处理。
+    let hook = [[20, 12], [0, 12], [0, 0], [0, 2], [0, -2], [0, 3]];
+    v.set_practice_target(Some(back), cx);
+    draw_review_stroke(v, &hook, cx);
+    assert!(v.practice_matches().is_empty());
+    check_round_feedback(v, "未命中");
+    check_round(v, back, 0, 1);
 }
 
 fn draw_short_v(v: &mut Workspace, cx: &mut Context<Workspace>) {

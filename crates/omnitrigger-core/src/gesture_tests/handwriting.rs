@@ -5,6 +5,7 @@ mod dense_corner;
 mod inner_turn;
 mod jitter;
 mod noisy_u;
+mod release_steps;
 mod tilted_c;
 mod uneven_v;
 
