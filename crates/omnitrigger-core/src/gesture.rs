@@ -547,6 +547,8 @@ struct Bend<'a> {
 }
 
 impl<'a> Bend<'a> {
+    const MIN_CHORD_RATIO: i32 = 330;
+
     fn new(shape: &'a GestureShape) -> Option<Self> {
         let (mut width, mut height) = (0i32, 0i32);
         let mut twice_area = 0i64;
@@ -609,7 +611,11 @@ impl<'a> Bend<'a> {
     }
 
     fn round_single_peak(&self) -> bool {
-        self.chord_profile()
+        self.round_single_peak_with_min_ratio(Self::MIN_CHORD_RATIO)
+    }
+
+    fn round_single_peak_with_min_ratio(&self, min_ratio: i32) -> bool {
+        self.chord_profile_with_min_ratio(min_ratio)
             .is_some_and(|profile| profile.ratio <= 750 && profile.single_peak().is_some())
     }
 
@@ -955,6 +961,10 @@ impl<'a> Bend<'a> {
     }
 
     fn chord_profile(&self) -> Option<ChordProfile> {
+        self.chord_profile_with_min_ratio(Self::MIN_CHORD_RATIO)
+    }
+
+    fn chord_profile_with_min_ratio(&self, min_ratio: i32) -> Option<ChordProfile> {
         // 闭环、近直线和跨弦往返的多折线沿用原评分。
         let offsets = self.original.chord_offsets();
         let peak = *offsets.iter().max_by_key(|h| h.abs())?;
@@ -963,7 +973,7 @@ impl<'a> Bend<'a> {
         }
         // 最大三角形面积占整笔封闭面积的千分比。折线约为 1000，半椭圆约为 637。
         let ratio = (i64::from(peak) * 1000 / self.twice_area) as i32;
-        if !(330..=1200).contains(&ratio) {
+        if !(min_ratio..=1200).contains(&ratio) {
             return None;
         }
         let heights = offsets.map(|h| (i64::from(h) * 1000 / i64::from(peak)) as i32);
@@ -2012,17 +2022,32 @@ impl GestureTrace {
             follows_segment_with_tolerance(self.origin, &steps[..i], corner, tolerance)
                 && follows_segment_with_tolerance(corner, &steps[i + 1..], tip, tolerance)
         };
-        // 长横短竖等画法保留原来的短边要求，不跳过中途折返。
+        // 长横短竖等画法保留原来的短边要求。长段的倾斜按自身长度限制，
+        // 超出原容差时额外检查未采样的中途折返，只复核完整笔画。
         if !inner
             && short >= i64::from(GESTURE_START_PX)
             && (4 * short..=8 * short).contains(&long)
-            && 4 * drift.max(side) <= short
-            && follows(2)
+            && 16 * drift <= long
+            && follows_segment_with_tolerance(self.origin, &steps[..i], corner, 2)
         {
-            return Some(GestureCorrection::ShortLast {
-                drawn: *full,
-                directions,
-            });
+            let tail = &steps[i + 1..];
+            let straight =
+                4 * side <= short && follows_segment_with_tolerance(corner, tail, tip, 2);
+            let matched = if straight && 4 * drift <= short {
+                true
+            } else if stop.is_some() || jitter || self.spacing != TRACE_SPACING_PX {
+                false
+            } else if straight {
+                self.progress.follows(i + 1, directions, false)
+            } else {
+                long + side <= 8 * short && self.rounded_short_leg(i + 1, tail, directions)
+            };
+            if matched {
+                return Some(GestureCorrection::ShortLast {
+                    drawn: *full,
+                    directions,
+                });
+            }
         }
         // 只复核两段都足够明确的短直角。抖动增加的路程不计入长度，
         // 每段沿主轴须持续前进，防止把末尾横移或回钩当成轻抖。
@@ -2045,6 +2070,50 @@ impl GestureTrace {
             directions,
             small_jitter,
         })
+    }
+
+    // 圆角过渡仍沿第一方向前进。用到终点的有向距离检查两轴，不能把
+    // 单纯的斜收尾当作转角。至少留出三分之一短边，实际走过最后一段直线。
+    fn rounded_short_leg(
+        &self,
+        index: usize,
+        tail: &[(i32, i32)],
+        directions: [GestureDirection; 2],
+    ) -> bool {
+        let [first, last] = directions;
+        let tip = self.tip;
+        let remaining = |(x, y): (i32, i32)| {
+            let dx = i64::from(tip.0) - i64::from(x);
+            let dy = i64::from(tip.1) - i64::from(y);
+            let project = |(u, v): (i32, i32)| dx * i64::from(u) + dy * i64::from(v);
+            (project(first.vector()), project(last.vector()))
+        };
+        let (side, short) = remaining(self.points[index]);
+        // 拐点可能落在上一个采样间隔内，最多多计两像素的横向位移。
+        if side <= 0 || 2 * (side - (TRACE_SPACING_PX - 1)) > short {
+            return false;
+        }
+        let (mut prior_side, mut prior_rise) = (side, short);
+        let mut aligned = false;
+        for &point in tail {
+            let (across, along) = remaining(point);
+            if !(0..=prior_side).contains(&across) || !(1..prior_rise).contains(&along) {
+                return false;
+            }
+            // 圆角先靠近末段再沿它前进。当前点若落到上一点与终点连线的
+            // 外侧至少 1 px，就得再横移一次才能到达终点，属于阶梯形。
+            if across * prior_rise >= prior_side * along + prior_rise {
+                return false;
+            }
+            aligned |= across <= 1 && 3 * along >= short;
+            (prior_side, prior_rise) = (across, along);
+        }
+        // 转弯开始时可能仍以横向移动为主，第一步仅上升一个像素时，
+        // 也可从下一采样点核实两段连续前进。末段的折返仍然会中断。
+        aligned
+            && (self.progress.follows(index, directions, false)
+                || (tail.first().is_some_and(|&p| short - remaining(p).1 == 1)
+                    && self.progress.follows(index + 1, directions, false)))
     }
 
     fn start_variant(&self) -> Option<GestureShape> {

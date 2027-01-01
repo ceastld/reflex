@@ -44,6 +44,92 @@ fn a_short_c_keeps_its_contour_and_yields_to_its_own_binding() {
 }
 
 #[test]
+fn a_half_open_c_meets_the_length_minimum_before_sampling() {
+    // 开口恰好占高度的一半。凸轮廓长 33.27 px，普通采样只剩 31.97 px。
+    let mut points = ARC;
+    *points.last_mut().unwrap() = (10, 10);
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    let saved = packets(&points).shape().unwrap();
+    check_release_packets(middle_engine(templates), &points, &[1]);
+    check_release_packets(middle_engine([templates[0], saved]), &points, &[2]);
+}
+
+#[test]
+fn a_nearly_tangent_pixel_step_at_one_end_does_not_discard_a_short_arc() {
+    let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    for (i, y) in [(0, 3), (ARC.len() - 1, 11)] {
+        // 开口两端相差 1 px。相邻的竖直小步偏出首尾连线不足 1 px。
+        let mut points = ARC;
+        points[i] = (9, y);
+        let full = packets(&points).shape().unwrap();
+        check_release_packets(middle_engine(templates), &points, &[1]);
+        check_release_packets(middle_engine([templates[0], full]), &points, &[2]);
+        // 再向内收一个像素就明显绕出了开口，不能用这一段补足长度。
+        points[i] = (8, y);
+        let mut trace = GestureTrace::new(points[0]);
+        let mut engine = middle_engine(templates);
+        engine.pointer_moved(points[0], 0);
+        assert!(input(&mut engine, InputKind::Down(MIDDLE), 0).consume);
+        for &point in &points[1..] {
+            trace.push(point);
+            assert_eq!(engine.pointer_moved(point, 10), Decision::default());
+        }
+        assert_eq!(trace.shape(), Err(GestureShapeError::TooShort));
+        let up = input(&mut engine, InputKind::Up(MIDDLE), 20);
+        assert!(up.consume && up.triggered.is_empty() && engine.take_gesture_choice().is_none());
+        if i == 0 {
+            // 起点向内移后没有走出起步半径，仍作为普通中键点击交还。
+            assert_eq!(up.replay, [InputKind::Down(MIDDLE), InputKind::Up(MIDDLE)]);
+        } else {
+            assert!(up.replay.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_long_enough_contour_still_requires_a_half_width_opening_and_no_folds() {
+    // 轮廓都超过 32 px。第一笔只差 1 px 就能跨过半幅，第二笔接近闭环。
+    let narrow = [
+        (10, 3),
+        (7, 0),
+        (4, 0),
+        (2, 1),
+        (0, 5),
+        (0, 8),
+        (2, 12),
+        (4, 13),
+        (7, 13),
+        (9, 12),
+        (10, 9),
+    ];
+    let almost_closed = [
+        (6, 3),
+        (4, 0),
+        (2, 0),
+        (0, 5),
+        (0, 10),
+        (1, 14),
+        (2, 15),
+        (4, 15),
+        (5, 14),
+        (6, 7),
+    ];
+    // 半幅开口仍在，但中间多画了一个折角，三个点都在采样间距内。
+    let mut folded = ARC.to_vec();
+    *folded.last_mut().unwrap() = (10, 10);
+    folded.splice(8..8, [(1, 5), (1, 4), (0, 4)]);
+    let copy = GestureShape::from_polyline(COPY).unwrap();
+    for points in [&narrow[..], &almost_closed, &folded] {
+        assert_eq!(
+            packets(points).shape(),
+            Err(GestureShapeError::TooShort),
+            "{points:?}"
+        );
+        check_release_packets(middle_engine([copy]), points, &[]);
+    }
+}
+
+#[test]
 fn short_arc_recovery_keeps_direction_and_orientation() {
     let templates = [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
     let mut reversed = ARC;

@@ -1,6 +1,9 @@
 //! 弧线取样时，两个相邻采样点之间的弦可能比实际画出的弧短。
 //! 仅在常规采样太短时，用鼠标实际经过的轮廓点复核长度。
-use super::{Bend, FIXED, GESTURE_MIN_LENGTH_PX, GestureShape, follows_segment, path_length, turn};
+use super::{
+    Bend, FIXED, GESTURE_MIN_LENGTH_PX, GestureShape, TRACE_SPACING_PX, follows_segment,
+    path_length, turn,
+};
 
 // 接近 32 px 的弧线即使按单像素台阶上报，也通常不超过 32 × √2 步。
 const CAPACITY: usize = 48;
@@ -60,12 +63,30 @@ impl ShortArc {
             indices[n] = i;
             n += 1;
         }
-        // 至少六段，不接受折角、折返或绕过开口再回到端点。
-        if n < 7
-            || turn(tip, start, points[indices[1]]).1 * winding <= 0
-            || turn(points[indices[n - 2]], tip, start).1 * winding <= 0
-        {
+        if n < 7 {
             return None;
+        }
+        // 开口略斜时，沿切线的像素台阶可能刚好落在弦的另一侧。仅一端
+        // 允许这样的短步，须偏离弦不足 1 px，且紧接着的轮廓点已回到弧侧。
+        let at = |i: usize| points[indices[i]];
+        let side = |p| turn(tip, start, p).1 * winding;
+        let first = side(at(1)) <= 0;
+        let last = side(at(n - 2)) <= 0;
+        if first || last {
+            let (a, b, c) = if first {
+                (0, 1, 2)
+            } else {
+                (n - 1, n - 2, n - 3)
+            };
+            let (dot, cross, span) = turn(if first { tip } else { start }, at(a), at(b));
+            if (first && last)
+                || dot <= 0
+                || cross.abs() >= span
+                || turn(at(a), at(b), at(c)).2 >= TRACE_SPACING_PX
+                || side(at(c)) <= 0
+            {
+                return None;
+            }
         }
         let mut outline = [(0, 0); CAPACITY];
         for (p, &i) in outline.iter_mut().zip(&indices[..n]) {
@@ -89,9 +110,11 @@ impl ShortArc {
         }
         let shape = GestureShape::from_polyline(outline).ok()?;
         let arc = Bend::new(&shape)?;
+        // 开口恰好占半幅且弧顶横跨整幅时，弦与弧顶围成的三角形只占
+        // 外包框的四分之一。这里已核实凸轮廓和长度，仍要求开口至少半幅。
         (arc.area.abs() >= 600
-            && arc.round_single_peak()
-            && (0..2).any(|axis| arc.arc_direction(axis) != 0))
+            && (0..2).any(|axis| arc.arc_direction(axis) != 0)
+            && arc.round_single_peak_with_min_ratio(250))
         .then_some(shape)
     }
 }

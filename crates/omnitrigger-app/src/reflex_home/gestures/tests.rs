@@ -458,10 +458,16 @@ fn isolated_gesture_review() {
                         assert!(v.practice_suggestion().is_none());
                     }
                     check_round(v, back, 2, 2);
-                    draw_review_stroke(v, &[[120, 20], [0, 20], [0, 0]], cx);
-                    assert_eq!(v.practice_matches(), [(back, GESTURE_ACCEPT)]);
-                    check_round_feedback(v, "较短的第二段");
-                    check_round(v, back, 3, 3);
+                    for route in [
+                        &[[120, 20], [0, 20], [0, 0]][..],
+                        &[[120, 11], [0, 16], [0, 0]],
+                        &[[120, 16], [8, 16], [4, 15], [1, 12], [0, 8], [0, 0]],
+                    ] {
+                        draw_review_stroke(v, route, cx);
+                        assert_eq!(v.practice_matches(), [(back, GESTURE_ACCEPT)]);
+                        check_round_feedback(v, "较短的第二段");
+                    }
+                    check_round(v, back, 5, 5);
                     let corner = [[24, 12], [12, 14], [10, 10], [0, 12], [0, 0]];
                     let dense = [[24, 12], [12, 14], [12, 13], [10, 10], [0, 12], [0, 0]];
                     for points in [&corner[..], &dense[..]] {
@@ -472,7 +478,7 @@ fn isolated_gesture_review() {
                         check_round_feedback(v, "已忽略直角手势的轻微抖动");
                         assert!(v.practice_suggestion().is_none());
                     }
-                    check_round(v, back, 5, 5);
+                    check_round(v, back, 7, 7);
                     v.set_practice_target(None, cx);
                     let raw = GestureShape::from_polyline(&corner.map(|[x, y]| (x, y))).unwrap();
                     assert_eq!(v.replacement_stroke(), Some(raw));
@@ -902,6 +908,22 @@ fn check_dense_copy(v: &mut Workspace, copy: u64, cx: &mut Context<Workspace>) {
     assert!(v.practice_suggestion().is_none());
     v.set_practice_target(None, cx);
     assert_eq!(v.replacement_stroke(), Some(full));
+
+    // 中键练习用原始包，开口恰好达到半高、或者一端偏移一个像素时也应命中。
+    v.set_practice_target(Some(copy), cx);
+    for (i, point) in [(16, [10, 10]), (0, [9, 3]), (16, [9, 11])] {
+        let mut route = points;
+        route[i] = point;
+        let [x, y] = route[0];
+        let mut raw = omnitrigger_core::GestureTrace::new((x, y));
+        for &[x, y] in &route[1..] {
+            raw.push((x, y));
+        }
+        v.apply_middle_stroke(Instant::now(), raw, false);
+        check_round_feedback(v, "命中");
+    }
+    check_round(v, copy, 3, 3);
+    v.set_practice_target(None, cx);
 }
 
 fn draw_paste_misses(v: &mut Workspace, target: u64, cx: &mut Context<Workspace>) {
