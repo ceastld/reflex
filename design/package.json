@@ -7,6 +7,7 @@
   "scripts": {
     "export": "node scripts/export.mjs",
     "dev": "vite",
+    "test": "node --test scripts/wheel.test.mjs scripts/gesture-preview.test.mjs",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit"
   },

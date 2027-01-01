@@ -1,0 +1,184 @@
+.gesture-lab {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: calc(24px * var(--density, 1));
+  overflow: auto;
+  background: var(--BACKGROUND);
+  color: var(--TEXT);
+  font-size: 13px;
+  container-type: inline-size;
+}
+
+.gesture-lab, .gesture-lab * { box-sizing: border-box; }
+.gesture-lab :is(.gl-heading, .gl-heading span, button, .gl-tools, .gl-count, .gl-keys, .gl-feedback) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gesture-lab .gl-heading { justify-content: space-between; margin-bottom: 12px; }
+.gesture-lab .gl-heading h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.gesture-lab .gl-heading span { color: var(--TEXT_DIM); font-size: 12px; }
+.gesture-lab .gl-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.gesture-lab button {
+  font: inherit;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--TEXT_SOFT);
+  background: transparent;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gesture-lab button:focus-visible { outline: 2px solid var(--ACCENT); outline-offset: 2px; }
+
+.gesture-lab .gl-targets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: calc(20px * var(--density, 1));
+}
+.gesture-lab .gl-targets button {
+  padding: calc(16px * var(--density, 1)) 18px;
+  gap: 14px;
+  background: var(--INSPECTOR);
+  border-color: var(--BORDER);
+  border-radius: 12px;
+}
+.gesture-lab .gl-targets button:hover { border-color: var(--ACCENT_LINE); }
+.gesture-lab .gl-targets button[aria-pressed="true"] {
+  color: var(--ACCENT);
+  border-color: var(--ACCENT);
+  background: color-mix(in srgb, var(--ACCENT_BG) 60%, var(--INSPECTOR));
+  box-shadow: inset 0 0 0 .5px var(--ACCENT);
+}
+.gesture-lab .gl-targets strong { font-size: 15px; font-weight: 600; }
+.gesture-lab .gl-mini { flex: none; width: 41px; height: 41px; }
+.gesture-lab .gl-keys { gap: 4px; margin-left: auto; }
+.gesture-lab .gl-keys kbd {
+  border: 1px solid var(--KEYCAP_EDGE);
+  box-shadow: 0 1px 0 var(--KEYCAP_BASE);
+  border-radius: 5px;
+  padding: 0 6px;
+  min-width: 22px;
+  line-height: 20px;
+  background: var(--KEYCAP);
+  color: var(--TEXT_MUTED);
+  font-family: var(--mono-font);
+  font-size: 11px;
+}
+
+.gesture-lab .gl-panel {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid var(--BORDER);
+  background: var(--INSPECTOR);
+}
+.gesture-lab .gl-tools { padding: calc(12px * var(--density, 1)) 18px; gap: 12px; flex-wrap: wrap; }
+.gesture-lab .gl-tools button { height: 32px; padding: 0 9px; }
+.gesture-lab .gl-tools button:last-child { border-color: var(--BORDER); padding: 0 12px; }
+.gesture-lab .gl-tools button:hover { background: var(--SURFACE); }
+.gesture-lab .gl-count {
+  margin-right: auto;
+  color: var(--TEXT_DIM);
+  font-variant-numeric: tabular-nums;
+}
+.gesture-lab .gl-count strong { color: var(--TEXT); font-size: 17px; margin-left: 3px; }
+
+.gesture-lab .gl-board {
+  flex: 1 0 250px;
+  position: relative;
+  min-height: 250px;
+  user-select: none;
+  border-block: 1px solid var(--DIVIDER);
+  background: radial-gradient(circle, color-mix(in srgb, var(--BORDER_HI) 65%, transparent) .9px,
+    transparent 1.15px) center / 18px 18px;
+}
+.gesture-lab .gl-example {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+  color: var(--ACCENT);
+}
+.gesture-lab .gl-guide {
+  width: min(76%, 320px);
+  height: min(65%, 320px);
+  opacity: .82;
+}
+.gesture-lab .gl-example span {
+  color: var(--TEXT_DIM);
+  padding: 3px 10px;
+  line-height: 20px;
+  border-radius: 6px;
+  background: var(--INSPECTOR);
+}
+.gesture-lab .gl-board:has(polyline) .gl-guide { opacity: .22; }
+.gesture-lab .gl-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+  color: var(--ACCENT);
+}
+
+.gesture-lab .gl-feedback {
+  gap: 9px;
+  min-height: 54px;
+  padding: 12px 18px;
+  color: var(--TEXT_DIM);
+  line-height: 1.6;
+}
+.gesture-lab .gl-feedback .gl-icon { width: 18px; height: 18px; }
+.gesture-lab .gl-score { margin-left: auto; font-size: 12px; white-space: nowrap; color: var(--TEXT_DIM); }
+.gesture-lab [data-tone="hit"] { color: var(--ACCENT_2); }
+.gesture-lab [data-tone="miss"] { color: var(--RECORD); }
+.gesture-lab [data-tone="offline"] { color: var(--DANGER); }
+.gesture-lab .gl-board[data-tone="hit"] .gl-input,
+.gesture-lab .gl-board[data-tone="miss"] .gl-input { color: inherit; }
+
+@container (max-width: 720px) {
+  .gesture-lab .gl-targets button {
+    display: grid;
+    grid-template-columns: auto auto;
+    align-content: center;
+    justify-content: center;
+    justify-items: start;
+    gap: 6px 13px;
+    padding: 12px 6px;
+  }
+  .gesture-lab .gl-mini { grid-row: span 2; width: 36px; height: 36px; }
+  .gesture-lab .gl-keys { margin: 0; }
+}
+
+@container (max-width: 475px) {
+  .gesture-lab .gl-targets { gap: 7px; margin-bottom: 14px; }
+  .gesture-lab .gl-targets button { grid-template-columns: auto; justify-items: center; }
+  .gesture-lab .gl-targets strong { font-size: 14px; }
+  .gesture-lab .gl-mini { width: 30px; height: 30px; }
+  .gesture-lab .gl-keys kbd { font-size: 10px; padding: 0 4px; }
+  .gesture-lab .gl-tools { padding: 8px; gap: 4px; font-size: 12px; }
+  .gesture-lab .gl-tools button, .gesture-lab .gl-tools button:last-child { padding: 0 6px; }
+  .gesture-lab .gl-feedback { padding: 12px; gap: 6px; font-size: 12px; }
+}

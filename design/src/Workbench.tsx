@@ -1,0 +1,249 @@
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Glyph, type GlyphName } from "./Glyph";
+import { Icon, PreviewContext } from "./ui";
+import { WheelStudio, SceneIcon } from "./WheelStudio";
+import { GestureLab } from "./GestureLab";
+import { TriggerPage } from "./TriggerPage";
+import { ExcludedApplications } from "./ExcludedApplications";
+import { accents, defaults, decode, encode, readStudio, sliders, slot, storageKey, validProcess,
+  type Scene, type Studio } from "./wheelModel";
+import { wheelDraft } from "./wheelExport";
+import { readPreview } from "./readPreview";
+import type { Preview } from "./data";
+import "./workbench.css";
+
+const nav = [
+  ["wheel", "轮盘配置", "wheel"],
+  ["gesture", "手势练习", "gesture"],
+  ["triggers", "触发器", "keyboard"],
+  ["blacklist", "应用黑名单", "shield"],
+] as const;
+type Page = typeof nav[number][0];
+type Panel = "look" | "files" | "new" | "edit" | null;
+function currentPage(): Page {
+  const page = new URLSearchParams(location.search).get("page");
+  return nav.find(([id]) => id === page)?.[0] ?? "wheel";
+}
+function download(name: string, text: string) {
+  const a = document.createElement("a");
+  a.download = name;
+  a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+export function Workbench({ initial }: { initial: Preview }) {
+  const [page, setPage] = useState(currentPage);
+  const [preview, setPreview] = useState(initial);
+  const [source, setSource] = useState("示例触发器");
+  const [data, setData] = useState(readStudio);
+  const [panel, open] = useState<Panel>(null);
+  const [trial, test] = useState(false);
+  const [mobileNav, menu] = useState(false);
+  const [status, message] = useState("");
+  const [saved, setSaved] = useState(true);
+  const [past, setPast] = useState<Studio[]>([]);
+  const [future, setFuture] = useState<Studio[]>([]);
+  const timer = useRef(0);
+  const coalesce = useRef({ key: "", at: 0 });
+  const { scenes, look } = data;
+  const scene = scenes.find(s => s.id === data.current)!;
+  const wheel = page === "wheel";
+  const palette = look.dark ? initial.tokens.dark : initial.tokens.light;
+  const accent = accents[look.accent][look.dark ? 2 : 1];
+  const vars = Object.fromEntries(Object.entries(palette).map(([key, value]) => ["--" + key, value]));
+  const style = {
+    ...vars, "--ACCENT": accent, "--density": look.density / 100,
+    "--ACCENT_BG": "color-mix(in srgb, var(--ACCENT) 10%, var(--INSPECTOR))",
+    "--SELECTED": "var(--ACCENT_BG)",
+    "--mono-font": '"' + initial.tokens.mono_font + '", monospace',
+    colorScheme: look.dark ? "dark" : "light",
+  } as CSSProperties;
+  const title = nav.find(([id]) => id === page)![1];
+
+  function notify(text: string) {
+    clearTimeout(timer.current);
+    message(text);
+    timer.current = window.setTimeout(() => message(""), 2600);
+  }
+  function update(next: Studio, group = "") {
+    const now = Date.now();
+    if (!group || coalesce.current.key !== group || now - coalesce.current.at > 700) {
+      setPast(list => [...list.slice(-49), data]);
+    }
+    coalesce.current = {key: group, at: now};
+    setData(next); setFuture([]);
+  }
+  function travel(redo: boolean) {
+    const stack = redo ? future : past;
+    const item = stack.at(-1);
+    if (!item) return;
+    (redo ? setFuture : setPast)(stack.slice(0, -1));
+    (redo ? setPast : setFuture)(list => [...list, data]);
+    coalesce.current.key = "";
+    test(false); setData(item);
+  }
+  function go(next: Page, app?: string) {
+    if (app) setData(current => ({ ...current, current: app }));
+    if (next !== page) {
+      const url = new URL(location.href);
+      url.searchParams.set("page", next);
+      history.pushState(null, "", url);
+    }
+    menu(false); test(false); open(null); setPage(next);
+  }
+  function changeScene(next: Scene) {
+    const same = scene.slots.every((item, i) => item.id === next.slots[i].id);
+    const changed = scene.slots.findIndex((item, i) => item.label !== next.slots[i].label);
+    update({ ...data, scenes: scenes.map(s => s.id === next.id ? next : s) },
+      same && changed >= 0 ? next.id + "-label-" + changed : "");
+  }
+  useEffect(() => {
+    try { localStorage.setItem(storageKey, encode(data)); setSaved(true); }
+    catch { setSaved(false); }
+  }, [data]);
+  useEffect(() => {
+    const back = () => { setPage(currentPage()); menu(false); open(null); test(false); };
+    window.addEventListener("popstate", back);
+    return () => { window.removeEventListener("popstate", back); clearTimeout(timer.current); };
+  }, []);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { menu(false); open(null); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && wheel && !trial && (!panel || panel === "look")
+        && !(e.target instanceof HTMLElement && e.target.matches("input,textarea,select,[contenteditable]"))) {
+        e.preventDefault(); travel(e.shiftKey);
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+  useEffect(() => { document.title = title + " · Reflex"; }, [title]);
+  function iconButton(icon: GlyphName, label: string, click: () => void, disabled = false) {
+    return <button className="tool" type="button" title={label} aria-label={label} onClick={click} disabled={disabled}><Glyph name={icon}/></button>;
+  }
+  async function importFile(file: File | undefined, operations = false) {
+    if (!file) return;
+    try {
+      if (file.size > 8_000_000) throw new Error("文件超过 8 MB。");
+      const text = await file.text();
+      if (operations) {
+        setPreview(readPreview(text)); setSource(file.name);
+      } else {
+        const next = decode(text);
+        update(next); go("wheel"); notify("已载入方案，可撤销");
+      }
+    } catch (err) { notify(err instanceof Error ? err.message : "文件无效"); }
+  }
+  return <PreviewContext.Provider value={preview}>
+    <div className={"studio" + (look.dark ? " is-dark" : "") + (mobileNav ? " nav-open" : "")} style={style}>
+      {mobileNav && <button className="nav-scrim" aria-label="收起导航" onClick={() => menu(false)}/>}
+      <aside className="rail">
+        <div className="brand"><span><Icon path="icons/logo.svg" size={23} color="#fff"/></span>Reflex<small>网页预览</small></div>
+        <nav className="rail-group" aria-label="工作区">
+          {nav.map(([id,label,icon]) => <button key={id} aria-current={page === id ? "page" : undefined} onClick={() => go(id)}>
+            <Glyph name={icon} size={19}/>{label}</button>)}
+        </nav>
+        <div className="rail-heading"><span>应用场景</span>{iconButton("plus", "新建应用场景", () => {menu(false);open("new");}, scenes.length >= 33)}</div>
+        <nav className="rail-group scene-nav" aria-label="应用场景">
+          {scenes.map(app => <button key={app.id} aria-current={wheel && app.id === scene.id} onClick={() => go("wheel",app.id)}>
+            <SceneIcon scene={app} size={18}/><span className="truncate">{app.name}</span>
+            {wheel && app.id === scene.id && <i/>}
+          </button>)}
+        </nav>
+        <div className="rail-footer rail-group">
+          <button onClick={() => { menu(false);open("look"); }} aria-pressed={panel === "look"}><Glyph name="sliders"/>界面调节</button>
+          <button onClick={() => update({ ...data, look: {...look, dark: !look.dark} })}>
+            <Glyph name={look.dark ? "sun" : "moon"}/>{look.dark ? "浅色模式" : "深色模式"}</button>
+        </div>
+      </aside>
+      <main className="studio-main">
+        <header className="topline">
+          <button className="tool nav-toggle" title="展开导航" onClick={() => menu(true)}><Glyph name="menu" size={21}/></button>
+          <h1>{title}</h1>
+          {wheel && <><Glyph name="next" size={15}/><button className="crumb truncate" onClick={() => open("edit")}>{scene.name}</button></>}
+          <div className="top-actions">
+            {wheel && !trial && <>
+              <span className="save-status" title="仅保存在此浏览器，不影响日常配置">{saved ? "已存至浏览器" : "浏览器保存失败"}</span>
+              {iconButton("undo", "撤销 (Ctrl+Z)", () => travel(false), !past.length)}
+              {iconButton("redo", "重做 (Ctrl+Shift+Z)", () => travel(true), !future.length)}
+              <span className="tool-sep"/>
+              <button className="outline control" onClick={() => open("files")} aria-label="导入或导出"><Glyph name="download" size={16}/><span>导入 / 导出</span></button>
+            </>}
+            {wheel && <button className="primary control" onClick={() => test(!trial)}><Glyph name={trial ? "exit" : "play"} size={16}/>{trial ? "退出试用" : "试用轮盘"}</button>}
+            {page === "triggers" && <>
+              <span className="save-status">{source} · {preview.rows.length} 条</span>
+              <label className="outline control"><Glyph name="upload" size={16}/>打开导出文件<input hidden type="file" accept=".json" onChange={e => {void importFile(e.target.files?.[0],true); e.target.value = "";}}/></label>
+            </>}
+            {page === "blacklist" && <span className="save-status">示例进程，刷新后重置</span>}
+          </div>
+        </header>
+        <div className="studio-body">
+          {wheel && <WheelStudio scene={scene} key={scene.id} look={look} edit={changeScene} trial={trial} onTrial={test}
+            notify={notify} openScene={() => open("edit")}/>}
+          {page === "gesture" && <GestureLab/>}
+          {page === "triggers" && <TriggerPage key={source} initialView="list"/>}
+          {page === "blacklist" && <ExcludedApplications/>}
+        </div>
+      </main>
+      {panel === "look" && <aside className="look-panel">
+        <div className="row-title"><h2>界面调节</h2>{iconButton("x","关闭界面调节",() => open(null))}</div>
+        <h3>强调色</h3>
+        <div className="swatches">{accents.map((a,i) => <button key={a[0]} onClick={() => update({...data,look:{...look,accent:i}})}
+          aria-pressed={look.accent === i} aria-label={a[0]} style={{background:a[look.dark ? 2 : 1]}}>{look.accent === i && <Glyph name="check" size={16}/>}</button>)}</div>
+        {sliders.map(([key,label,min,max,unit]) => <label className="adjust" key={key}>
+          <span>{label}<output>{look[key]}{unit}</output></span>
+          <input type="range" min={min} max={max} value={look[key]} onChange={e => update({...data,look:{...look,[key]:Number(e.target.value)}},key)} />
+        </label>)}
+        <label className="option"><input type="checkbox" checked={look.labels} onChange={e => update({...data,look:{...look,labels:e.target.checked}})} />显示动作名称</label>
+        <button className="outline control" onClick={() => update({...data,look:defaults})}><Glyph name="reset" size={16}/>还原界面默认值</button>
+      </aside>}
+      {panel && panel !== "look" && <div className="modal-backdrop" onMouseDown={e => {if(e.target===e.currentTarget) open(null);}}>
+        <section role="dialog" aria-modal="true" aria-label={panel === "files" ? "导入与导出" : "应用场景"} className="studio-dialog">
+          <div className="row-title"><h2>{panel === "files" ? "导入与导出" : panel === "new" ? "新建应用场景" : "编辑场景"}</h2>{iconButton("x", "关闭", () => open(null))}</div>
+          {panel === "files" ? <div className="file-options">
+            <button onClick={() => { download("reflex-design.json",encode(data)); open(null); }}>
+              <Glyph name="download" size={20}/><div><b>导出网页方案</b><small>包含所有场景、动作布局和外观，可重新导入。</small></div></button>
+            <label><Glyph name="upload" size={20}/><div><b>导入网页方案</b><small>替换浏览器中的方案，可撤销。</small></div>
+              <input type="file" hidden accept=".json" onChange={e => {void importFile(e.target.files?.[0]); e.target.value = "";}}/></label>
+            <button onClick={() => {try { download("wheels.draft.json", wheelDraft(scenes)); open(null); }
+              catch (err) {notify(err instanceof Error ? err.message : "导出失败");}}}>
+              <Glyph name="wheel" size={20}/><div><b>导出桌面轮盘草案</b><small>仅含布局和动作，不会写入桌面配置或设置快捷键。</small></div></button>
+          </div> : <SceneForm scene={panel === "new" ? undefined : scene} scenes={scenes} done={item => {
+            const next = panel === "new" ? [...scenes, item!] : item ? scenes.map(s => s.id === item.id ? item : s) : scenes.filter(s => s.id !== scene.id);
+            update({...data, scenes: next, current: item?.id ?? "general"}); go("wheel"); notify(item ? "场景已保存" : "已移除场景，可撤销");
+          }}/>}
+        </section>
+      </div>}
+      {status && <div className="toast" role="status">{status}</div>}
+    </div>
+  </PreviewContext.Provider>;
+}
+
+function SceneForm({scene,scenes,done}: {scene?: Scene; scenes: Scene[]; done: (next?: Scene) => void}) {
+  const [name, setName] = useState(scene?.name ?? "");
+  const [exe, setExe] = useState(scene?.process ?? "");
+  const [inherit, setInherit] = useState(true);
+  const [error, fail] = useState("");
+  const general = scene?.id === "general";
+  return <form className="scene-form" onSubmit={e => {
+    e.preventDefault();
+    const process = general ? "" : exe.trim().replace(/(\.exe)?$/i, ".exe");
+    if (!general && !validProcess(process)) return fail("请输入应用的进程文件名。");
+    if (scenes.some(s => s.id !== scene?.id && s.process.toLowerCase() === process.toLowerCase())) return fail("这个应用已有场景，请在左侧选择。");
+    const title = name.trim() || process.slice(0,-4);
+    if (!title || title.length > 30) return fail("场景名称应为 1 到 30 个字符。");
+    done({ id: scene?.id ?? crypto.randomUUID(), name: title, process,
+      slots: scene?.slots ?? (inherit ? scenes.find(s => s.id === "general")!.slots : directionsEmpty()) });
+  }}>
+    {!general && <label>应用进程<input autoFocus placeholder="例如 code.exe" required value={exe} onChange={e => setExe(e.target.value)}/></label>}
+    <label>场景名称<input autoFocus={general} placeholder={exe.replace(/\.exe$/i,"") || "默认使用进程名"} maxLength={30} value={name} onChange={e => setName(e.target.value)}/></label>
+    {!scene && <label className="option"><input type="checkbox" checked={inherit} onChange={e => setInherit(e.target.checked)}/>复制通用轮盘的布局</label>}
+    {error && <span role="alert">{error}</span>}
+    <div className="row-title">
+      {scene && !general && <button type="button" className="delete" onClick={() => done()}>移除场景</button>}
+      <button className="control primary" type="submit">{scene ? "保存" : "创建场景"}</button>
+    </div>
+  </form>;
+}
+function directionsEmpty() { return Array.from({length:8},() => slot("")); }

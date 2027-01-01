@@ -1,7 +1,9 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import fixture from "../data/ui-browse.json";
+import { readPreview } from "./readPreview";
 import type { Preview } from "./data";
 import { ExcludedApplications } from "./ExcludedApplications";
+import { Workbench } from "./Workbench";
 import { TriggerPage } from "./TriggerPage";
 import { PreviewContext } from "./ui";
 
@@ -19,6 +21,11 @@ const showExclusions = params.get("view") === "blacklist";
 const initialView = (["list", "keyboard", "mouse"] as const).find((view) => view === params.get("view")) ?? "list";
 
 export function App() {
+  if (!params.has("view") && !params.has("width") && !params.has("theme")) return <Workbench initial={load(fixture)} />;
+  return <IsolatedPreview />;
+}
+
+function IsolatedPreview() {
   const [preview, setPreview] = useState<Preview>(() => load(fixture));
   const [source, setSource] = useState("仓库夹具 ui-browse");
   const [dark, setDark] = useState(params.get("theme") !== "light");
@@ -34,7 +41,8 @@ export function App() {
   const open = async (file: File | undefined) => {
     if (!file) return;
     try {
-      setPreview(load(JSON.parse(await file.text())));
+      if (file.size > 8_000_000) throw new Error("文件超过 8 MB。");
+      setPreview(readPreview(await file.text()));
       setSource(file.name);
       setError(null);
     } catch (reason) {
