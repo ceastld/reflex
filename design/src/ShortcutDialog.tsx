@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Glyph } from "./Glyph";
 import { keyFromCode, parseShortcut } from "./shortcut";
-import { references, removeShortcut, saveShortcut, type ShortcutEdit } from "./userShortcuts";
+import { references, removeShortcut, saveShortcut, type ShortcutEdit, type UserShortcut } from "./userShortcuts";
 import { directions, type Studio } from "./wheelModel";
 
 type Props = {
   studio: Studio;
   edit: ShortcutEdit;
   close: () => void;
-  finish: (next: Studio, message: string) => void;
+  finish?: (next: Studio, message: string) => void;
+  direct?: { target: string; save: (item: UserShortcut) => void };
 };
 
-export function ShortcutDialog({ studio, edit, close, finish }: Props) {
+export function ShortcutDialog({ studio, edit, close, finish, direct }: Props) {
   const { existing, index } = edit;
   const [name, rename] = useState(existing && existing.name !== existing.keys ? existing.name : "");
   const [text, setText] = useState(existing?.keys ?? "");
@@ -64,8 +65,9 @@ export function ShortcutDialog({ studio, edit, close, finish }: Props) {
       const keys = parseShortcut(text).display;
       if (!name.trim() && keys.length > 12) return fail("这个组合较长，请填写一个简短名称。");
       const item = { id: existing?.id ?? "user-" + crypto.randomUUID(), name: name.trim() || keys, keys };
+      if (direct) { direct.save(item); return; }
       const next = saveShortcut(studio, item, place ? index : undefined);
-      finish(next, existing ? "已更新快捷键" : place ? "已放到" + position : "已加入自定义动作");
+      finish!(next, existing ? "已更新快捷键" : place ? "已放到" + position : "已加入自定义动作");
     } catch (err) { fail((err as Error).message); }
   }
 
@@ -79,10 +81,10 @@ export function ShortcutDialog({ studio, edit, close, finish }: Props) {
       <p>移除「{existing.name}」{refs.length ? "并清空引用它的 " + refs.length + " 个轮盘位置" : ""}？此操作可撤销。</p>
       <div className="shortcut-actions">
         <button type="button" className="control outline" onClick={() => confirmRemoval(false)}>取消</button>
-        <button type="button" className="control primary" onClick={() => finish(removeShortcut(studio, existing.id), "已移除快捷键，可撤销")}>确认移除</button>
+        <button type="button" className="control primary" onClick={() => finish!(removeShortcut(studio, existing.id), "已移除快捷键，可撤销")}>确认移除</button>
       </div>
     </div> : <form onSubmit={e => { e.preventDefault(); save(!existing); }}>
-      {existing ? <p className="shortcut-context">{refs.length ? "将同步更新 " + refs.length + " 个位置，保留各自改过的标签。" : "这个快捷键暂时只在动作库中。"}
+      {direct ? <p className="shortcut-context">{direct.target}</p> : existing ? <p className="shortcut-context">{refs.length ? "将同步更新 " + refs.length + " 个位置，保留各自改过的标签。" : "这个快捷键暂时只在动作库中。"}
         {!!refs.length && <small>{refs.map(r => r.scene + " · " + directions[r.index]).join("、")}</small>}
       </p> : <p className="shortcut-context">{scene.name} · {position}{selected.id ? "，当前为「" + selected.label + "」" : "，当前为空"}</p>}
       <label htmlFor="shortcut-keys">按键组合</label>
@@ -103,9 +105,9 @@ export function ShortcutDialog({ studio, edit, close, finish }: Props) {
       <input id="shortcut-name" maxLength={12} placeholder="留空时用按键组合命名" value={name} onChange={e => {rename(e.target.value);fail("");}}/>
       {error && <p role="alert">{error}</p>}
       <div className="shortcut-actions">
-        {existing ? <button type="button" className="remove" onClick={() => confirmRemoval(true)}>移除动作</button>
+        {direct ? null : existing ? <button type="button" className="remove" onClick={() => confirmRemoval(true)}>移除动作</button>
           : <button type="button" className="control outline" disabled={recording} onClick={() => save(false)}>仅加入动作库</button>}
-        <button type="submit" className="control primary" disabled={recording}>{existing ? "保存修改" : "保存到" + position}</button>
+        <button type="submit" className="control primary" disabled={recording}>{direct ? "放入当前位置" : existing ? "保存修改" : "保存到" + position}</button>
       </div>
     </form>}
   </dialog>;

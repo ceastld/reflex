@@ -1,4 +1,4 @@
-import { directions, findAction, validProcess, type Scene } from "./wheelModel";
+import { directions, findAction, validProcess, type Action, type Scene } from "./wheelModel";
 import { readShortcuts, type UserShortcut } from "./userShortcuts";
 import { parseShortcut } from "./shortcut";
 
@@ -6,6 +6,14 @@ function checkLabel(text: string, field: string) {
   if (typeof text !== "string" || !text.trim() || [...text].length > 30 || /[\p{Cc}\p{Cs}]/u.test(text)) {
     throw new Error(`${field}需要 1 至 30 个字符，不能全为空格或含控制字符。`);
   }
+}
+
+export function desktopAction(item: Action) {
+  if (item.group === "EaClip" && item.verb) {
+    return { kind: "plugin", pluginId: "eaclip", actionId: item.verb, actionVersion: 1, parameters: {} };
+  }
+  if (item.keys) return { kind: "send_shortcut", keys: parseShortcut(item.keys).keys };
+  throw new Error("这个动作暂不支持导出。");
 }
 
 function layout(scene: Scene, shortcuts: UserShortcut[]) {
@@ -21,15 +29,7 @@ function layout(scene: Scene, shortcuts: UserShortcut[]) {
     if (!item) throw new Error(`${field}包含未知动作，请重新选择。`);
     checkLabel(slot.label, `${field}标签`);
     const position = { ring: 0, sector, sectors: directions.length };
-    if (item.group === "EaClip" && item.verb) {
-      const action = { kind: "plugin", pluginId: "eaclip", actionId: item.verb, actionVersion: 1, parameters: {} };
-      slots.push({ label: slot.label, action, position });
-    } else if (item.keys) {
-      const action = { kind: "send_shortcut", keys: parseShortcut(item.keys).keys };
-      slots.push({ label: slot.label, action, position });
-    } else {
-      throw new Error(`${field}的动作暂不支持导出。`);
-    }
+    slots.push({ label: slot.label, action: desktopAction(item), position });
   }
   if (!slots.length) throw new Error(`「${scene.name}」至少需要一个动作。`);
   return slots;

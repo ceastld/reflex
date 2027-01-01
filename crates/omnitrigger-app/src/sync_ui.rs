@@ -35,7 +35,9 @@ pub(super) struct AccountSyncUi {
     status: Option<(String, bool)>,
     busy: bool,
     next: Instant,
-    reload: bool,
+    // 轮盘写入通知和云端对账共用一次磁盘快照，重试时间独立于网络轮询。
+    reload: Option<Instant>,
+    reload_error: Option<String>,
 }
 
 impl AccountSyncUi {
@@ -64,7 +66,8 @@ impl AccountSyncUi {
             status,
             busy: false,
             next: Instant::now(),
-            reload: false,
+            reload: None,
+            reload_error: None,
         }
     }
 
@@ -81,6 +84,19 @@ impl AccountSyncUi {
 }
 
 impl Workspace {
+    pub(super) fn open_account_settings(&mut self, cx: &mut Context<Self>) {
+        if self.account_sync.is_none() {
+            return;
+        }
+        if self.has_configuration_draft(cx) {
+            self.status = "已保留当前编辑。请先完成或取消编辑，再打开「账号与同步」。".into();
+            cx.notify();
+            return;
+        }
+        self.open_page(crate::Page::Settings, cx);
+        self.settings_section = Some(crate::appearance_ui::SettingsSection::AccountSync);
+    }
+
     fn account_task<T: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
@@ -212,28 +228,69 @@ impl Workspace {
         );
     }
 
-    fn can_apply_account_sync(&self, cx: &gpui::App) -> bool {
-        !self.recording
-            && self.pending.is_none()
-            && self.preset_edit_id.is_none()
-            && !self.excluded_applications.has_edits(cx)
-            && self
+    fn has_configuration_draft(&self, cx: &gpui::App) -> bool {
+        self.recording
+            || self.pending.is_some()
+            || self.preset_edit_id.is_some()
+            || self.conflict.is_some()
+            || self.confirm_delete.is_some()
+            || self.home_changes_pending()
+            || self.has_wheel_editor_draft(cx)
+            || self.excluded_applications.has_edits(cx)
+            || self
                 .selected
                 .and_then(|id| self.binding(id))
-                .is_none_or(|binding| !self.has_binding_edits(binding, cx))
+                .is_some_and(|binding| self.has_binding_edits(binding, cx))
+    }
+
+    fn can_apply_account_sync(&self, cx: &gpui::App) -> bool {
+        !self.restarting
+            && !self.legacy_close_requested
+            && self.wheel_active.is_none()
+            && self.drag_wheel_session.is_none()
+            && self.gesture_choice.is_none()
+            && self.link_review.is_none()
+            && self.selection_run.is_none()
+            && self.mouse_shortcut_invocations.is_empty()
+            && self.local_invocations.is_empty()
+            && self.search_invocations.is_empty()
+            && !self.has_configuration_draft(cx)
+            && !self
+                .triggers
+                .bindings()
+                .iter()
+                .map(|b| b.spec.id)
+                .chain(self.wheel_runtime_ids.values().copied())
+                .any(|id| self.action_running(id))
     }
 
     pub(super) fn poll_account_sync(&mut self, cx: &mut Context<Self>) {
-        let Some(state) = self.account_sync.as_ref() else {
+        let Some(state) = self.account_sync.as_mut() else {
             return;
         };
-        if state.busy || Instant::now() < state.next {
+        let now = Instant::now();
+        if self
+            .workspace_instance
+            .as_ref()
+            .is_some_and(|i| i.take_wheels_changed())
+        {
+            state.reload = Some(now);
+        }
+        if state.busy {
             return;
         }
-        if state.reload {
+        // 不能打断登录或清掉待核对的冲突。等待期间继续合并新的落盘通知。
+        if let Some(due) = state.reload.filter(|_| state.pairing.is_none()) {
+            if now < due || state.review.is_some() {
+                return;
+            }
+            state.reload = Some(now + PAIR_FREQUENCY);
             if self.can_apply_account_sync(cx) {
                 self.reload_account_configuration(cx);
             }
+            return;
+        }
+        if now < state.next {
             return;
         }
         if let Some(pairing) = state.pairing.clone() {
@@ -266,27 +323,25 @@ impl Workspace {
                     }
                 },
             );
-        } else if state.link.as_ref().is_some_and(|link| link.enabled)
-            && state.review.is_none()
-            && self.can_apply_account_sync(cx)
-        {
-            self.sync_account(None, cx);
+        } else if state.link.as_ref().is_some_and(|link| link.enabled) && state.review.is_none() {
+            state.next = now + PAIR_FREQUENCY;
+            if self.can_apply_account_sync(cx) {
+                self.sync_account(None, cx);
+            }
         }
     }
 
     fn reload_account_configuration(&mut self, cx: &mut Context<Self>) {
-        let result = self.reload_wheel_and_binding_snapshot(cx);
+        let result = self.reload_wheel_editor_snapshot(cx);
         let state = self.account_sync.as_mut().expect("account UI");
         match result {
             Ok(()) => {
-                state.reload = false;
-                if state.status.as_ref().is_some_and(|(_, error)| *error) {
-                    state.status = None;
-                }
+                state.reload = None;
+                state.reload_error = None;
             }
             Err(error) => {
-                state.next = Instant::now() + PAIR_FREQUENCY;
-                state.status = Some((error, true));
+                state.reload = Some(Instant::now() + PAIR_FREQUENCY);
+                state.reload_error = Some(error);
             }
         }
         cx.notify();
@@ -326,7 +381,9 @@ impl Workspace {
                     }
                 }
                 let state = this.account_sync.as_mut().expect("account UI");
-                state.reload |= report.changes.configuration;
+                if report.changes.configuration {
+                    state.reload = Some(Instant::now());
+                }
                 match report.result {
                     Ok(SyncResult::Updated) => {
                         state.review = None;
@@ -339,7 +396,10 @@ impl Workspace {
                     Err(error) => state.fail(error),
                 }
                 state.next = Instant::now() + SYNC_FREQUENCY;
-                if state.reload && this.can_apply_account_sync(cx) {
+                if state.reload.is_some()
+                    && state.review.is_none()
+                    && this.can_apply_account_sync(cx)
+                {
                     this.reload_account_configuration(cx);
                 }
             },
@@ -528,7 +588,122 @@ impl Workspace {
                     caption(text.clone())
                         .when(*failed, |el| el.text_color(theme::rgb(theme::DANGER))),
                 )
+            })
+            .when_some(state.reload_error.as_ref(), |el, error| {
+                el.child(
+                    caption(format!("配置暂未载入，将自动重试。{error}"))
+                        .text_color(theme::rgb(theme::DANGER)),
+                )
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{appearance_ui::SettingsSection, Page, StartupOptions};
+    use omnitrigger_windows::WorkspaceInstance;
+
+    #[test]
+    #[ignore = "独立隐藏窗口，临时配置，不安装监听或登录账号"]
+    fn isolated_account_navigation_and_deferred_wheel_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("bindings.json");
+        let wheels = dir.path().join("wheels.json");
+        settings::use_path(config.clone()).unwrap();
+        std::fs::write(&config, r#"{"version":25,"bindings":[]}"#).unwrap();
+        let save = move |label: &str| {
+            let file = serde_json::json!({"version":8,"wheels":[{
+                "id":"test","name":"临时轮盘","slots":[{"label":label,"action":{"kind":"edit_wheel"}}]
+            }]});
+            std::fs::write(&wheels, file.to_string()).unwrap();
+        };
+        save("原格");
+        gpui::Application::new()
+            .with_assets(crate::Assets)
+            .run(move |cx| {
+                crate::message_input::init(cx);
+                let options = gpui::WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..Default::default()
+                };
+                let handle = cx
+                    .open_window(options, |window, cx| {
+                        let handle = gpui::Window::window_handle(&*window);
+                        cx.new(|cx| {
+                            Workspace::new(
+                                cx,
+                                StartupOptions {
+                                    mouse_shortcuts: None,
+                                    wheel_input_policy:
+                                        omnitrigger_core::WheelInputPolicy::Unfiltered,
+                                    ui_smoke: false,
+                                    browser_connector_settings: false,
+                                    appearance_settings: false,
+                                    text_history_page: false,
+                                    text_history_target: None,
+                                    text_history_ui_window: None,
+                                    panel: false,
+                                    wheel: None,
+                                    overlay_launch_target: None,
+                                    wheel_editor: true,
+                                    listen: false,
+                                    test_profile: Some("本机轮盘核对".into()),
+                                    test_data: true,
+                                },
+                                handle,
+                                Err("使用系统标题栏".into()),
+                            )
+                        })
+                    })
+                    .unwrap();
+                handle
+                    .update(cx, |v, _, cx| {
+                        // 测试档平时不初始化账号 UI；临时目录没有会话，也不查询系统登录启动项。
+                        v.account_sync = Some(AccountSyncUi::new(cx));
+                        let key = format!("web-wheel-{}", std::process::id());
+                        v.workspace_instance = WorkspaceInstance::open_in_tray(&key).unwrap();
+                        v.select_wheel_cell((0, 0), cx);
+                        v.wheel_slot_label
+                            .update(cx, |input, cx| input.set_text("草稿", cx));
+                        v.open_account_settings(cx);
+                        assert_eq!(v.page, Page::Wheels);
+                        save("网页保存");
+                        assert!(WorkspaceInstance::notify_wheels_changed(&key).unwrap());
+                        v.poll_account_sync(cx);
+                        assert_eq!(v.wheel_slot_label.read(cx).text_ref(), "草稿");
+                        assert_eq!(v.wheels.wheels[0].slots[0].label, "原格");
+                        v.wheel_slot_label
+                            .update(cx, |input, cx| input.set_text("原格", cx));
+                        let retry = |v: &mut Workspace, cx: &mut Context<Workspace>| {
+                            let due = v.account_sync.as_mut().unwrap().reload.as_mut().unwrap();
+                            *due = Instant::now();
+                            v.poll_account_sync(cx);
+                        };
+                        v.pending = Some(settings::defaults().remove(0).spec);
+                        retry(v, cx);
+                        assert!(v.pending.take().is_some());
+                        v.local_invocations.insert(1, 1);
+                        retry(v, cx);
+                        v.local_invocations.clear();
+                        assert_eq!(v.wheels.wheels[0].slots[0].label, "原格");
+                        let lock = settings::lock_config(&config, "热键").unwrap();
+                        retry(v, cx);
+                        assert!(v.account_sync.as_ref().unwrap().reload_error.is_some());
+                        drop(lock);
+                        retry(v, cx);
+                        assert!(v.account_sync.as_ref().unwrap().reload.is_none());
+                        assert_eq!(v.page, Page::Wheels);
+                        assert_eq!(v.wheel_cell, Some((0, 0)));
+                        assert_eq!(v.wheel_slot_label.read(cx).text_ref(), "网页保存");
+                        v.open_account_settings(cx);
+                        assert_eq!(v.page, Page::Settings);
+                        assert_eq!(v.settings_section, Some(SettingsSection::AccountSync));
+                    })
+                    .unwrap();
+                cx.quit();
+            });
     }
 }

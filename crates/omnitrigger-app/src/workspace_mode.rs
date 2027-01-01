@@ -36,6 +36,7 @@ impl WindowArguments {
         };
         match pages {
             [] => Some(WorkspacePage::Current),
+            [page] if page == "--account-settings" => Some(WorkspacePage::AccountSettings),
             [page] if page == "--wheel-editor" => Some(WorkspacePage::WheelEditor),
             [page] if page == "--browser-connector-settings" => {
                 Some(WorkspacePage::BrowserConnector)
@@ -81,6 +82,14 @@ impl WindowArguments {
             match argument.as_str() {
                 "--tray" => {}
                 "--settings" => window.settings = true,
+                "--account-settings" => {
+                    if Self::shared_page(arguments)
+                        != Some(omnitrigger_windows::WorkspacePage::AccountSettings)
+                    {
+                        return Err("--account-settings 仅用于日常工作区的账号与同步设置。".into());
+                    }
+                    window.settings = true;
+                }
                 "--browser-connector-settings" => window.browser_connector_settings = true,
                 "--panel" => window.panel = true,
                 "--wheel-editor" => window.wheel_editor = true,
@@ -192,6 +201,7 @@ mod tests {
         use omnitrigger_windows::WorkspacePage::*;
         for (flag, page) in [
             ("--settings", Settings),
+            ("--account-settings", AccountSettings),
             ("--wheel-editor", WheelEditor),
             ("--browser-connector-settings", BrowserConnector),
         ] {
@@ -218,6 +228,25 @@ mod tests {
             vec!["--wheel-input-policy", "unfiltered", "--wheel-editor"],
         ] {
             assert_eq!(WindowArguments::shared_page(&arguments(&args)), None);
+        }
+    }
+
+    #[test]
+    fn account_settings_requires_a_standalone_settings_window_request() {
+        for flags in [
+            vec!["--account-settings"],
+            vec!["--account-settings", "--config", "日常/bindings.json"],
+        ] {
+            let window = WindowArguments::parse(&arguments(&flags)).unwrap();
+            assert!(window.settings && !window.tray && !window.wheel_editor);
+        }
+        for flags in [
+            vec!["--tray", "--account-settings"],
+            vec!["--settings", "--account-settings"],
+            vec!["--account-settings", "--panel"],
+            vec!["--account-settings", "--config", "other.json"],
+        ] {
+            assert!(WindowArguments::parse(&arguments(&flags)).is_err());
         }
     }
 
@@ -343,6 +372,7 @@ mod tests {
             "--smoke-test",
             "--ui-smoke",
             "--settings",
+            "--account-settings",
             "--panel",
             "--wheel",
             "--wheel-editor",

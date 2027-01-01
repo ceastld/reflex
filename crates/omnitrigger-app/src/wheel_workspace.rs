@@ -1033,44 +1033,8 @@ impl Workspace {
         if self.recording {
             return;
         }
-        let selected = self.wheel_selected.clone();
-        let scope = self.wheel_scope.clone();
-        let cell = self.wheel_cell;
-        match self.reload_wheel_and_binding_snapshot(cx) {
-            Ok(()) => {
-                if let Some(wheel) = self
-                    .wheels
-                    .wheels
-                    .iter()
-                    .find(|wheel| Some(&wheel.id) == selected.as_ref())
-                {
-                    let kept_scope = scope
-                        .as_ref()
-                        .is_none_or(|scope| self.wheel_scope_choices(wheel).contains(scope));
-                    let id = wheel.id.clone();
-                    self.select_wheel(id, cx);
-                    if kept_scope {
-                        self.wheel_scope = scope;
-                        self.wheel_cell = self
-                            .wheel_view()
-                            .and_then(|view| retained_cell(&view, cell));
-                        self.load_wheel_cell(cx);
-                    }
-                } else if let Some(first) = self.wheels.wheels.first() {
-                    self.select_wheel(first.id.clone(), cx);
-                } else {
-                    self.wheel_selected = None;
-                    self.wheel_scope = None;
-                    self.wheel_cell = None;
-                    self.wheel_hover = None;
-                    self.wheel_moving = false;
-                    self.wheel_replacing = false;
-                    self.wheel_scope_open = false;
-                    self.wheel_source_binding = None;
-                    self.load_wheel_cell(cx);
-                }
-                self.status = "已重新载入轮盘和热键配置。".into();
-            }
+        match self.reload_wheel_editor_snapshot(cx) {
+            Ok(()) => self.status = "已重新载入轮盘和热键配置。".into(),
             // 热键草稿冲突已有可操作的横幅，显式重新载入后会清除。
             Err(error) if self.binding_reload_notice.as_ref() == Some(&error) => {}
             Err(error) => {
@@ -1081,6 +1045,48 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn reload_wheel_editor_snapshot(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let selected = self.wheel_selected.clone();
+        let scope = self.wheel_scope.clone();
+        let cell = self.wheel_cell;
+        self.reload_wheel_and_binding_snapshot(cx)?;
+        if let Some(wheel) = self
+            .wheels
+            .wheels
+            .iter()
+            .find(|wheel| Some(&wheel.id) == selected.as_ref())
+        {
+            let kept_scope = scope
+                .as_ref()
+                .is_none_or(|scope| self.wheel_scope_choices(wheel).contains(scope));
+            let id = wheel.id.clone();
+            self.select_wheel(id, cx);
+            if kept_scope {
+                self.wheel_scope = scope;
+                self.wheel_cell = self
+                    .wheel_view()
+                    .and_then(|view| retained_cell(&view, cell));
+                self.load_wheel_cell(cx);
+            }
+        } else if let Some(first) = self.wheels.wheels.first() {
+            self.select_wheel(first.id.clone(), cx);
+        } else {
+            self.wheel_selected = None;
+            self.wheel_scope = None;
+            self.wheel_cell = None;
+            self.wheel_hover = None;
+            self.wheel_moving = false;
+            self.wheel_replacing = false;
+            self.wheel_scope_open = false;
+            self.wheel_source_binding = None;
+            self.load_wheel_cell(cx);
+        }
+        Ok(())
     }
 
     /// 用系统中 .json 的默认程序打开轮盘配置，未关联程序时改用记事本；修改后需重新载入。

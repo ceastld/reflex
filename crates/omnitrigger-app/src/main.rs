@@ -118,6 +118,7 @@ mod trigger_preview;
 mod update_ui;
 mod updater;
 mod volume_adjust_host;
+mod web_workspace;
 mod wheel_editor;
 mod wheel_input_cli;
 mod wheel_scenes;
@@ -1836,6 +1837,7 @@ impl Workspace {
             use omnitrigger_windows::WorkspacePage;
             match page {
                 WorkspacePage::Settings => self.open_page(Page::Settings, cx),
+                WorkspacePage::AccountSettings => self.open_account_settings(cx),
                 WorkspacePage::WheelEditor => self.open_page(Page::Wheels, cx),
                 WorkspacePage::BrowserConnector => self.open_page(Page::Extensions, cx),
                 WorkspacePage::Reflex if self.has_wheel_draft(cx) => {
@@ -6866,6 +6868,8 @@ fn main() {
                  --settings          打开设置\n\
                  --test-workspace    打开独立测试档\n\
                  --config <路径>     使用指定配置文件\n\
+                 --account-settings  打开账号与同步设置\n\
+                 --web-account       供本机网页用标准输入访问日常账号工作区\n\
                  --reflex guide      获取 AI 定制协议与示例\n\
                  --check-config      检查配置并退出\n\
                  --check-eaclip      核对运行中的 EaClip 和直连动作，不执行动作\n\
@@ -6999,6 +7003,15 @@ fn main() {
             eprintln!("{error}");
             std::process::exit(1);
         }
+    }
+    if arguments.iter().any(|arg| arg == "--web-account") {
+        if profile_startup.test_data
+            || !matches!(&arguments[1..], [flag] if flag == "--web-account")
+        {
+            reject_cli_arguments("网页账号工作区仅在日常档可用。");
+        }
+        web_workspace::run(&profile_startup);
+        return;
     }
     if arguments.iter().any(|arg| arg == "--check-eaclip") {
         if profile_startup.test_data
@@ -7178,10 +7191,15 @@ fn main() {
     } else {
         WindowArguments::shared_page(&arguments)
     };
+    let account_settings =
+        requested_page == Some(omnitrigger_windows::WorkspacePage::AccountSettings);
+    if account_settings && profile_startup.test_data {
+        reject_cli_arguments("账号与同步设置仅在日常工作区可用。");
+    }
     let shared_workspace = requested_page.is_some();
     // 重复启动只通知现有窗口。先取得窗口身份，再恢复磁盘数据，避免改写运行中的配置。
     let startup_error = |title: &str, message: &str| {
-        if start_in_tray {
+        if start_in_tray || account_settings {
             eprintln!("{title}：{message}");
             std::process::exit(1);
         }
@@ -7294,6 +7312,10 @@ fn main() {
                             title_bar,
                         );
                         workspace.workspace_instance = workspace_instance;
+                        if account_settings {
+                            workspace.settings_section =
+                                Some(appearance_ui::SettingsSection::AccountSync);
+                        }
                         workspace.tray_window = tray_window;
                         workspace.external_copy_notice = external_copy_notice;
                         workspace

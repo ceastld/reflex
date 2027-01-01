@@ -1,0 +1,175 @@
+import assert from "node:assert/strict";
+import { createServer, request } from "node:http";
+import test from "node:test";
+import { accountBridge } from "./account-bridge.mjs";
+
+const accountKey = "a".repeat(64);
+const id = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb";
+const profile = { state: "enabled", accountKey, name: "测试账号", service: "Alinko" };
+const snapshot = { ...profile, revision: "12", theme: null, excluded: [], triggers: [] };
+const save = { op: "save", accountKey, revision: "11", theme: "system", enabled: { [id]: false }, excluded: ["editor"] };
+const wheel = { accountKey, revision: "b".repeat(64), file: { version: 8, wheels: [] } };
+
+// 插件始终使用替身，连能力检查和打开设置都不会启动进程。
+async function setup(t, { hook = "configureServer", reply, help = "用法\n --web-account 账号\n", timeout } = {}) {
+  const calls = [];
+  const invoke = async (flag, input, signal) => {
+    calls.push([flag, input]);
+    if (flag === "--help") return help;
+    if (flag === "--account-settings") return '{"ok":true}';
+    assert.equal(flag, "--web-account");
+    return reply ? reply(input, signal) : JSON.stringify(profile);
+  };
+  const server = createServer();
+  accountBridge({ invoke, timeout })[hook]({
+    middlewares: { use(handler) { server.on("request", (req, res) => handler(req, res, () => {
+      res.writeHead(404);
+      res.end();
+    })); } },
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const url = origin + "/__reflex/account";
+  const post = (body, headers = {}) => fetch(url, {
+    method: "POST", headers: { origin, "content-type": "application/json", ...headers },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  return { post, calls, origin, url };
+}
+
+test("账号桥只用固定参数，设备标识、修订、修改和轮盘大整数均走原文", async t => {
+  const slots = [
+    { label: "复制", action: { kind: "send_shortcut", keys: [162, 67] } },
+    { label: "本机操作", action: { kind: "desktop_reference", category: "command", index: "18446744073709551615" } },
+  ];
+  const app = { process: "chrome.exe", slots: [{ label: "文件", action: {
+    kind: "plugin", pluginId: "eaclip", actionId: "file-menu", actionVersion: 1, parameters: {},
+  } }] };
+  const file = JSON.stringify({ ...wheel, file: { version: 8, wheels: [{ id: "abc", name: "常用", slots, app_overrides: [app] }] } })
+    .replace('"18446744073709551615"', "18446744073709551615");
+  for (const hook of ["configureServer", "configurePreviewServer"]) {
+    const { post, calls } = await setup(t, { hook, reply: input => {
+      const { op } = JSON.parse(input);
+      if (op === "status") return JSON.stringify(profile);
+      return op === "saveWheels" || op === "wheels" ? file : JSON.stringify(snapshot);
+    } });
+    for (const [body, expected] of [
+      [{ op: "status" }, JSON.stringify(profile)], [{ op: "read", accountKey }, JSON.stringify(snapshot)],
+      [save, JSON.stringify(snapshot)], [{ ...save, theme: null, enabled: {} }, JSON.stringify(snapshot)],
+      [{ op: "wheels", accountKey }, file], [file.replace("{", '{"op":"saveWheels",'), file],
+    ]) {
+      const response = await post(body);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(await response.text(), expected);
+      assert.deepEqual(calls.slice(-2), [["--help", undefined], ["--web-account",
+        typeof body === "string" ? body : JSON.stringify(body)]]);
+    }
+  }
+});
+
+test("请求必须来自本机实际端口且满足同源、POST、JSON 和长度要求", async t => {
+  const { post, calls, url, origin } = await setup(t);
+  const status = { op: "status" };
+  assert.equal((await fetch(url)).status, 405);
+  assert.equal((await fetch(url + "?path=x", { method: "POST" })).status, 404);
+  for (const headers of [{ origin: "null" }, { origin: origin + "1" }, { origin: "https://example.org" },
+    { "sec-fetch-site": "cross-site" }, { "sec-fetch-dest": "iframe" }]) {
+    const res = await post(status, headers);
+    assert.equal(res.status, 403);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+  }
+  const forged = await new Promise((resolve, reject) => {
+    const req = request(url, { method: "POST", headers: {
+      host: "127.0.0.1:1", origin: "http://127.0.0.1:1", "content-type": "application/json",
+    } }, res => { res.resume(); resolve(res.statusCode); });
+    req.on("error", reject);
+    req.end(JSON.stringify(status));
+  });
+  assert.equal(forged, 403);
+  assert.equal((await post(status, { "content-type": "text/plain" })).status, 415);
+  assert.equal((await post(status, { "content-encoding": "gzip" })).status, 415);
+  assert.equal((await post("")).status, 411);
+  assert.equal((await post(" ".repeat(4 * 1024 * 1024 + 1))).status, 413);
+  assert.deepEqual(calls, []);
+});
+
+test("拒绝路径、参数注入、跨操作字段和错误版本，校验失败不启动程序", async t => {
+  const { post, calls } = await setup(t);
+  for (const body of [
+    "{", null, [], { op: "exec" }, { op: "status", path: "file" }, { op: "settings", args: ["--test-workspace"] },
+    { op: "status", accountKey }, { op: "read" }, { op: "wheels", accountKey: accountKey.toUpperCase() },
+    { op: "read", accountKey, command: "x" }, { op: "read", accountKey, revision: "0" },
+    { ...save, revision: 1 }, { ...save, revision: "18446744073709551616" }, { ...save, enabled: { [id]: 1 } },
+    { ...save, enabled: { invalid: true } }, { ...save, theme: undefined }, { ...save, theme: "bad" },
+    { ...save, excluded: ["C:\\app.exe"] }, { ...save, file: wheel.file }, { ...save, op: "saveWheels" },
+    { ...wheel, op: "saveWheels", path: "x" }, { ...wheel, op: "saveWheels", revision: "1" },
+    { ...wheel, op: "saveWheels", file: { ...wheel.file, command: "x" } },
+    { ...wheel, op: "saveWheels", file: { version: 8, wheels: [
+      { slots: [{ action: { kind: "command", program: "x" } }] },
+    ] } },
+  ]) assert.equal((await post(body)).status, 400, JSON.stringify(body));
+  assert.deepEqual(calls, []);
+});
+
+test("先查客户端能力，设置入口限频且无附加参数", async t => {
+  const old = await setup(t, { help: "--web-account-old" });
+  assert.equal((await old.post({ op: "settings" })).status, 503);
+  assert.equal((await old.post({ op: "status" })).status, 503);
+  assert.deepEqual(old.calls, [["--help", undefined], ["--help", undefined]]);
+  const { post, calls } = await setup(t);
+  assert.equal((await post({ op: "settings" })).status, 200);
+  assert.equal((await post({ op: "settings" })).status, 429);
+  assert.deepEqual(calls, [["--help", undefined], ["--account-settings", undefined]]);
+});
+
+test("保留中文业务错误，过滤系统诊断、令牌和其他账号的响应", async t => {
+  const conflict = "云端已有更新，请刷新后再保存。";
+  const queue = [{ error: conflict }, { error: "不能打开 C:\\secret" }, { error: "访问失败\nsecret" },
+    { error: "登录错误 Bearer secret" }, { ...profile, token: "secret" }, { ...snapshot, accountKey: "f".repeat(64), name: "secret" }];
+  const { post } = await setup(t, { reply: () => {
+    if (queue.length) return JSON.stringify(queue.shift());
+    throw new Error("C:\\secret");
+  } });
+  const read = { op: "read", accountKey };
+  assert.deepEqual(await (await post(read)).json(), { error: conflict });
+  for (let i = 0; i < 6; i++) {
+    const response = await post(read);
+    assert.ok(!response.ok);
+    const result = await response.json();
+    assert.match(result.error, /\p{Script=Han}/u);
+    assert.doesNotMatch(JSON.stringify(result), /secret/);
+  }
+});
+
+test("超出并发上限直接拒绝，完成后释放名额", { timeout: 10000 }, async t => {
+  let started, finish;
+  const active = new Promise(resolve => { started = resolve; });
+  const wait = new Promise(resolve => { finish = resolve; });
+  let count = 0;
+  const { post } = await setup(t, { reply: async () => {
+    if (++count === 2) started();
+    await wait;
+    return JSON.stringify(profile);
+  } });
+  t.after(finish);
+  const status = { op: "status" };
+  const requests = [post(status), post(status)];
+  await active;
+  assert.equal((await post(status)).status, 429);
+  finish();
+  for (const response of await Promise.all(requests)) assert.equal(response.status, 200);
+  assert.equal((await post(status)).status, 200);
+});
+
+test("客户端超时会收到中止信号", async t => {
+  let cancelled = false;
+  const { post } = await setup(t, { timeout: 50, reply: (_, signal) =>
+    new Promise(resolve => signal.addEventListener("abort", () => {
+      cancelled = true;
+      resolve("{}");
+    }, { once: true })) });
+  assert.equal((await post({ op: "status" })).status, 504);
+  assert.equal(cancelled, true);
+});

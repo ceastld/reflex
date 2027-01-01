@@ -5,6 +5,7 @@ mod loopback;
 mod projection;
 #[cfg(all(test, windows))]
 mod tests;
+pub(super) mod web;
 
 use self::api::{Api, Error as ApiError, Save};
 use crate::{appearance, settings};

@@ -4,21 +4,26 @@ use windows::{
     core::PCWSTR,
     Win32::{
         Foundation::{
-            GetLastError, SetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0,
+            GetLastError, SetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS,
+            HANDLE, WAIT_OBJECT_0,
         },
-        System::Threading::{CreateEventW, ResetEvent, SetEvent, WaitForSingleObject},
+        System::Threading::{
+            CreateEventW, OpenEventW, ResetEvent, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+        },
     },
 };
 
 pub struct WorkspaceInstance {
     show: OwnedHandle,
-    pages: [(WorkspacePage, OwnedHandle); 4],
+    pages: [(WorkspacePage, OwnedHandle); 5],
+    wheels_changed: OwnedHandle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspacePage {
     Current,
     Settings,
+    AccountSettings,
     WheelEditor,
     BrowserConnector,
     Reflex,
@@ -63,9 +68,33 @@ impl WorkspaceInstance {
         Self::acquire(key, None)
     }
 
+    /// 只通知已运行的同一工作区。初次启动和旧版本直接依赖磁盘上的配置。
+    pub fn notify_wheels_changed(key: &str) -> Result<bool, String> {
+        let name = format!("Local\\OmniTrigger.Workspace.{key}.WheelsChanged");
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        unsafe {
+            let event = match OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) {
+                Ok(handle) => OwnedHandle::from_raw_handle(handle.0),
+                Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => {
+                    return Ok(false)
+                }
+                Err(error) => return Err(format!("打开轮盘刷新事件失败：{error}")),
+            };
+            SetEvent(HANDLE(event.as_raw_handle()))
+                .map_err(|error| format!("通知工作区刷新轮盘失败：{error}"))?;
+        }
+        Ok(true)
+    }
+
+    pub fn take_wheels_changed(&self) -> bool {
+        take_event(&self.wheels_changed)
+    }
+
     fn acquire(key: &str, request: Option<WorkspacePage>) -> Result<Option<Self>, String> {
         let name = format!("Local\\OmniTrigger.Workspace.{key}");
         // 先打开各页事件。另一个进程一旦看到窗口身份，就能转交请求。
+        let (account, supports_account) = workspace_event(&format!("{name}.AccountSettings"))?;
+        let (wheels_changed, _) = workspace_event(&format!("{name}.WheelsChanged"))?;
         let pages = [
             (
                 WorkspacePage::Reflex,
@@ -75,6 +104,7 @@ impl WorkspaceInstance {
                 WorkspacePage::Settings,
                 workspace_event(&format!("{name}.Settings"))?.0,
             ),
+            (WorkspacePage::AccountSettings, account),
             (
                 WorkspacePage::WheelEditor,
                 workspace_event(&format!("{name}.WheelEditor"))?.0,
@@ -86,11 +116,18 @@ impl WorkspaceInstance {
         ];
         let (show, existing) = workspace_event(&name)?;
         if !existing {
-            return Ok(Some(Self { show, pages }));
+            return Ok(Some(Self {
+                show,
+                pages,
+                wheels_changed,
+            }));
         }
         let Some(page) = request else {
             return Ok(None);
         };
+        if page == WorkspacePage::AccountSettings && !supports_account {
+            return Err("正在运行的 Reflex 版本不支持直接打开账号设置，请更新或重启。".into());
+        }
         unsafe {
             if page != WorkspacePage::Current {
                 // 唤回当前页时保留已提交的选页请求。连续指定不同页时采用最后一页。
@@ -150,6 +187,8 @@ mod tests {
             .unwrap();
         assert_eq!(owner.take_page_request(), None);
         for (first, last) in [
+            (Settings, AccountSettings),
+            (AccountSettings, Settings),
             (Settings, Reflex),
             (Reflex, WheelEditor),
             (Settings, WheelEditor),
@@ -165,6 +204,37 @@ mod tests {
         }
         assert!(WorkspaceInstance::open(&key).unwrap().is_none());
         assert_eq!(owner.take_page_request(), Some(Current));
+    }
+
+    #[test]
+    fn wheel_refresh_is_scoped_coalesced_and_independent_of_navigation() {
+        let key = format!("wheel-{}", std::process::id());
+        assert!(!WorkspaceInstance::notify_wheels_changed(&key).unwrap());
+        let owner = WorkspaceInstance::open_in_tray(&key).unwrap().unwrap();
+        let other = WorkspaceInstance::open(&format!("{key}-other"))
+            .unwrap()
+            .unwrap();
+        for _ in 0..2 {
+            assert!(WorkspaceInstance::notify_wheels_changed(&key).unwrap());
+        }
+        assert_eq!(owner.take_page_request(), None);
+        assert!(!other.take_wheels_changed());
+        let page = WorkspacePage::AccountSettings;
+        assert!(WorkspaceInstance::open_page(&key, page).unwrap().is_none());
+        assert!(owner.take_wheels_changed());
+        assert!(!owner.take_wheels_changed());
+        assert_eq!(owner.take_page_request(), Some(page));
+        drop(owner);
+        assert!(!WorkspaceInstance::notify_wheels_changed(&key).unwrap());
+    }
+
+    #[test]
+    fn unsupported_account_page_does_not_show_an_older_workspace() {
+        let key = format!("old-workspace-{}", std::process::id());
+        let (show, _) = workspace_event(&format!("Local\\OmniTrigger.Workspace.{key}")).unwrap();
+        assert!(WorkspaceInstance::open_page(&key, WorkspacePage::AccountSettings).is_err());
+        assert!(!WorkspaceInstance::notify_wheels_changed(&key).unwrap());
+        assert!(!take_event(&show));
     }
 
     #[test]

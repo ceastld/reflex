@@ -1,0 +1,37 @@
+.desktop-editor {display:flex;flex:1;min-width:0;min-height:0;--panel:clamp(288px,23vw,344px)}
+.desktop-editor[aria-busy=true] {cursor:progress;pointer-events:none}
+.desktop-editor .rail-heading {margin-top:16px;padding:14px 5px 9px}
+.desktop-editor .rail select,.desktop-editor .canvas-bar select,.desktop-editor .copy-app input {
+  max-width:100%;border:1px solid var(--line);border-radius:8px;
+  background:var(--paper);color:var(--ink);font-size:13px;height:36px;flex:none;padding:0 8px;
+}
+.desktop-editor .rail select {margin-inline:4px}
+.desktop-editor .desktop-exit {
+  display:flex;align-items:center;gap:7px;padding:9px 10px;
+  border-radius:8px;font-size:13px;font-weight:550;color:var(--blue);background:var(--wash)
+}
+.desktop-editor .copy-app {display:grid;gap:8px;padding:8px;margin-bottom:8px}
+.desktop-editor .copy-app small {overflow-wrap:anywhere}
+.desktop-editor .desktop-origin {display:grid;gap:4px;padding:12px 8px;color:var(--minor);font-size:12px}
+.desktop-editor .desktop-origin b {color:var(--ink);font-weight:550}
+.desktop-editor .desktop-origin small {font-size:12px}
+.desktop-editor .desktop-canvas {display:flex;flex-direction:column}
+.desktop-editor .canvas-bar {min-height:58px;justify-content:flex-start}
+.desktop-editor .canvas-bar b {font-size:14px;font-weight:600}
+.desktop-editor .canvas-bar select {max-width:40%}
+.desktop-editor .canvas-bar .slot-count {margin-left:auto;white-space:nowrap}
+.desktop-editor .desktop-hint {text-align:center;font-size:12px;color:var(--minor);padding:10px 8px 17px}
+.studio .desktop-error {cursor:pointer;pointer-events:auto}
+@media (max-width:976px) {
+  .studio .desktop-editor.nav-open .rail {display:flex;position:fixed;inset:0 auto 0 0}
+  .desktop-editor .canvas-bar {margin-inline:10px;gap:6px}
+  .desktop-editor .canvas-bar .slot-count {font-size:11px}
+}
+@media (max-width:700px) {
+  .desktop-editor .desktop-canvas {flex:0 0 min(66vh,124vw);min-height:370px}
+  .desktop-editor .canvas-bar {min-height:45px}
+  .desktop-editor .desktop-hint {font-size:11px;padding:5px 8px 13px}
+  .desktop-editor .topline h1 {font-size:14px}
+  .desktop-editor .top-actions .tool {width:28px}
+  .desktop-editor .canvas-bar select {height:30px}
+}

@@ -5,6 +5,10 @@ import { ShortcutDialog } from "./ShortcutDialog";
 import type { ShortcutEdit } from "./userShortcuts";
 import { WheelStudio, SceneIcon } from "./WheelStudio";
 import { useColumns, WidthField } from "./Columns";
+import { AccountWorkspace } from "./AccountWorkspace";
+import { accountRequest, type AccountStatus } from "./account";
+import { connectedDocument, DesktopEditor, type Document as WheelDocument } from "./DesktopEditor";
+import { parseDesktopFile } from "./desktopFile";
 import { AppearancePanel } from "./AppearancePanel";
 import { GestureLab } from "./GestureLab";
 import { TriggerPage } from "./TriggerPage";
@@ -19,10 +23,11 @@ import "./appearance.css";
 import "./shortcut.css";
 
 const nav = [
-  ["wheel", "轮盘配置", "wheel"],
+  ["wheel", "轮盘草稿", "wheel"],
   ["gesture", "手势练习", "gesture"],
-  ["triggers", "触发器", "keyboard"],
-  ["blacklist", "应用黑名单", "shield"],
+  ["triggers", "触发器预览", "keyboard"],
+  ["blacklist", "黑名单预览", "shield"],
+  ["account", "账号与同步", "cloud"],
 ] as const;
 type Page = typeof nav[number][0];
 type Panel = "look" | "files" | "new" | "edit" | ShortcutEdit | null;
@@ -40,6 +45,12 @@ function download(name: string, text: string) {
 
 export function Workbench({ initial }: { initial: Preview }) {
   const [page, setPage] = useState(currentPage);
+  const [account, setAccount] = useState<AccountStatus | null>(null);
+  const [desktop, openDesktop] = useState<WheelDocument | null>(null);
+  const [accountRefresh, refreshAccount] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const activeKey = useRef("");
+  activeKey.current = account?.state === "enabled" ? account.accountKey : "";
   const [preview, setPreview] = useState(initial);
   const [source, setSource] = useState("示例触发器");
   const [data, setData] = useState(readStudio);
@@ -100,7 +111,13 @@ export function Workbench({ initial }: { initial: Preview }) {
     setData(next);
     return true;
   }
+  function canLeave() {
+    return !document.querySelector('[data-account-unsaved="true"]') ||
+      window.confirm("账号修改还没保存，确认放弃并离开？");
+  }
   function go(next: Page, app?: string) {
+    if (next !== page && !canLeave()) return;
+    message("");
     if (app) setData(current => ({ ...current, current: app }));
     if (next !== page) {
       const url = new URL(location.href);
@@ -120,13 +137,22 @@ export function Workbench({ initial }: { initial: Preview }) {
     catch { setSaved(false); }
   }, [data]);
   useEffect(() => {
-    const back = () => { setPage(currentPage()); menu(false); open(null); test(false); };
+    const back = () => {
+      if (currentPage() !== page && (desktop || !canLeave())) {
+        const url = new URL(location.href);
+        url.searchParams.set("page", page);
+        history.pushState(null, "", url);
+        return;
+      }
+      setPage(currentPage()); menu(false); open(null); test(false);
+    };
     window.addEventListener("popstate", back);
-    return () => { window.removeEventListener("popstate", back); clearTimeout(timer.current); };
-  }, []);
+    return () => window.removeEventListener("popstate", back);
+  }, [desktop, page]);
+  useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (panel && typeof panel === "object") return;
+      if (desktop || (panel && typeof panel === "object")) return;
       const undo = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z";
       if ((comparing || columns.dragging) && (e.key === "Escape" || undo)) {
         e.preventDefault(); compare(null); columns.cancel(); return;
@@ -140,16 +166,52 @@ export function Workbench({ initial }: { initial: Preview }) {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  useEffect(() => { document.title = title + " · Reflex"; }, [title]);
+  useEffect(() => { document.title = (desktop ? "轮盘编辑" : title) + " · Reflex"; }, [desktop, title]);
+  useEffect(() => {
+    if (page !== "account") { setAccount(null); return; }
+    let alive = true, timeout = 0;
+    async function check() {
+      try {
+        const next = await accountRequest({op:"status"}) as AccountStatus;
+        if (!alive) return;
+        setAccount(next);
+        if (desktop?.accountKey && (next.state !== "enabled" || next.accountKey !== desktop.accountKey)) {
+          openDesktop(null);
+          notify("设备账号已改变，请重新打开轮盘。");
+        }
+      } catch (err) {
+        if (!alive) return;
+        const error = err instanceof Error ? err.message : "暂时无法连接本机账号。";
+        setAccount(previous => previous?.state === "enabled" ? previous : {state:"unavailable",error});
+      }
+      if (alive) timeout = window.setTimeout(check, document.hidden ? 30000 : 10000);
+    }
+    void check();
+    return () => { alive=false; clearTimeout(timeout); };
+  }, [page, desktop, accountRefresh]);
+
+  async function openConnected() {
+    if (account?.state !== "enabled" || loading || !canLeave()) return;
+    setLoading(true);
+    try {
+      const doc = await connectedDocument(account.name,account.accountKey);
+      if (currentPage() === "account" && activeKey.current === doc.accountKey) openDesktop(doc);
+    } catch (err) { notify(err instanceof Error ? err.message : "无法打开本机轮盘。"); }
+    finally { setLoading(false); }
+  }
   function iconButton(icon: GlyphName, label: string, click: () => void, disabled = false) {
     return <button className="tool" type="button" title={label} aria-label={label} onClick={click} disabled={disabled}><Glyph name={icon}/></button>;
   }
-  async function importFile(file: File | undefined, operations = false) {
+  async function importFile(file: File | undefined, mode: "design" | "file" | "triggers" = "design") {
     if (!file) return;
     try {
       if (file.size > 8_000_000) throw new Error("文件超过 8 MB。");
       const text = await file.text();
-      if (operations) {
+      if (mode === "file") {
+        const source = parseDesktopFile(text);
+        if (!source.wheels.length) throw new Error("这个文件中没有轮盘。");
+        open(null); openDesktop({name:file.name,file:source});
+      } else if (mode === "triggers") {
         setPreview(readPreview(text)); setSource(file.name);
       } else {
         const next = decode(text);
@@ -157,6 +219,11 @@ export function Workbench({ initial }: { initial: Preview }) {
       }
     } catch (err) { notify(err instanceof Error ? err.message : "文件无效"); }
   }
+  if (desktop) return <PreviewContext.Provider value={preview}>
+    <div className={"studio" + (display.dark ? " is-dark" : "")} style={style}>
+      <DesktopEditor source={desktop} studio={data} download={download} close={()=>openDesktop(null)}/>
+    </div>
+  </PreviewContext.Provider>;
   return <PreviewContext.Provider value={preview}>
     <div className={"studio" + (display.dark ? " is-dark" : "") + (mobileNav ? " nav-open" : "")} style={style}>
       {mobileNav && <button className="nav-scrim" aria-label="收起导航" onClick={() => menu(false)}/>}
@@ -166,7 +233,7 @@ export function Workbench({ initial }: { initial: Preview }) {
           {nav.map(([id,label,icon]) => <button key={id} aria-current={page === id ? "page" : undefined} onClick={() => go(id)}>
             <Glyph name={icon} size={19}/>{label}</button>)}
         </nav>
-        <div className="rail-heading"><span>应用场景</span>{iconButton("plus", "新建应用场景", () => {menu(false);open("new");}, scenes.length >= 33)}</div>
+        <div className="rail-heading"><span>草稿场景</span>{iconButton("plus", "新建应用场景", () => {menu(false);open("new");}, scenes.length >= 33)}</div>
         <nav className="rail-group scene-nav" aria-label="应用场景">
           {scenes.map(app => <button key={app.id} aria-current={wheel && app.id === scene.id} onClick={() => go("wheel",app.id)}>
             <SceneIcon scene={app} size={18}/><span className="truncate">{app.name}</span>
@@ -196,7 +263,7 @@ export function Workbench({ initial }: { initial: Preview }) {
             {wheel && <button className="primary control" onClick={() => test(!trial)}><Glyph name={trial ? "exit" : "play"} size={16}/>{trial ? "退出试用" : "试用轮盘"}</button>}
             {page === "triggers" && <>
               <span className="save-status">{source} · {preview.rows.length} 条</span>
-              <label className="outline control"><Glyph name="upload" size={16}/>打开导出文件<input hidden type="file" accept=".json" onChange={e => {void importFile(e.target.files?.[0],true); e.target.value = "";}}/></label>
+              <label className="outline control"><Glyph name="upload" size={16}/>打开导出文件<input hidden type="file" accept=".json" onChange={e => {void importFile(e.target.files?.[0],"triggers"); e.target.value = "";}}/></label>
             </>}
             {page === "blacklist" && <span className="save-status">示例进程，刷新后重置</span>}
           </div>
@@ -207,6 +274,10 @@ export function Workbench({ initial }: { initial: Preview }) {
           {page === "gesture" && <GestureLab/>}
           {page === "triggers" && <TriggerPage key={source} initialView="list"/>}
           {page === "blacklist" && <ExcludedApplications/>}
+          {page === "account" && <AccountWorkspace
+            key={account?.state === "enabled" ? account.accountKey : account?.state}
+            account={account} request={accountRequest} refresh={()=>refreshAccount(t=>t+1)} openWheels={()=>void openConnected()}/>}
+          {loading && <div className="toast" role="status">正在读取本机轮盘…</div>}
         </div>
       </main>
       {panel === "look" && <AppearancePanel look={look} looks={data.looks} comparing={comparing} compare={compare}
@@ -241,6 +312,8 @@ export function Workbench({ initial }: { initial: Preview }) {
         <section role="dialog" aria-modal="true" aria-label={panel === "files" ? "导入与导出" : "应用场景"} className="studio-dialog">
           <div className="row-title"><h2>{panel === "files" ? "导入与导出" : panel === "new" ? "新建应用场景" : "编辑场景"}</h2>{iconButton("x", "关闭", () => open(null))}</div>
           {panel === "files" ? <div className="file-options">
+            <label><Glyph name="folder" size={20}/><div><b>打开桌面轮盘</b><small>选择 wheels.json，仅在当前页面编辑副本。</small></div>
+              <input type="file" hidden accept=".json" onChange={e=>{void importFile(e.target.files?.[0],"file");e.target.value="";}}/></label>
             <button onClick={() => { download("reflex-design.json",encode(data)); open(null); }}>
               <Glyph name="download" size={20}/><div><b>导出网页方案</b><small>包含应用场景、自定义快捷键和已存外观，可重新导入。</small></div></button>
             <label><Glyph name="upload" size={20}/><div><b>导入网页方案</b><small>替换浏览器中的场景、快捷键及外观方案，可撤销。</small></div>
