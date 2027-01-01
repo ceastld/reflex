@@ -1,17 +1,6 @@
 import { directions, findAction, validProcess, type Scene } from "./wheelModel";
-
-// 对齐桌面端 shortcut.rs，未指定左右的修饰键使用左键。
-const virtualKeys = new Map<string, number>([
-  ["Ctrl", 0xa2], ["Alt", 0xa4], ["Shift", 0xa0],
-  ["Left", 0x25], ["Right", 0x27], ["Tab", 0x09], ["Backspace", 0x08],
-]);
-
-function keyCode(key: string): number {
-  if (/^[A-Z]$/.test(key)) return key.charCodeAt(0);
-  const code = virtualKeys.get(key);
-  if (code === undefined) throw new Error(`无法导出按键「${key}」。`);
-  return code;
-}
+import { readShortcuts, type UserShortcut } from "./userShortcuts";
+import { parseShortcut } from "./shortcut";
 
 function checkLabel(text: string, field: string) {
   if (typeof text !== "string" || !text.trim() || [...text].length > 30 || /[\p{Cc}\p{Cs}]/u.test(text)) {
@@ -19,7 +8,7 @@ function checkLabel(text: string, field: string) {
   }
 }
 
-function layout(scene: Scene) {
+function layout(scene: Scene, shortcuts: UserShortcut[]) {
   if (!Array.isArray(scene.slots) || scene.slots.length !== directions.length) {
     throw new Error(`「${scene.name}」需要保留八个方向，未使用的格子可以留空。`);
   }
@@ -27,8 +16,8 @@ function layout(scene: Scene) {
   for (const [sector, slot] of scene.slots.entries()) {
     if (slot?.id === "") continue;
     const field = `「${scene.name}」的${directions[sector]}方`;
-    // 仅从内置目录取动作，不将导入方案里的自定义字段传给桌面端。
-    const item = findAction(slot?.id);
+    // 只允许从内置目录或已验证的快捷键取动作，忽略导入文件的其他字段。
+    const item = findAction(slot?.id, shortcuts);
     if (!item) throw new Error(`${field}包含未知动作，请重新选择。`);
     checkLabel(slot.label, `${field}标签`);
     const position = { ring: 0, sector, sectors: directions.length };
@@ -36,7 +25,7 @@ function layout(scene: Scene) {
       const action = { kind: "plugin", pluginId: "eaclip", actionId: item.verb, actionVersion: 1, parameters: {} };
       slots.push({ label: slot.label, action, position });
     } else if (item.keys) {
-      const action = { kind: "send_shortcut", keys: item.keys.split("+").map(keyCode) };
+      const action = { kind: "send_shortcut", keys: parseShortcut(item.keys).keys };
       slots.push({ label: slot.label, action, position });
     } else {
       throw new Error(`${field}的动作暂不支持导出。`);
@@ -47,7 +36,8 @@ function layout(scene: Scene) {
 }
 
 /** 只生成桌面端轮盘配置文本，不写入配置或创建呼出组合。 */
-export function wheelDraft(scenes: Scene[]): string {
+export function wheelDraft(scenes: Scene[], custom: UserShortcut[] = []): string {
+  const shortcuts = readShortcuts(custom);
   if (!Array.isArray(scenes) || scenes.length > 33) throw new Error("一个轮盘最多支持 32 个应用布局。");
   const ids = new Set<string>();
   const processes = new Set<string>();
@@ -69,9 +59,9 @@ export function wheelDraft(scenes: Scene[]): string {
   const general = scenes.find(scene => scene.id === "general");
   if (!general) throw new Error("缺少通用轮盘，请检查方案。");
   const overrides = scenes.filter(scene => scene !== general)
-    .map(scene => ({ process: scene.process, slots: layout(scene) }));
+    .map(scene => ({ process: scene.process, slots: layout(scene, shortcuts) }));
   const wheel = {
-    id: general.id, name: general.name, accent: "mint", slots: layout(general),
+    id: general.id, name: general.name, accent: "mint", slots: layout(general, shortcuts),
     ...(overrides.length ? { app_overrides: overrides } : {}),
   };
   return JSON.stringify({ version: 6, wheels: [wheel] }, null, 2);

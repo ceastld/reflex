@@ -1,0 +1,44 @@
+.studio .new-shortcut {
+  display:flex;align-items:center;gap:3px;margin-left:auto;
+  font-size:12px;font-weight:550;color:var(--blue);padding:5px 7px;border-radius:7px;
+}
+.new-shortcut:hover {background:var(--wash)}
+.studio .filters.with-custom {gap:1px;justify-content:space-between}
+.studio .filters.with-custom button {padding-inline:5px}
+.action-entry {display:flex;align-items:center;min-width:0;gap:2px}
+.action-entry .library-row {min-width:0;flex:1}
+.action-entry .library-row span,.action-entry .library-row small,.position-editor small span {
+  min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;
+}
+.action-entry .library-row small {max-width:48%}
+.action-entry:has(.edit-shortcut) .library-row {gap:8px;padding-right:6px}
+.action-entry:has(.edit-shortcut) .library-row span {min-width:32px}
+.studio .edit-shortcut {width:28px;height:28px}
+.shortcut-dialog {margin:auto;overflow:auto;max-height:min(90dvh,700px);color-scheme:inherit}
+.shortcut-dialog::backdrop {background:#19223858}
+.shortcut-dialog .shortcut-context {
+  margin:15px 0 20px;background:var(--surface);padding:10px 12px;border-radius:8px;
+  color:var(--minor);font-size:13px;overflow-wrap:anywhere;
+}
+.shortcut-dialog label {display:block;font-size:13px;font-weight:550;margin:16px 0 7px}
+.shortcut-dialog input {
+  display:block;width:100%;padding:0 11px;height:39px;
+  color:var(--ink);background:var(--paper);font-size:14px;border:1px solid var(--line);border-radius:8px;
+}
+.shortcut-dialog .shortcut-input {display:flex;align-items:center;gap:8px}
+.shortcut-input input {font-family:var(--mono-font);font-size:13px;min-width:0;flex:1}
+.shortcut-input.listening input {background:var(--wash);border-color:var(--blue)}
+.shortcut-input button {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:39px;border-radius:8px;padding:0 12px;background:var(--wash);font-size:13px;color:var(--blue);
+}
+.shortcut-dialog small {display:block;color:var(--minor);margin-top:7px;font-size:12px;line-height:1.65}
+.shortcut-dialog .shortcut-context small {max-height:86px;overflow:auto}
+.shortcut-dialog [role=alert] {font-size:13px;overflow-wrap:anywhere;margin:12px 0 0}
+.shortcut-dialog [role=alert],.shortcut-dialog .remove {color:var(--DANGER)}
+.shortcut-actions {display:flex;align-items:center;justify-content:flex-end;gap:9px;margin-top:23px}
+.shortcut-dialog .remove {margin-right:auto;font-size:13px}
+.shortcut-dialog .remove-shortcut .primary {background:var(--DANGER);color:var(--paper)}
+@media (max-width:360px) {
+  .shortcut-dialog .control {font-size:12px;padding:0 8px}
+}

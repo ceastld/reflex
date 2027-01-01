@@ -14,7 +14,75 @@ const server = await createServer({
 after(() => server.close());
 const { starting, defaults, encode, decode, readStudio, restoreStep, columnLayout, directions, directionAt, slot } =
   await server.ssrLoadModule("/src/wheelModel.ts");
+const { references, saveShortcut, removeShortcut } = await server.ssrLoadModule("/src/userShortcuts.ts");
 const { wheelDraft } = await server.ssrLoadModule("/src/wheelExport.ts");
+const { parseShortcut, keyFromCode } = await server.ssrLoadModule("/src/shortcut.ts");
+
+test("解析快捷键保留修饰键的顺序和左右侧，标准名称可原样读回", () => {
+  for (const [text, display, keys] of [
+    [" Ctrl + Shift + c ", "Ctrl+Shift+C", [0xa2, 0xa0, 0x43]],
+    ["右 Alt + 右控制键 + Left_Shift + RightWin + f24", "RightAlt+RightCtrl+Shift+RightWin+F24",
+      [0xa5, 0xa3, 0xa0, 0x5c, 0x87]],
+    ["LWin + RShift + ←", "Win+RightShift+Left", [0x5b, 0xa1, 0x25]],
+    ["退格键", "Backspace", [0x08]], ["pgdn", "PageDown", [0x22]],
+    ["Ctrl+Plus", "Ctrl+Plus", [0xa2, 0xbb]], ["Ctrl+NumpadAdd", "Ctrl+NumpadAdd", [0xa2, 0x6b]],
+    ["VK_A3+VK_0x43", "RightCtrl+C", [0xa3, 0x43]], ["VK_E2", "VK_E2", [0xe2]],
+  ]) {
+    assert.deepEqual(parseShortcut(text), { keys, display }, text);
+    assert.deepEqual(parseShortcut(display), { keys, display }, display);
+  }
+});
+
+test("按物理键录入时区分左右修饰键、主键盘数字、小键盘数字、字母 F 和功能键", () => {
+  for (const [code, vk] of Object.entries({
+    ControlLeft: 0xa2, ControlRight: 0xa3, AltLeft: 0xa4, AltRight: 0xa5,
+    ShiftLeft: 0xa0, ShiftRight: 0xa1, MetaLeft: 0x5b, MetaRight: 0x5c,
+  })) {
+    assert.deepEqual(parseShortcut(keyFromCode(code) + "+A").keys, [vk, 0x41], code);
+  }
+  for (const [code, vk] of Object.entries({
+    KeyA: 0x41, KeyF: 0x46, KeyZ: 0x5a, Digit0: 0x30, Digit9: 0x39, Numpad0: 0x60, Numpad9: 0x69,
+    Backspace: 0x08, Tab: 0x09, Enter: 0x0d, Escape: 0x1b, Space: 0x20, Delete: 0x2e,
+    ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
+  })) {
+    assert.deepEqual(parseShortcut(keyFromCode(code)).keys, [vk], code);
+  }
+  for (let n = 1; n <= 24; n++) {
+    const display = "F" + n;
+    assert.deepEqual(parseShortcut(keyFromCode(display)), { keys: [0x6f + n], display });
+  }
+  for (const code of ["", "Unidentified", "KeyAA", "Digit10", "Numpad10", "F0", "F25", "toString"]) {
+    assert.equal(keyFromCode(code), undefined, code);
+  }
+});
+
+test("标准标点的输入符号与物理键都映射到桌面端同一个虚拟键", () => {
+  for (const [code, symbol, name, vk] of [
+    ["Semicolon", ";", "Semicolon", 0xba], ["Equal", "=", "Plus", 0xbb],
+    ["Comma", ",", "Comma", 0xbc], ["Minus", "-", "Minus", 0xbd],
+    ["Period", ".", "Period", 0xbe], ["Slash", "/", "Slash", 0xbf],
+    ["Backquote", "\x60", "Backtick", 0xc0], ["BracketLeft", "[", "LeftBracket", 0xdb],
+    ["Backslash", "\\", "Backslash", 0xdc], ["BracketRight", "]", "RightBracket", 0xdd],
+    ["Quote", "'", "Quote", 0xde],
+  ]) {
+    for (const token of [symbol, name, keyFromCode(code)]) {
+      assert.deepEqual(parseShortcut("Ctrl+" + token), { keys: [0xa2, vk], display: "Ctrl+" + name }, code);
+    }
+  }
+});
+
+test("拒绝歧义按键、重复同类修饰键、不支持的虚拟键和超过 256 字节的输入", () => {
+  const limit = "\u3000".repeat(85) + "V";
+  assert.deepEqual(parseShortcut(limit).keys, [0x56]);
+  for (const text of [
+    "", " ", "Ctrl++", "Ctrl++C", "+C", "Ctrl+", "Ctrl", "Ctrl+Shift", "C+Ctrl", "C+D",
+    "Ctrl+LeftCtrl+C", "Ctrl+RightCtrl+C", "Shift+RShift+C", "Alt+RightAlt+V", "Win+RightWin+X",
+    "Alt+Win+Shift+Ctrl+RightCtrl+X", "F0", "F25", "F1x", "Numpad10", "10", "unknown",
+    "VK_00", "VK_01", "Ctrl+VK_06", "VK_11+C", "VK_A2", "VK_88", "VK_E7", "VK_FFFF", limit + " ",
+  ]) {
+    assert.throws(() => parseShortcut(text), Error, JSON.stringify(text));
+  }
+});
 
 test("初始选中 Chrome，通用、浏览器和资源管理器各自有八个动作", () => {
   assert.equal(starting.current, "chrome");
@@ -288,4 +356,60 @@ test("预览文件使用仓库图标，拒绝缺字段或引用无效的触发�
     change(data.rows[0]);
     assert.throws(() => readPreview(JSON.stringify(data)), /触发器/);
   }
+});
+
+test("新建动作可以只保存进库，也能一次保存到当前场景并保留原快照", () => {
+  const item = { id: "user-test-1", name: "新窗口", keys: "Ctrl + Shift + n" };
+  const libraryOnly = saveShortcut(starting, item);
+  assert.deepEqual(libraryOnly.scenes, starting.scenes);
+  assert.equal(libraryOnly.shortcuts[0].keys, "Ctrl+Shift+N");
+  assert.deepEqual(references(libraryOnly, item.id), []);
+  const assigned = saveShortcut(starting, item, 0);
+  assert.equal(assigned.scenes[1].slots[0].id, item.id);
+  assert.equal(starting.scenes[1].slots[0].id, "new");
+  assert.deepEqual(references(assigned, item.id), [{scene:"Chrome",index:0}]);
+  assert.deepEqual(decode(encode(assigned)), assigned);
+  assert.throws(() => saveShortcut(starting, item, 8));
+  assert.throws(() => removeShortcut(assigned, "new"));
+  const old = JSON.parse(encode(starting));
+  delete old.shortcuts;
+  assert.deepEqual(decode(JSON.stringify(old)), starting);
+});
+
+test("多个场景引用同一快捷键，改名保留单独标签，导出为真实键码，移除不留悬空引用", () => {
+  const a = { id: "user-shared", name: "原名", keys: "Ctrl+1" };
+  const saved = structuredClone(saveShortcut(starting, a, 2));
+  saved.scenes[0].slots[5] = {id:a.id, label:"独立标签"};
+  saved.scenes[2].slots[7] = {id:a.id, label:a.name};
+  const updated = saveShortcut(saved, {...a, name:"跳转", keys:"RightCtrl+Shift+9"});
+  assert.equal(updated.shortcuts.length, 1);
+  assert.equal(references(updated, a.id).length, 3);
+  assert.equal(saved.scenes[1].slots[2].label, "原名");
+  const wheel = JSON.parse(wheelDraft(updated.scenes, updated.shortcuts)).wheels[0];
+  const entries = [wheel.slots[5], wheel.app_overrides[0].slots[2], wheel.app_overrides[1].slots[7]];
+  assert.deepEqual(entries.map(s => s.label), ["独立标签", "跳转", "跳转"]);
+  for (const s of entries) assert.deepEqual(s.action, {kind:"send_shortcut", keys:[0xa3,0xa0,0x39]});
+  const removed = removeShortcut(updated, a.id);
+  assert.deepEqual(removed.shortcuts, []);
+  assert.equal(references(removed, a.id).length, 0);
+  assert.deepEqual(removed.scenes[1].slots[2], slot(""));
+  assert.deepEqual(decode(encode(removed)), removed);
+  assert.equal(restoreStep(removed, updated, true), updated);
+});
+
+test("拒绝非法动作和悬空编号，不能借导入文件覆盖内置动作或指定插件", () => {
+  const item = { id:"user-shortcut", name:"原名", keys:"Ctrl+Tab" };
+  const data = saveShortcut(starting, item, 6);
+  for (const shortcuts of [
+    [], null, [null], [item, item], [{...item, id:"copy"}], [{...item, name:""}],
+    [{...item, name:"长".repeat(13)}], [{...item, keys:"Ctrl+Ctrl+Tab"}],
+    [{...item, keys:[0xa2,0x09]}], [{...item, keys:"Unknown"}],
+  ]) {
+    assert.throws(() => decode(encode({...data, shortcuts})));
+    assert.throws(() => wheelDraft(data.scenes, shortcuts));
+  }
+  const extra = [{...item, verb:"file-menu", group:"EaClip", action:{kind:"plugin"}}];
+  assert.deepEqual(decode(encode({...data, shortcuts:extra})), data);
+  const exported = JSON.parse(wheelDraft(data.scenes, extra)).wheels[0];
+  assert.deepEqual(exported.app_overrides[0].slots[6].action, {kind:"send_shortcut", keys:[0xa2,0x09]});
 });

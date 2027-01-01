@@ -1,10 +1,11 @@
+import { asAction, readShortcuts, type UserShortcut } from "./userShortcuts";
 import type { GlyphName } from "./Glyph";
 
 export type Action = {
   id: string;
   name: string;
   icon: GlyphName;
-  group: "浏览器" | "编辑" | "EaClip";
+  group: "浏览器" | "编辑" | "EaClip" | "自定义";
   keys?: string;
   verb?: string;
 };
@@ -43,7 +44,10 @@ export const library = [
   plugin("search-clipboard", "搜索剪贴板", "search"),
   plugin("clip-show", "打开剪贴板", "paste"),
 ];
-export const findAction = (id: string) => library.find(item => item.id === id);
+export function findAction(id: string, shortcuts: UserShortcut[] = []): Action | undefined {
+  const custom = shortcuts.find(item => item.id === id);
+  return custom ? asAction(custom) : library.find(item => item.id === id);
+}
 export const directions = ["上", "右上", "右", "右下", "下", "左下", "左", "左上"];
 export type Slot = { id: string; label: string };
 export type Scene = { id: string; name: string; process: string; slots: Slot[] };
@@ -120,12 +124,12 @@ function readLook(source: Partial<Look> = {}): Look {
   return look;
 }
 
-export type Studio = { scenes: Scene[]; look: Look; looks: SavedLook[]; current: string };
-export const starting: Studio = { scenes: initialScenes, look: defaults, looks: [], current: "chrome" };
+export type Studio = { scenes: Scene[]; shortcuts: UserShortcut[]; look: Look; looks: SavedLook[]; current: string };
+export const starting: Studio = { scenes: initialScenes, shortcuts: [], look: defaults, looks: [], current: "chrome" };
 // 外观操作共用同一个不可变场景数组。切换应用后撤销或重做外观，仍停在当前应用。
 // 在其他页打开调节面板时，避免继续撤销看不见的轮盘编辑。
 export function restoreStep(current: Studio, entry: Studio, editingWheel: boolean): Studio | null {
-  if (entry.scenes === current.scenes) return { ...entry, current: current.current };
+  if (entry.scenes === current.scenes && entry.shortcuts === current.shortcuts) return { ...entry, current: current.current };
   return editingWheel ? entry : null;
 }
 
@@ -136,6 +140,7 @@ export function decode(text: string): Studio {
   if (raw?.format !== "reflex.design/1" || !Array.isArray(raw.scenes) || !raw.scenes.length || raw.scenes.length > 33) {
     throw new Error("请选择从本页导出的界面方案。");
   }
+  const shortcuts = readShortcuts(raw.shortcuts);
   const ids = new Set<string>();
   const processes = new Set<string>();
   const scenes = raw.scenes.map((item: Scene) => {
@@ -148,10 +153,11 @@ export function decode(text: string): Studio {
     ids.add(item.id);
     processes.add(item.process.toLowerCase());
     const slots = item.slots.map((s: Slot) => {
-      if (!s || (s.id !== "" && !findAction(s.id)) || typeof s.label !== "string" || s.label.length > 12 || /[\p{Cc}\p{Cs}]/u.test(s.label)) {
+      const action = findAction(s?.id, shortcuts);
+      if (!s || (s.id !== "" && !action) || typeof s.label !== "string" || s.label.length > 12 || /[\p{Cc}\p{Cs}]/u.test(s.label)) {
         throw new Error("轮盘中包含未知动作或标签过长。");
       }
-      return s.id && s.label.trim() ? { id: s.id, label: s.label } : slot(s.id);
+      return action ? { id: action.id, label: s.label.trim() ? s.label : action.name } : slot("");
     });
     return { id: item.id, name: item.name.trim(), process: item.process, slots };
   });
@@ -166,7 +172,7 @@ export function decode(text: string): Studio {
       if (looks.length === maxLooks) break;
     }
   }
-  return { scenes, current: raw.current, look: readLook(raw.look ?? {}), looks };
+  return { scenes, shortcuts, current: raw.current, look: readLook(raw.look ?? {}), looks };
 }
 
 export const validProcess = (name: string) => name === name.trim() && name.length <= 126

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Glyph, type GlyphName } from "./Glyph";
 import { Icon, PreviewContext } from "./ui";
+import { ShortcutDialog } from "./ShortcutDialog";
+import type { ShortcutEdit } from "./userShortcuts";
 import { WheelStudio, SceneIcon } from "./WheelStudio";
 import { useColumns, WidthField } from "./Columns";
 import { AppearancePanel } from "./AppearancePanel";
@@ -14,6 +16,7 @@ import { readPreview } from "./readPreview";
 import type { Preview } from "./data";
 import "./workbench.css";
 import "./appearance.css";
+import "./shortcut.css";
 
 const nav = [
   ["wheel", "轮盘配置", "wheel"],
@@ -22,7 +25,7 @@ const nav = [
   ["blacklist", "应用黑名单", "shield"],
 ] as const;
 type Page = typeof nav[number][0];
-type Panel = "look" | "files" | "new" | "edit" | null;
+type Panel = "look" | "files" | "new" | "edit" | ShortcutEdit | null;
 function currentPage(): Page {
   const page = new URLSearchParams(location.search).get("page");
   return nav.find(([id]) => id === page)?.[0] ?? "wheel";
@@ -50,7 +53,7 @@ export function Workbench({ initial }: { initial: Preview }) {
   const [future, setFuture] = useState<Studio[]>([]);
   const timer = useRef(0);
   const coalesce = useRef({ key: "", at: 0 });
-  const { scenes, look } = data;
+  const { scenes, look, shortcuts = [] } = data;
   const scene = scenes.find(s => s.id === data.current)!;
   const wheel = page === "wheel";
   // 对比只影响渲染，不进入当前方案、浏览器存储和撤销记录。
@@ -123,6 +126,7 @@ export function Workbench({ initial }: { initial: Preview }) {
   }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (panel && typeof panel === "object") return;
       const undo = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z";
       if ((comparing || columns.dragging) && (e.key === "Escape" || undo)) {
         e.preventDefault(); compare(null); columns.cancel(); return;
@@ -199,7 +203,7 @@ export function Workbench({ initial }: { initial: Preview }) {
         </header>
         <div className="studio-body">
           {wheel && <WheelStudio divider={columns.divider(columns.panel)} scene={scene} key={scene.id} look={display} edit={changeScene} trial={trial} onTrial={test}
-            notify={notify} openScene={() => open("edit")}/>}
+            shortcuts={shortcuts} openShortcut={open} notify={notify} openScene={() => open("edit")}/>}
           {page === "gesture" && <GestureLab/>}
           {page === "triggers" && <TriggerPage key={source} initialView="list"/>}
           {page === "blacklist" && <ExcludedApplications/>}
@@ -231,15 +235,17 @@ export function Workbench({ initial }: { initial: Preview }) {
         <label className="option"><input type="checkbox" checked={look.labels} onChange={e => update({...data,look:{...look,labels:e.target.checked}})} />显示动作名称</label>
         <button className="outline control" onClick={() => update({...data,look:defaults})}><Glyph name="reset" size={16}/>还原界面默认值</button>
       </AppearancePanel>}
-      {panel && panel !== "look" && <div className="modal-backdrop" onMouseDown={e => {if(e.target===e.currentTarget) open(null);}}>
+      {panel && typeof panel === "object" && <ShortcutDialog studio={{ ...data, shortcuts }} edit={panel} close={() => open(null)}
+        finish={(next, message) => { update(next); open(null); notify(message); }}/>}
+      {panel && typeof panel === "string" && panel !== "look" && <div className="modal-backdrop" onMouseDown={e => {if(e.target===e.currentTarget) open(null);}}>
         <section role="dialog" aria-modal="true" aria-label={panel === "files" ? "导入与导出" : "应用场景"} className="studio-dialog">
           <div className="row-title"><h2>{panel === "files" ? "导入与导出" : panel === "new" ? "新建应用场景" : "编辑场景"}</h2>{iconButton("x", "关闭", () => open(null))}</div>
           {panel === "files" ? <div className="file-options">
             <button onClick={() => { download("reflex-design.json",encode(data)); open(null); }}>
-              <Glyph name="download" size={20}/><div><b>导出网页方案</b><small>包含所有场景、动作布局和已存外观，可重新导入。</small></div></button>
-            <label><Glyph name="upload" size={20}/><div><b>导入网页方案</b><small>替换浏览器中的场景及外观方案，可撤销。</small></div>
+              <Glyph name="download" size={20}/><div><b>导出网页方案</b><small>包含应用场景、自定义快捷键和已存外观，可重新导入。</small></div></button>
+            <label><Glyph name="upload" size={20}/><div><b>导入网页方案</b><small>替换浏览器中的场景、快捷键及外观方案，可撤销。</small></div>
               <input type="file" hidden accept=".json" onChange={e => {void importFile(e.target.files?.[0]); e.target.value = "";}}/></label>
-            <button onClick={() => {try { download("wheels.draft.json", wheelDraft(scenes)); open(null); }
+            <button onClick={() => {try { download("wheels.draft.json", wheelDraft(scenes, shortcuts)); open(null); }
               catch (err) {notify(err instanceof Error ? err.message : "导出失败");}}}>
               <Glyph name="wheel" size={20}/><div><b>导出桌面轮盘草案</b><small>仅含布局和动作，不会写入桌面配置或设置快捷键。</small></div></button>
           </div> : <SceneForm scene={panel === "new" ? undefined : scene} scenes={scenes} done={item => {

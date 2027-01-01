@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent, type PointerEvent, type ReactNode } from "react";
+import { asAction, type ShortcutEdit, type UserShortcut } from "./userShortcuts";
 import { Glyph } from "./Glyph";
 import { directions, directionAt, library, findAction, slot, type Action, type Look, type Scene, type Slot } from "./wheelModel";
 
@@ -37,6 +38,8 @@ function sectorPath(index: number, inner: number, gap: number) {
 const media = "application/x-reflex-action";
 type Props = {
   scene: Scene;
+  shortcuts: UserShortcut[];
+  openShortcut: (target: ShortcutEdit) => void;
   divider: ReactNode;
   look: Look;
   trial: boolean;
@@ -46,7 +49,7 @@ type Props = {
   notify: (status: string) => void;
 };
 
-export function WheelStudio({ scene, divider, look, trial, onTrial, edit, openScene, notify }: Props) {
+export function WheelStudio({ scene, shortcuts, openShortcut, divider, look, trial, onTrial, edit, openScene, notify }: Props) {
   const [selected, select] = useState(0);
   const [group, setGroup] = useState<"全部" | Action["group"]>("全部");
   const [query, search] = useState("");
@@ -57,10 +60,20 @@ export function WheelStudio({ scene, divider, look, trial, onTrial, edit, openSc
   const [zoom, setZoom] = useState(100);
   const svg = useRef<SVGSVGElement>(null);
   const activePointer = useRef<number | null>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const previousCount = useRef(shortcuts.length);
+  useEffect(() => {
+    if (shortcuts.length > previousCount.current) {
+      setGroup("全部"); search("");
+      if (list.current) list.current.scrollTop = 0;
+    } else if (!shortcuts.length && group === "自定义") setGroup("全部");
+    previousCount.current = shortcuts.length;
+  }, [shortcuts.length, group]);
   const current = scene.slots[selected];
-  const action = findAction(current.id);
-  const items = library.filter(item => (group === "全部" || group === item.group)
-    && [item.name, item.keys, item.group, item.verb].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  const action = findAction(current.id, shortcuts);
+  const needle = query.trim().toLowerCase().replace(/\s*\+\s*/g, "+");
+  const items = [...shortcuts.map(asAction), ...library].filter(item => (group === "全部" || group === item.group)
+    && [item.name, item.keys, item.group, item.verb].join(" ").toLowerCase().includes(needle));
   const scale = look.size * zoom / 10000;
   const size = `min(100cqmin, ${scale * 92}cqmin, ${scale * 520}px)`;
   const radius = look.hub * 2.36;
@@ -89,7 +102,7 @@ export function WheelStudio({ scene, divider, look, trial, onTrial, edit, openSc
   }
   function assign(item: Action, index = selected) {
     if (scene.slots[index].id === item.id) return;
-    replace(slot(item.id), index);
+    replace({ id: item.id, label: item.name }, index);
     notify(directions[index] + " · 已设置为" + item.name);
   }
   function pointAt(x: number, y: number) {
@@ -102,7 +115,7 @@ export function WheelStudio({ scene, divider, look, trial, onTrial, edit, openSc
   }
   function finishTrial(i: number) {
     const item = scene.slots[i];
-    setResult(!item ? "已取消" : directions[i] + " · " + (item.id ? item.label || findAction(item.id)?.name : "未设置动作"));
+    setResult(!item ? "已取消" : directions[i] + " · " + (item.id ? item.label || findAction(item.id, shortcuts)?.name : "未设置动作"));
     setAim(-1);
   }
   function begin(e: PointerEvent<SVGSVGElement>) {
@@ -118,7 +131,7 @@ export function WheelStudio({ scene, divider, look, trial, onTrial, edit, openSc
   function drop(e: DragEvent) {
     e.preventDefault();
     const index = pointAt(e.clientX, e.clientY);
-    const item = findAction(e.dataTransfer.getData(media));
+    const item = findAction(e.dataTransfer.getData(media), shortcuts);
     if (index >= 0 && item && !trial) assign(item, index);
     resetDrag();
   }
@@ -160,7 +173,7 @@ export function WheelStudio({ scene, divider, look, trial, onTrial, edit, openSc
           >
             <circle cx="250" cy="250" r="241" className="wheel-base" />
             {scene.slots.map((item,i) => {
-              const a = findAction(item.id);
+              const a = findAction(item.id, shortcuts);
               const label = item.label.trim() || a?.name || "添加动作";
               const [x,y] = xy(i * 45, labelRadius);
               return <g key={i} className={"slice" + (active === i ? " chosen" : "") + (!a ? " empty" : "")}
@@ -215,32 +228,45 @@ export function WheelStudio({ scene, divider, look, trial, onTrial, edit, openSc
             <label className="label-field">
               <input aria-label="轮盘显示名称" maxLength={12} placeholder={action.name} value={current.label}
                 onChange={e => replace({ ...current, label: e.currentTarget.value })}
-                onBlur={() => { if (!current.label.trim()) replace(slot(current.id)); }} />
+                onBlur={() => { if (!current.label.trim()) replace({ ...current, label: action.name }); }} />
               <Glyph name="pencil" size={13}/>
             </label>
-            <small>{action.keys ? "快捷键" : "EaClip"}<span>{action.keys || action.name}</span></small>
+            <small>{action.keys ? "快捷键" : "EaClip"}<span title={action.keys || action.name}>{action.keys || action.name}</span></small>
           </div>
         </div> : <div className="empty-position">从下方选择动作，填入此位置</div>}
       </div>
       <div className="library-tools">
-        <div className="row-title"><h2>动作库</h2><span className="small-count">{items.length}</span></div>
+        <div className="row-title"><h2>动作库</h2><span className="small-count">{items.length}</span>
+          <button className="new-shortcut" onClick={() => openShortcut({ index: selected })}>
+            <Glyph name="plus" size={15}/>新建快捷键
+          </button>
+        </div>
         <div className="searchbox"><Glyph name="search" size={17}/>
           <input type="search" placeholder="搜索动作或快捷键" aria-label="搜索动作或快捷键"
             value={query} onChange={e => search(e.target.value)}/>
         </div>
-        <div className="filters">{(["全部","浏览器","编辑","EaClip"] as const).map(category =>
-          <button key={category} aria-pressed={category === group} onClick={() => setGroup(category)}>{category}</button>)}</div>
+        <div className={"filters" + (shortcuts.length ? " with-custom" : "")}>
+          {(["全部","浏览器","编辑","EaClip","自定义"] as const).map(category =>
+            (category !== "自定义" || shortcuts.length > 0) && <button key={category} aria-pressed={category === group}
+              onClick={() => setGroup(category)}>{category}</button>)}
+        </div>
       </div>
-      <div className="library-list">
-        {items.map(item => <button key={item.id} className="library-row" draggable
-          title={"放到" + directions[selected] + "方，或拖到其他位置"}
-          aria-pressed={current.id === item.id}
-          onDragStart={e => {e.dataTransfer.setData(media,item.id); e.dataTransfer.effectAllowed = "copy";}}
-          onDragEnd={resetDrag}
-          onClick={() => assign(item)}>
-          <Glyph name={item.icon} size={18}/><span>{item.name}</span>
-          {current.id === item.id ? <Glyph name="check" size={17}/> : <small>{item.keys ?? "EaClip"}</small>}
-        </button>)}
+      <div className="library-list" ref={list}>
+        {items.map(item => <div key={item.id} className="action-entry">
+          <button className="library-row" draggable
+            title={item.name + " · " + (item.keys || "EaClip") + "，放到" + directions[selected] + "方，或拖到其他位置"}
+            aria-pressed={current.id === item.id}
+            onDragStart={e => {e.dataTransfer.setData(media,item.id); e.dataTransfer.effectAllowed = "copy";}}
+            onDragEnd={resetDrag}
+            onClick={() => assign(item)}>
+            <Glyph name={item.icon} size={18}/><span>{item.name}</span>
+            {current.id === item.id ? <Glyph name="check" size={17}/> : <small>{item.keys ?? "EaClip"}</small>}
+          </button>
+          {item.group === "自定义" && <button className="tool edit-shortcut" aria-label={"编辑快捷键「" + item.name + "」"}
+            title="编辑快捷键" onClick={() => openShortcut({ index: selected, existing: shortcuts.find(s => s.id === item.id) })}>
+            <Glyph name="pencil" size={15}/>
+          </button>}
+        </div>)}
         {!items.length && <div className="library-empty">没有匹配的动作
           <button onClick={() => {search("");setGroup("全部");}}>清除筛选</button></div>}
       </div>
