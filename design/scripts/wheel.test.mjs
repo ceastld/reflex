@@ -12,7 +12,7 @@ const server = await createServer({
   appType: "custom",
 });
 after(() => server.close());
-const { starting, defaults, encode, decode, readStudio, directions, directionAt, slot } =
+const { starting, defaults, encode, decode, readStudio, columnLayout, directions, directionAt, slot } =
   await server.ssrLoadModule("/src/wheelModel.ts");
 const { wheelDraft } = await server.ssrLoadModule("/src/wheelExport.ts");
 
@@ -39,7 +39,7 @@ test("保存后重载保留当前场景、空位、标签与外观，存储损�
   edited.current = "explorer";
   edited.scenes[2].slots[0] = slot("");
   edited.scenes[2].slots[5] = { id: "delete", label: "退一格" };
-  Object.assign(edited.look, { dark: true, accent: 2, size: 120, labels: false });
+  Object.assign(edited.look, { dark: true, accent: 2, size: 120, labels: false, railWidth: 235, panelWidth: 376 });
   stored = encode(edited);
   assert.equal(JSON.parse(stored).format, "reflex.design/1");
   assert.deepEqual(readStudio(), edited);
@@ -47,6 +47,64 @@ test("保存后重载保留当前场景、空位、标签与外观，存储损�
   assert.deepEqual(readStudio(), starting);
   storage.getItem = () => { throw new Error("浏览器禁用本地保存"); };
   assert.deepEqual(readStudio(), starting);
+});
+
+test("界面方案保留左右栏自适应和自定义宽度，桌面轮盘草案不含栏宽", () => {
+  assert.equal(defaults.railWidth, 0);
+  assert.equal(defaults.panelWidth, 0);
+  for (const [railWidth, panelWidth] of [[0, 0], [180, 450], [300, 270], [231, 361]]) {
+    const look = { ...defaults, railWidth, panelWidth };
+    const text = encode({ ...starting, look });
+    const saved = JSON.parse(text);
+    assert.equal(saved.format, "reflex.design/1");
+    assert.deepEqual(saved.look, look);
+    const imported = decode(text);
+    assert.deepEqual(imported.look, look);
+    const draft = wheelDraft(imported.scenes);
+    assert.doesNotMatch(draft, /"(railWidth|panelWidth)"\s*:/);
+    assert.equal(draft, wheelDraft(starting.scenes));
+  }
+});
+
+test("旧版方案缺少栏宽时自动适应，单侧栏宽无效时只回退该侧", () => {
+  const legacy = JSON.parse(encode(starting));
+  delete legacy.look.railWidth;
+  delete legacy.look.panelWidth;
+  legacy.look.size = 110;
+  legacy.current = "explorer";
+  assert.deepEqual(decode(JSON.stringify(legacy)), {
+    ...starting, current: "explorer", look: { ...defaults, size: 110, railWidth: 0, panelWidth: 0 },
+  });
+
+  const valid = { ...defaults, size: 110, railWidth: 240, panelWidth: 360 };
+  for (const [key, min, max] of [["railWidth", 180, 300], ["panelWidth", 270, 450]]) {
+    for (const value of [undefined, null, -1, min - 1, max + 1, min + 0.5, String(min)]) {
+      const text = encode({ ...starting, look: { ...valid, [key]: value } });
+      assert.deepEqual(decode(text).look, { ...valid, [key]: 0 }, key + " = " + value);
+    }
+  }
+});
+
+test("自动栏宽随窗口变化，窄屏隐藏分隔条并保留原先的偏好", () => {
+  function widths(viewport, look = defaults) {
+    const { rail, panel } = columnLayout(viewport, look);
+    return [rail?.width ?? 0, panel?.width ?? 0];
+  }
+  assert.deepEqual(widths(1280), [214, 307]);
+  assert.deepEqual(widths(1170), [182, 288]);
+  assert.deepEqual(widths(976), [0, 278]);
+  assert.deepEqual(widths(700), [0, 0]);
+  const look = Object.freeze({ ...defaults, railWidth: 300, panelWidth: 450 });
+  assert.deepEqual(widths(977, look), [300, 277]);
+  assert.deepEqual(widths(701, look), [0, 301]);
+  assert.deepEqual(widths(390, look), [0, 0]);
+  assert.deepEqual(widths(1440, look), [300, 450]);
+  for (let viewport = 701; viewport <= 1920; viewport++) {
+    const { rail, panel } = columnLayout(viewport, look);
+    assert.ok(panel.width >= panel.min && panel.width <= panel.max);
+    if (rail) assert.ok(rail.width >= rail.min && rail.width <= rail.max);
+    assert.ok(viewport - (rail?.width ?? 0) - panel.width >= 400);
+  }
 });
 
 test("非法场景和未知动作拒绝导入，越界的外观设置逐项回退", () => {

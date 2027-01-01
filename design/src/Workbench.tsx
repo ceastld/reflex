@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Glyph, type GlyphName } from "./Glyph";
 import { Icon, PreviewContext } from "./ui";
 import { WheelStudio, SceneIcon } from "./WheelStudio";
+import { useColumns, WidthField } from "./Columns";
 import { GestureLab } from "./GestureLab";
 import { TriggerPage } from "./TriggerPage";
 import { ExcludedApplications } from "./ExcludedApplications";
@@ -49,10 +50,14 @@ export function Workbench({ initial }: { initial: Preview }) {
   const { scenes, look } = data;
   const scene = scenes.find(s => s.id === data.current)!;
   const wheel = page === "wheel";
+  const columns = useColumns(look, wheel && !trial && (!panel || panel === "look"),
+    (next, group) => update({...data, look:next}, group));
   const palette = look.dark ? initial.tokens.dark : initial.tokens.light;
   const accent = accents[look.accent][look.dark ? 2 : 1];
   const vars = Object.fromEntries(Object.entries(palette).map(([key, value]) => ["--" + key, value]));
   const style = {
+    "--rail": wheel && columns.rail ? columns.rail.width + "px" : undefined,
+    "--panel": wheel && columns.panel ? columns.panel.width + "px" : undefined,
     ...vars, "--ACCENT": accent, "--density": look.density / 100,
     "--ACCENT_BG": "color-mix(in srgb, var(--ACCENT) 10%, var(--INSPECTOR))",
     "--SELECTED": "var(--ACCENT_BG)",
@@ -109,6 +114,9 @@ export function Workbench({ initial }: { initial: Preview }) {
   }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (columns.dragging && (e.key === "Escape" || (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z")) {
+        e.preventDefault(); columns.cancel(); return;
+      }
       if (e.key === "Escape") { menu(false); open(null); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && wheel && !trial && (!panel || panel === "look")
         && !(e.target instanceof HTMLElement && e.target.matches("input,textarea,select,[contenteditable]"))) {
@@ -138,7 +146,7 @@ export function Workbench({ initial }: { initial: Preview }) {
   return <PreviewContext.Provider value={preview}>
     <div className={"studio" + (look.dark ? " is-dark" : "") + (mobileNav ? " nav-open" : "")} style={style}>
       {mobileNav && <button className="nav-scrim" aria-label="收起导航" onClick={() => menu(false)}/>}
-      <aside className="rail">
+      <aside className="rail" id="scene-rail">
         <div className="brand"><span><Icon path="icons/logo.svg" size={23} color="#fff"/></span>Reflex<small>网页预览</small></div>
         <nav className="rail-group" aria-label="工作区">
           {nav.map(([id,label,icon]) => <button key={id} aria-current={page === id ? "page" : undefined} onClick={() => go(id)}>
@@ -157,6 +165,7 @@ export function Workbench({ initial }: { initial: Preview }) {
             <Glyph name={look.dark ? "sun" : "moon"}/>{look.dark ? "浅色模式" : "深色模式"}</button>
         </div>
       </aside>
+      {columns.divider(columns.rail)}
       <main className="studio-main">
         <header className="topline">
           <button className="tool nav-toggle" title="展开导航" onClick={() => menu(true)}><Glyph name="menu" size={21}/></button>
@@ -179,7 +188,7 @@ export function Workbench({ initial }: { initial: Preview }) {
           </div>
         </header>
         <div className="studio-body">
-          {wheel && <WheelStudio scene={scene} key={scene.id} look={look} edit={changeScene} trial={trial} onTrial={test}
+          {wheel && <WheelStudio divider={columns.divider(columns.panel)} scene={scene} key={scene.id} look={look} edit={changeScene} trial={trial} onTrial={test}
             notify={notify} openScene={() => open("edit")}/>}
           {page === "gesture" && <GestureLab/>}
           {page === "triggers" && <TriggerPage key={source} initialView="list"/>}
@@ -191,6 +200,17 @@ export function Workbench({ initial }: { initial: Preview }) {
         <h3>强调色</h3>
         <div className="swatches">{accents.map((a,i) => <button key={a[0]} onClick={() => update({...data,look:{...look,accent:i}})}
           aria-pressed={look.accent === i} aria-label={a[0]} style={{background:a[look.dark ? 2 : 1]}}>{look.accent === i && <Glyph name="check" size={16}/>}</button>)}</div>
+        {wheel && !trial && columns.panel && <div className="column-settings">
+          <div className="row-title">
+            <h3>栏宽 · 像素</h3>
+            <button disabled={!look.railWidth && !look.panelWidth}
+              onClick={() => update({...data,look:{...look,railWidth:0,panelWidth:0}})}>恢复自适应</button>
+          </div>
+          <div className="width-fields">
+            {[columns.rail, columns.panel].map(c => c && <WidthField key={c.key} column={c}
+              change={width => update({...data,look:{...look,[c.key]:width}})}/>)}
+          </div>
+        </div>}
         {sliders.map(([key,label,min,max,unit]) => <label className="adjust" key={key}>
           <span>{label}<output>{look[key]}{unit}</output></span>
           <input type="range" min={min} max={max} value={look[key]} onChange={e => update({...data,look:{...look,[key]:Number(e.target.value)}},key)} />

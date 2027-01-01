@@ -63,9 +63,31 @@ export const accents = [
   ["橙色", "#c45b1a", "#ffa364"], ["玫红", "#c94374", "#ff87ad"],
 ] as const;
 export const defaults = {
+  railWidth: 0, panelWidth: 0,
   dark: false, accent: 0, size: 100, gap: 5, hub: 37, label: 14, icon: 26, density: 100, labels: true,
 };
 export type Look = typeof defaults;
+// 0 表示跟随窗口。缩小窗口只限制当前显示宽度，不改写保存的偏好。
+export const columns = [
+  ["railWidth", "导航栏", 180, 300],
+  ["panelWidth", "动作栏", 270, 450],
+] as const;
+export type ColumnKey = typeof columns[number][0];
+export type Column = { key: ColumnKey; label: string; min: number; max: number; width: number };
+
+export function columnLayout(viewport: number, look: Look) {
+  function fit([key, label, min, limit]: typeof columns[number], auto: number, available: number): Column {
+    const max = Math.max(min, Math.min(limit, available));
+    return { key, label, min, max, width: Math.min(max, Math.max(min, look[key] || auto)) };
+  }
+  const canvas = 400;
+  const rail = viewport <= 976 ? null : fit(columns[0], viewport <= 1170 ? 182 : 214,
+    viewport - canvas - columns[1][2]);
+  const auto = viewport <= 976 ? 278 : viewport <= 1170 ? 288 : Math.max(294, Math.min(364, Math.round(viewport * .24)));
+  const panel = viewport <= 700 ? null : fit(columns[1], auto, viewport - (rail?.width ?? 0) - canvas);
+  return { rail, panel };
+}
+
 export const sliders = [
   ["size", "轮盘大小", 65, 120, "%"],
   ["hub", "中心半径", 28, 54, "%"],
@@ -105,7 +127,7 @@ export function decode(text: string): Studio {
   });
   if (!ids.has("general") || !ids.has(raw.current)) throw new Error("找不到通用轮盘或当前轮盘。");
   const look = { ...defaults };
-  for (const [key, , min, max] of sliders) {
+  for (const [key, , min, max] of [...sliders, ...columns]) {
     const v = raw.look?.[key];
     if (Number.isInteger(v) && v >= min && v <= max) look[key] = v;
   }

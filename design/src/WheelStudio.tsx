@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type PointerEvent, type ReactNode } from "react";
 import { Glyph } from "./Glyph";
 import { directions, directionAt, library, findAction, slot, type Action, type Look, type Scene, type Slot } from "./wheelModel";
 
@@ -37,6 +37,7 @@ function sectorPath(index: number, inner: number, gap: number) {
 const media = "application/x-reflex-action";
 type Props = {
   scene: Scene;
+  divider: ReactNode;
   look: Look;
   trial: boolean;
   onTrial: (trial: boolean) => void;
@@ -45,7 +46,7 @@ type Props = {
   notify: (status: string) => void;
 };
 
-export function WheelStudio({ scene, look, trial, onTrial, edit, openScene, notify }: Props) {
+export function WheelStudio({ scene, divider, look, trial, onTrial, edit, openScene, notify }: Props) {
   const [selected, select] = useState(0);
   const [group, setGroup] = useState<"全部" | Action["group"]>("全部");
   const [query, search] = useState("");
@@ -201,7 +202,8 @@ export function WheelStudio({ scene, look, trial, onTrial, edit, openScene, noti
         </>}
       </div>
     </div>
-    {!trial && <aside className="wheel-inspector">
+    {divider}
+    {!trial && <aside className="wheel-inspector" id="action-panel">
       <div className="position-editor">
         <div className="row-title"><h2>当前位置</h2>
           <span className="direction"><span style={{ transform: "rotate(" + selected * 45 + "deg)" }}>↑</span>{directions[selected]}方</span>
