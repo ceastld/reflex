@@ -1095,7 +1095,7 @@ fn resample(points: &[(i32, i32)]) -> Option<[(i64, i64); GESTURE_SHAPE_POINTS]>
     Some(output)
 }
 
-/// 完整轨迹未命中时的备选画法。一笔至多使用一种纠偏。
+/// 完整轨迹未命中时的一种复核方式。每次从原笔迹判断，不叠加修正。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GestureCorrection {
     Start(GestureShape),
@@ -1802,12 +1802,47 @@ impl GestureTrace {
         self.shape_with_correction().ok()?.1
     }
 
-    /// 试画时一次取得完整形状和备选画法，避免重复采样。
+    /// 取得完整形状和首选纠偏。需要依次复核所有候选时使用 [`Self::shape_with_retries`]。
     pub fn shape_with_correction(
         &self,
     ) -> Result<(GestureShape, Option<GestureCorrection>), GestureShapeError> {
         let full = self.shape()?;
         Ok((full, self.correction_for(&full, self.ending())))
+    }
+
+    /// 试画时取得整笔和按顺序复核的画法。每轮都要比较全部模板，
+    /// 仅在这一轮完全没有命中、待选或受限候选时才进入下一轮。
+    pub fn shape_with_retries(
+        &self,
+    ) -> Result<(GestureShape, impl Iterator<Item = GestureCorrection> + '_), GestureShapeError>
+    {
+        let (full, first) = self.shape_with_correction()?;
+        Ok((full, self.retries(first)))
+    }
+
+    pub(crate) fn retries(
+        &self,
+        first: Option<GestureCorrection>,
+    ) -> impl Iterator<Item = GestureCorrection> + '_ {
+        // 长边倾斜时，直角的首尾可能看起来像偏斜的尖角。先保留尖角的
+        // 全部结果，只有调用方继续取下一项时才从原始采样核实直角。
+        let corner = std::iter::once_with(move || {
+            let (GestureCorrection::OffCenter(full) | GestureCorrection::UnevenTip(full)) = first?
+            else {
+                return None;
+            };
+            // 很宽的 V 也可能有一个直角。若首尾在任一轴只相隔整幅的
+            // 六分之一以内，保留尖角的判断，不用近乎齐平的两端推断方向。
+            let (width, height) = self.dimensions();
+            if self.origin.0.abs_diff(self.tip.0) <= width / 6
+                || self.origin.1.abs_diff(self.tip.1) <= height / 6
+            {
+                return None;
+            }
+            self.corner_correction(&full, full.turn_profile().as_ref(), false, None)
+                .filter(|c| matches!(c, GestureCorrection::TiltedCorner { .. }))
+        });
+        first.into_iter().chain(corner.flatten())
     }
 
     /// 引擎已比较完整轨迹。纠偏不得把接近闭合的整笔拆成开口手势。

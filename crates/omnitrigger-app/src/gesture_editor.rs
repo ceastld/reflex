@@ -73,7 +73,7 @@ pub(crate) struct GestureDraft {
     pub(crate) ending: GestureEnding,
     review_deadline: Option<Instant>,
     /// 仅供试画未命中时复核，编辑和保存仍使用 shape。
-    pub(crate) correction: Option<GestureCorrection>,
+    pub(crate) corrections: Vec<GestureCorrection>,
     trace: Option<GestureTrace>,
     /// 相对绘制面板左上角的轨迹点；面板随布局移动或滚动时轨迹跟随。
     trail: Vec<Point<Pixels>>,
@@ -156,7 +156,7 @@ impl GestureDraft {
 
     fn clear_stroke(&mut self) {
         self.ending = GestureEnding::Normal;
-        self.correction = None;
+        self.corrections.clear();
         self.trail.clear();
         self.too_short = false;
     }
@@ -177,21 +177,23 @@ impl GestureDraft {
 
     fn finish_trace(&mut self, trace: GestureTrace, review: bool) {
         let result = if self.start == StrokeStart::Late {
-            trace.shape().map(|shape| (shape, None))
+            trace.shape()
         } else if !review || trace.started() {
-            trace.shape_with_correction()
+            trace.shape_with_retries().map(|(shape, retries)| {
+                self.corrections.extend(retries);
+                shape
+            })
         } else if let Some(shape) = trace.compact_candidate() {
             self.start = StrokeStart::CompactArc;
-            Ok((shape, None))
+            Ok(shape)
         } else {
             self.start = StrokeStart::TooSmall;
-            trace.shape().map(|shape| (shape, None))
+            trace.shape()
         };
         match result {
-            Ok((shape, correction)) => {
+            Ok(shape) => {
                 self.shape = Some(shape);
                 self.ending = trace.ending();
-                self.correction = correction;
             }
             Err(_) => self.too_short = true,
         }
@@ -589,6 +591,7 @@ mod tests {
     #[test]
     fn middle_and_left_reviews_keep_the_same_stroke_and_recognition_state() {
         let release = &[(0, 0), (8, 14), (16, 0), (16, 4)][..];
+        let tilted = &[(109, 8), (12, 39), (0, 0)];
         let hook = &[(0, 0), (10, 20), (20, 0), (20, 2), (22, 2), (22, 4)];
         let compact = &[
             (10, 4),
@@ -608,6 +611,8 @@ mod tests {
         middle.input_at(PadInput::Start(at((10, 20)), 1.), down);
         for (points, expected) in [
             (release, StrokeStart::Normal),
+            (tilted, StrokeStart::Normal),
+            (tilted, StrokeStart::Late),
             (hook, StrokeStart::Normal),
             (&[(0, 0), (16, 0)], StrokeStart::Normal),
             (compact, StrokeStart::CompactArc),
@@ -638,7 +643,10 @@ mod tests {
             assert_eq!(middle.shape, left.shape);
             assert_eq!(middle.start, left.start);
             assert_eq!(middle.ending, left.ending);
-            assert_eq!(middle.correction, left.correction);
+            assert_eq!(middle.corrections, left.corrections);
+            if points == tilted {
+                assert_eq!(middle.corrections.len(), if late { 0 } else { 2 });
+            }
             assert!(
                 middle.trail.is_empty() && !middle.is_drawing() && middle.review_deadline.is_none()
             );

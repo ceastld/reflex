@@ -19,7 +19,7 @@ struct Attempt {
     drawn: Option<GestureShape>,
     start: StrokeStart,
     ending: GestureEnding,
-    correction: Option<GestureCorrection>,
+    corrections: Vec<GestureCorrection>,
     outcome: Outcome,
     empty: bool,
 }
@@ -48,12 +48,13 @@ impl Baseline<'_> {
         let Some(drawn) = self.attempt.drawn else {
             return Vec::new();
         };
-        if self.attempt.start == StrokeStart::CompactArc {
-            // 新画法可能使原先唯一命中的小弧线产生歧义，不能直接合并同快捷键。
+        if self.attempt.start == StrokeStart::CompactArc || self.attempt.corrections.len() > 1 {
+            // 新画法可能使小弧线产生歧义，也可能在更早一轮复核中命中，
+            // 两种情况都需要按同一组候选重新比较。
             return compare_stroke(
                 || current.iter().copied().chain([(id, template)]),
                 &drawn,
-                None,
+                &self.attempt.corrections,
                 self.attempt.start,
                 self.attempt.ending,
             )
@@ -64,7 +65,11 @@ impl Baseline<'_> {
             if score >= GESTURE_ACCEPT {
                 return vec![(id, score)];
             }
-            score = self.attempt.correction.map_or(0, |c| c.score(&template));
+            score = self
+                .attempt
+                .corrections
+                .first()
+                .map_or(0, |c| c.score(&template));
         }
         rank_scores(self.matches.iter().copied().chain([(id, score)]))
     }
@@ -88,7 +93,7 @@ impl Round {
                 .filter(|_| !empty || pad.start == StrokeStart::Normal),
             start: pad.start,
             ending: pad.ending,
-            correction: pad.correction,
+            corrections: pad.corrections.clone(),
             outcome,
             empty,
         });
@@ -181,7 +186,7 @@ impl Round {
             let (matches, corrected) = compare_stroke(
                 || current.iter().copied(),
                 drawn,
-                attempt.correction.as_ref(),
+                &attempt.corrections,
                 attempt.start,
                 attempt.ending,
             );
@@ -404,7 +409,7 @@ mod tests {
         let (matches, corrected) = compare_stroke(
             || current.iter().copied(),
             &drawn,
-            None,
+            &[],
             start,
             GestureEnding::Normal,
         );
@@ -414,7 +419,7 @@ mod tests {
         assert!(compare_stroke(
             || [(id, wide)].into_iter(),
             &drawn,
-            None,
+            &[],
             start,
             GestureEnding::Normal
         )
@@ -424,7 +429,7 @@ mod tests {
             drawn: Some(drawn),
             start,
             ending: GestureEnding::Normal,
-            correction: None,
+            corrections: Vec::new(),
             outcome: Outcome::Hit,
             empty: false,
         };
@@ -441,6 +446,51 @@ mod tests {
     }
 
     #[test]
+    fn adding_a_tip_template_takes_priority_over_a_previous_corner_retry() {
+        let back = GestureShape::from_polyline(&[(200, 100), (0, 100), (0, 0)]).unwrap();
+        let tip = GestureShape::from_polyline(&[(100, 0), (50, 100), (0, 0)]).unwrap();
+        for points in [
+            [(97, -31), (0, 0), (-12, -39)],
+            [(90, -26), (0, 0), (-13, -40)],
+        ] {
+            let mut trace = omnitrigger_core::GestureTrace::new(points[0]);
+            trace.push(points[1]);
+            trace.push(points[2]);
+            let (full, corrections) = trace.shape_with_retries().unwrap();
+            let attempt = Attempt {
+                drawn: Some(full),
+                start: StrokeStart::Normal,
+                ending: trace.ending(),
+                corrections: corrections.collect(),
+                outcome: Outcome::Hit,
+                empty: false,
+            };
+            assert_eq!(attempt.corrections.len(), 2);
+            for (original, extra, expected) in [
+                (back, tip, (8, GESTURE_ACCEPT)),
+                (tip, back, (7, GESTURE_ACCEPT)),
+                (back, full, (8, 1000)),
+            ] {
+                let current = [(7, original)];
+                let (matches, corrected) = compare_stroke(
+                    || current.iter().copied(),
+                    &full,
+                    &attempt.corrections,
+                    attempt.start,
+                    attempt.ending,
+                );
+                assert_eq!(matches, [(7, GESTURE_ACCEPT)]);
+                let baseline = Baseline {
+                    attempt: &attempt,
+                    matches,
+                    corrected,
+                };
+                assert_eq!(baseline.with_extra(8, extra, &current), [expected]);
+            }
+        }
+    }
+
+    #[test]
     fn incremental_replay_matches_a_fresh_comparison_including_corrections() {
         let v = GestureShape::from_polyline(&[(0, 0), (8, 14), (16, 0)]).unwrap();
         let full = GestureShape::from_polyline(&[(0, 0), (8, 14), (16, 0), (16, 4)]).unwrap();
@@ -449,7 +499,7 @@ mod tests {
             drawn: Some(full),
             start: StrokeStart::Normal,
             ending: GestureEnding::Normal,
-            correction: Some(GestureCorrection::Release(v)),
+            corrections: vec![GestureCorrection::Release(v)],
             outcome: Outcome::Hit,
             empty: false,
         };
@@ -457,7 +507,7 @@ mod tests {
             let (matches, corrected) = compare_stroke(
                 || [(7, original)].into_iter(),
                 &full,
-                attempt.correction.as_ref(),
+                &attempt.corrections,
                 attempt.start,
                 attempt.ending,
             );
@@ -470,7 +520,7 @@ mod tests {
                 let (expected, _) = compare_stroke(
                     || [(7, original), (8, extra)].into_iter(),
                     &full,
-                    attempt.correction.as_ref(),
+                    &attempt.corrections,
                     attempt.start,
                     attempt.ending,
                 );

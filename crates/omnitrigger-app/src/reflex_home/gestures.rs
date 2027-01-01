@@ -256,7 +256,7 @@ fn rank_scores(scores: impl Iterator<Item = (u64, u16)>) -> Vec<(u64, u16)> {
 fn compare_stroke<I: Iterator<Item = (u64, GestureShape)>>(
     candidates: impl Fn() -> I,
     drawn: &GestureShape,
-    correction: Option<&GestureCorrection>,
+    corrections: &[GestureCorrection],
     start: StrokeStart,
     ending: GestureEnding,
 ) -> (Vec<(u64, u16)>, bool) {
@@ -282,13 +282,16 @@ fn compare_stroke<I: Iterator<Item = (u64, GestureShape)>>(
         }
         return (full, false);
     }
-    let Some(correction) = correction.filter(|_| full.is_empty()) else {
+    if !full.is_empty() {
         return (full, false);
-    };
-    (
-        rank_by(candidates(), |template| correction.score(template)),
-        true,
-    )
+    }
+    for correction in corrections {
+        let matches = rank_by(candidates(), |template| correction.score(template));
+        if !matches.is_empty() {
+            return (matches, true);
+        }
+    }
+    (full, !corrections.is_empty())
 }
 
 impl Workspace {
@@ -398,7 +401,7 @@ impl Workspace {
                 )
             },
             drawn,
-            pad.correction.as_ref(),
+            &pad.corrections,
             pad.start,
             pad.ending,
         )
@@ -461,13 +464,16 @@ impl Workspace {
             Some(round) => format!("{} · {result}", round.outcome(matches, binding).label()),
             None => result,
         };
-        let correction = pad.correction.as_ref().filter(|_| {
-            matches
-                .first()
-                .and_then(|&(id, _)| binding(id))
-                .and_then(shape)
-                .is_some_and(|template| pad.ending.score(&template, drawn) < GESTURE_ACCEPT)
-        });
+        let correction = matches
+            .first()
+            .and_then(|&(id, _)| binding(id))
+            .and_then(shape)
+            .filter(|template| pad.ending.score(template, drawn) < GESTURE_ACCEPT)
+            .and_then(|template| {
+                pad.corrections
+                    .iter()
+                    .find(|c| c.score(&template) >= GESTURE_ACCEPT)
+            });
         Feedback::plain(match correction {
             Some(GestureCorrection::Start(_)) => format!("{result}（已忽略起笔偏移）"),
             Some(GestureCorrection::Release(_)) => format!("{result}（已忽略松手偏移）"),

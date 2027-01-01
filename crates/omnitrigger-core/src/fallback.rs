@@ -27,8 +27,8 @@ impl TriggerSpec {
         )
     }
 
-    /// 监听还要保留同一按钮上不同形状的专属规则。它们仅在完整笔迹命中时
-    /// 阻止把松手偏移解释成旧动作，不影响该按钮上其他手势的正常使用。
+    /// 监听还要保留同一按钮上不同形状的专属规则。它们仅在整笔或更早一轮
+    /// 纠偏能命中时阻止后续回退，不影响该按钮上其他手势的正常使用。
     pub fn guards_fallback(&self, fallback: &Self) -> bool {
         if self.scope_priority() <= fallback.scope_priority()
             || self.held.len() != fallback.held.len()

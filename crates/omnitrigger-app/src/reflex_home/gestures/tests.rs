@@ -402,7 +402,7 @@ fn isolated_gesture_review() {
                     let start = PadInput::Start(point(px(0.), px(0.)), 1.);
                     let end = PadInput::End(Some((point(px(100.), px(0.)), 1.)));
                     v.review_gesture_input(start, cx);
-                    assert!(v.home.practice.as_ref().unwrap().pad.correction.is_none());
+                    assert!(v.home.practice.as_ref().unwrap().pad.corrections.is_empty());
                     assert!(v.replacement_stroke().is_none());
                     v.review_gesture_input(PadInput::Move(point(px(50.), px(100.)), 1.), cx);
                     v.review_gesture_input(end, cx);
@@ -613,11 +613,11 @@ fn isolated_gesture_review() {
                     }
                     check_round(v, copy, 5, 6);
                     let pad = &v.home.practice.as_ref().unwrap().pad;
-                    let Some(GestureCorrection::Smoothed(filtered)) = pad.correction else {
+                    let [GestureCorrection::Smoothed(filtered)] = pad.corrections.as_slice() else {
                         panic!("试画未保留降噪结果");
                     };
                     let raw = pad.shape.unwrap();
-                    assert_ne!(raw, filtered);
+                    assert_ne!(raw, *filtered);
                     v.set_practice_target(None, cx);
                     assert_eq!(v.replacement_stroke(), Some(raw));
                     assert!(v.practice_suggestion().is_none());
@@ -1008,7 +1008,7 @@ fn check_round(v: &Workspace, target: u64, hits: u32, total: u32) {
     assert_eq!(round.target.spec.id, target);
     assert_eq!((round.hits, round.total), (hits, total));
     if total == 0 {
-        assert!(practice.pad.shape.is_none() && practice.pad.correction.is_none());
+        assert!(practice.pad.shape.is_none() && practice.pad.corrections.is_empty());
         assert!(v.practice_matches().is_empty());
     }
 }
@@ -1052,14 +1052,24 @@ fn check_short_turns(v: &mut Workspace, paste: u64, back: u64, cx: &mut Context<
 
 fn check_tilted_corner(v: &mut Workspace, back: u64, cx: &mut Context<Workspace>) {
     v.set_practice_target(Some(back), cx);
-    for route in [[[107, 15], [10, 39], [0, 0]], [[40, 51], [0, 40], [11, 0]]] {
+    for route in [
+        [[107, 15], [10, 39], [0, 0]],
+        [[40, 51], [0, 40], [11, 0]],
+        [[110, 9], [10, 39], [0, 0]],
+        [[98, 11], [13, 39], [0, 0]],
+    ] {
         draw_review_stroke(v, &route, cx);
         assert_eq!(v.practice_matches(), [(back, GESTURE_ACCEPT)]);
         check_round_feedback(v, "已识别倾斜的直角");
         assert!(v.practice_suggestion().is_none());
     }
-    check_round(v, back, 2, 2);
+    check_round(v, back, 4, 4);
     v.set_practice_target(None, cx);
+    let route = [[109, 8], [12, 39], [0, 0]];
+    draw_review_stroke(v, &route, cx);
+    let full = GestureShape::from_polyline(&route.map(|[x, y]| (x, y))).unwrap();
+    assert_eq!(v.practice_matches(), [(back, GESTURE_ACCEPT)]);
+    assert_eq!(v.replacement_stroke(), Some(full));
 }
 
 fn check_middle_strokes(v: &mut Workspace, paste: u64, cx: &mut Context<Workspace>) {
@@ -1345,7 +1355,7 @@ fn compact_arc_checks_all_close_shapes_in_any_order() {
         compare_stroke(
             candidates,
             &drawn,
-            None,
+            &[],
             StrokeStart::CompactArc,
             GestureEnding::Normal,
         )

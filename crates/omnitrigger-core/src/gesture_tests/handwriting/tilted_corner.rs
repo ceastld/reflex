@@ -2,6 +2,11 @@ use super::*;
 
 const LONG: [(i32, i32); 3] = [(97, -24), (0, 0), (-10, -39)];
 const EQUAL: [(i32, i32); 3] = [(40, 11), (0, 0), (11, -40)];
+// 第一笔也像偏斜的尖角，第二笔也像两边不等长的尖角。
+const OVERLAP: [[(i32, i32); 3]; 2] = [
+    [(97, -31), (0, 0), (-12, -39)],
+    [(90, -26), (0, 0), (-13, -40)],
+];
 
 fn packets(points: &[(i32, i32)]) -> GestureTrace {
     let mut trace = GestureTrace::new(points[0]);
@@ -9,6 +14,148 @@ fn packets(points: &[(i32, i32)]) -> GestureTrace {
         trace.push(point);
     }
     trace
+}
+
+#[test]
+fn a_missed_tip_retries_the_corner_but_never_displaces_a_tip_match() {
+    let [copy, paste, back] =
+        [COPY, PASTE, BACKSPACE].map(|p| GestureShape::from_polyline(p).unwrap());
+    let tip = paste.reversed();
+    for points in OVERLAP {
+        let trace = packets(&points);
+        let (full, first) = trace.shape_with_correction().unwrap();
+        let first = first.unwrap();
+        assert_eq!(first.score(&tip), GESTURE_ACCEPT);
+        assert_eq!(first.score(&back), 0);
+        let (original, mut retries) = trace.shape_with_retries().unwrap();
+        assert_eq!(original, full);
+        assert_eq!(retries.next(), Some(first));
+        let corner = retries.next().unwrap();
+        assert!(matches!(corner, GestureCorrection::TiltedCorner { .. }));
+        assert_eq!(corner.score(&back), GESTURE_ACCEPT);
+        assert_eq!(corner.score(&tip), 0);
+        assert_eq!(retries.next(), None);
+        assert!(
+            back.match_score(&full) < GESTURE_ACCEPT && tip.match_score(&full) < GESTURE_ACCEPT
+        );
+        check_release_packets(middle_engine([back, tip]), &points, &[2]);
+        check_release_packets(middle_engine([tip, back]), &points, &[1]);
+        check_release_packets(middle_engine([back, tip, full]), &points, &[3]);
+        check_release_packets(middle_engine([copy, paste, back]), &points, &[3]);
+        check_unavailable_corner(&points);
+    }
+}
+
+#[test]
+fn neither_a_choice_nor_a_blocked_tip_may_fall_through_to_backspace() {
+    let back = GestureShape::from_polyline(BACKSPACE).unwrap();
+    let tip = GestureShape::from_polyline(PASTE).unwrap().reversed();
+    let tall = GestureShape::from_polyline(&[(100, 0), (50, 140), (0, 0)]).unwrap();
+    let gesture = |id, shape| {
+        spec(
+            id,
+            &[],
+            Activation::Gesture {
+                button: MIDDLE,
+                shape,
+            },
+        )
+    };
+    let mut unavailable = gesture(3, tip);
+    unavailable.process_scope.allow.push("chrome".into());
+    let mut protected = Engine::new(vec![]).unwrap();
+    protected
+        .replace_with_fallback_policy(
+            vec![gesture(1, back), gesture(2, tip)],
+            ExcludedApplications::default(),
+            FallbackPolicy {
+                unavailable: vec![unavailable],
+                protected: [2].into(),
+            },
+        )
+        .unwrap();
+    protected.set_foreground_process(Some("chrome")).unwrap();
+    for points in OVERLAP {
+        let mut choice = middle_engine([back, tip, tall]);
+        for engine in [&mut choice, &mut protected] {
+            engine.pointer_moved(points[0], 0);
+            assert!(input(engine, InputKind::Down(MIDDLE), 1).consume);
+            for &p in &points[1..] {
+                assert_eq!(engine.pointer_moved(p, 10), Decision::default());
+            }
+            let up = input(engine, InputKind::Up(MIDDLE), 15);
+            assert!(up.consume && up.triggered.is_empty() && up.replay.is_empty());
+            assert!(engine.take_gesture_miss().is_none());
+        }
+        let candidates = choice.take_gesture_choice().unwrap();
+        assert_eq!(
+            candidates.candidates().collect::<Vec<_>>(),
+            [(2, GESTURE_ACCEPT), (3, GESTURE_ACCEPT)]
+        );
+        assert!(protected.take_gesture_choice().is_none());
+    }
+}
+
+#[test]
+fn an_unavailable_tip_guards_only_the_protected_corner_in_its_scope() {
+    let back = GestureShape::from_polyline(BACKSPACE).unwrap();
+    let tip = GestureShape::from_polyline(PASTE).unwrap().reversed();
+    let gesture = |id, shape| {
+        spec(
+            id,
+            &[],
+            Activation::Gesture {
+                button: MIDDLE,
+                shape,
+            },
+        )
+    };
+    let mut unavailable = gesture(2, tip);
+    unavailable.process_scope.allow.push("chrome".into());
+    for points in OVERLAP {
+        for (process, protected, expected) in [
+            ("chrome", true, &[][..]),
+            ("editor", true, &[1][..]),
+            ("chrome", false, &[1][..]),
+        ] {
+            let mut engine = Engine::new(vec![]).unwrap();
+            engine
+                .replace_with_fallback_policy(
+                    vec![gesture(1, back)],
+                    ExcludedApplications::default(),
+                    FallbackPolicy {
+                        unavailable: vec![unavailable.clone()],
+                        protected: if protected {
+                            [1].into()
+                        } else {
+                            Default::default()
+                        },
+                    },
+                )
+                .unwrap();
+            engine.set_foreground_process(Some(process)).unwrap();
+            check_release_packets(engine, &points, expected);
+        }
+    }
+}
+
+#[test]
+fn a_wide_reversed_v_with_nearly_level_ends_stays_a_tip() {
+    let back = GestureShape::from_polyline(BACKSPACE).unwrap();
+    let tip = GestureShape::from_polyline(PASTE).unwrap().reversed();
+    for points in [
+        [(60, 2), (6, 20), (0, 0)],
+        [(96, 4), (9, 32), (0, 0)],
+        [(144, 6), (14, 48), (0, 0)],
+    ] {
+        let trace = packets(&points);
+        assert!(matches!(
+            trace.correction(),
+            Some(GestureCorrection::OffCenter(_))
+        ));
+        check_release_packets(middle_engine([back]), &points, &[]);
+        check_release_packets(middle_engine([back, tip]), &points, &[2]);
+    }
 }
 
 #[test]

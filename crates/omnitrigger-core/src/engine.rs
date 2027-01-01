@@ -946,12 +946,18 @@ impl Engine {
         // 整笔先和所有候选比较。完整命中、候选选择和受限动作都不得被复核覆盖。
         let ending = trace.ending();
         let mut result = self.recognize_shape(gesture, |template| ending.score(template, &drawn));
-        if matches!(result, Recognition::None)
-            && let Some(correction) = trace.correction_for(&drawn, ending)
-        {
-            let retry = self.recognize_shape(gesture, |template| correction.score(template));
-            let blocked = |id| self.blocks_gesture_retry(gesture, &drawn, id);
-            let denied = match &retry {
+        if matches!(result, Recognition::None) {
+            let first = trace.correction_for(&drawn, ending);
+            let mut earlier = None;
+            for correction in trace.retries(first) {
+                result = self.recognize_shape(gesture, |template| correction.score(template));
+                if !matches!(result, Recognition::None) {
+                    break;
+                }
+                earlier = Some(correction);
+            }
+            let blocked = |id| self.blocks_gesture_retry(gesture, &drawn, earlier.as_ref(), id);
+            let denied = match &result {
                 Recognition::One(id) => blocked(*id),
                 Recognition::Choice(choice) => choice.candidates().any(|(id, _)| blocked(id)),
                 Recognition::Blocked | Recognition::None => false,
@@ -959,7 +965,6 @@ impl Engine {
             if denied {
                 return Recognition::Blocked;
             }
-            result = retry;
         }
         if matches!(result, Recognition::None)
             && gesture.bare_middle
@@ -981,13 +986,17 @@ impl Engine {
         &self,
         gesture: &GestureSession,
         drawn: &crate::GestureShape,
+        earlier: Option<&crate::GestureCorrection>,
         id: u64,
     ) -> bool {
         self.guards.blocks_retry(id, |i, spec| {
             let Activation::Gesture { shape, .. } = spec.activation else {
                 return false;
             };
-            gesture.retry_guards.contains(i) && shape.match_score(drawn) >= crate::GESTURE_ACCEPT
+            // 专属手势若在上一轮就能命中，不能因为当前不可用而改派给下一轮的回退。
+            gesture.retry_guards.contains(i)
+                && (shape.match_score(drawn) >= crate::GESTURE_ACCEPT
+                    || earlier.is_some_and(|c| c.score(&shape) >= crate::GESTURE_ACCEPT))
         })
     }
 
@@ -1003,7 +1012,7 @@ impl Engine {
         let Activation::Gesture { shape, .. } = binding.activation else {
             return None;
         };
-        (shape.matches_compact_arc(&drawn) && !self.blocks_gesture_retry(gesture, &drawn, id))
+        (shape.matches_compact_arc(&drawn) && !self.blocks_gesture_retry(gesture, &drawn, None, id))
             .then_some(id)
     }
 
