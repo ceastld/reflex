@@ -444,6 +444,7 @@ fn isolated_gesture_review() {
                     assert_eq!(v.home.input.read(cx).text_ref(), "未提交的需求");
                     v.toggle_practice(cx);
                     let paste_id = preview.ids[1];
+                    check_short_turns(v, paste_id, preview.ids[2], cx);
                     focused::check(v, paste_id, cx);
                     check_middle_strokes(v, paste_id, cx);
                     // 尖点稍偏的 V 应直接计为命中，重复练习也不建议新增画法。
@@ -1021,6 +1022,22 @@ fn draw_review_stroke(v: &mut Workspace, route: &[[i32; 2]], cx: &mut Context<Wo
         v.review_gesture_input(PadInput::Move(at(p), 1.), cx);
     }
     v.review_gesture_input(PadInput::End(Some((at(end), 1.))), cx);
+}
+
+fn check_short_turns(v: &mut Workspace, paste: u64, back: u64, cx: &mut Context<Workspace>) {
+    for (target, route) in [
+        (paste, [[0, 0], [6, 13], [8, 14], [10, 12], [16, 0]]),
+        (back, [[22, 11], [2, 10], [0, 10], [0, 9], [0, 0]]),
+    ] {
+        v.set_practice_target(Some(target), cx);
+        draw_review_stroke(v, &route, cx);
+        let matches = v.practice_matches();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].0, target);
+        check_round_feedback(v, "命中");
+        check_round(v, target, 1, 1);
+    }
+    v.set_practice_target(None, cx);
 }
 
 fn check_middle_strokes(v: &mut Workspace, paste: u64, cx: &mut Context<Workspace>) {

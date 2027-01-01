@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-mod short_arc;
+mod short_stroke;
 
 /// 从按下点位移达到此距离（物理像素）后立即认领手势。紧凑弧线只在松开时复核。
 pub const GESTURE_START_PX: u32 = 12;
@@ -1550,7 +1550,7 @@ pub struct GestureTrace {
     // 两小段都取整时，仅看相邻点会错过尖点。另记原始落点和回程的首个采样下标。
     skipped_tip: Option<(usize, (i32, i32))>,
     trail: ReleaseTrail,
-    arc: short_arc::ShortArc,
+    short: short_stroke::ShortStroke,
     progress: CornerProgress,
     opening: Opening,
     started: bool,
@@ -1571,7 +1571,7 @@ impl GestureTrace {
             clipped: None,
             skipped_tip: None,
             trail: ReleaseTrail::default(),
-            arc: short_arc::ShortArc::new(),
+            short: short_stroke::ShortStroke::new(),
             progress: CornerProgress::default(),
             opening: Opening::default(),
             started: false,
@@ -1628,7 +1628,7 @@ impl GestureTrace {
         let (dx, dy) = delta(last);
         let within_spacing = dx.abs() < self.spacing && dy.abs() < self.spacing;
         if moved && self.spacing == TRACE_SPACING_PX {
-            self.arc.push(delta(self.origin));
+            self.short.push(delta(self.origin));
             self.trail.push(position, !within_spacing);
             self.progress
                 .observe(self.len, self.tip, position, within_spacing);
@@ -2277,28 +2277,13 @@ impl GestureTrace {
     // 两边各自沿线前进，距离只计起点、实际经过的尖点和松手点，不累加取整或抖动。
     fn short_corner(&self) -> Option<GestureShape> {
         let (at, corner) = self.skipped_tip.filter(|(i, _)| *i < self.len)?;
-        let (dot, cross, _) = turn(self.origin, corner, self.tip);
         let end = self.len - usize::from(self.points[self.len - 1] == self.tip);
-        let path = [self.origin, corner, self.tip];
-        let first = path_length(&path[..=1]);
-        let second = path_length(&path[1..]);
-        // 短尾、原路回退和接近直线的移动不能补成折线。
-        if cross.abs() <= dot
-            || 2 * cross.abs() <= -dot
-            || first + second < i64::from(GESTURE_MIN_LENGTH_PX) * FIXED
-            || 4 * first.min(second) < first + second
-            || !follows_segment(self.origin, &self.points[1..at], corner)
+        if !follows_segment(self.origin, &self.points[1..at], corner)
             || !follows_segment(corner, &self.points[at..end], self.tip)
         {
             return None;
         }
-        // 斜边在两个轴上的位移都须超过一个采样间距。只有一边接近竖直或水平时，
-        // 不把取整造成的偏移当成 V，也不把斜折线当成横竖直角。
-        let diagonal = [self.origin, self.tip]
-            .iter()
-            .all(|p| p.0.abs_diff(corner.0).min(p.1.abs_diff(corner.1)) > TRACE_SPACING_PX as u32);
-        let shape = GestureShape::from_polyline(&path).ok()?;
-        (diagonal || Bend::new(&shape)?.axis_corner().is_some()).then_some(shape)
+        short_stroke::corner_shape([self.origin, corner, self.tip])
     }
 
     fn finish(
@@ -2331,7 +2316,7 @@ impl GestureTrace {
             if start == 0 && end == self.len && tip == self.tip {
                 return self
                     .short_corner()
-                    .or_else(|| self.arc.shape())
+                    .or_else(|| self.short.shape(self.started))
                     .ok_or(GestureShapeError::TooShort);
             }
             return Err(GestureShapeError::TooShort);

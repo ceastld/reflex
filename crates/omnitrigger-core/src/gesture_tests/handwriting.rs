@@ -10,6 +10,7 @@ mod noisy_u;
 mod release_steps;
 mod rounded_corner;
 mod short_arc;
+mod short_turn;
 mod tilted_c;
 mod uneven_v;
 
