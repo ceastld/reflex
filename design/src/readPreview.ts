@@ -1,5 +1,5 @@
 import fixture from "../data/ui-browse.json";
-import type { Cap, Preview } from "./data";
+import type { Cap, Preview, Row } from "./data";
 
 const record = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -50,16 +50,45 @@ export function readPreview(text: string): Preview {
     keys.add(slot.vk);
   }
   check(strings(mouse_parts), "鼠标部位");
+  // 只按图标名使用随页面发布的资源。文件内的 SVG 从不参与解析或渲染。
+  const { dark, light, ui_font, mono_font } = tokens;
+  return {
+    format: 1, tokens: { dark, light, ui_font, mono_font }, icons: fixture.icons,
+    facets, group_by, keyboard: { width, height, slots: keyboard.slots }, mouse_parts,
+    rows: checkedRows(rows, { dark, light, keys, mouse_parts, facets }, false),
+  };
+}
+
+export function desktopRows(rows: unknown): Row[] {
+  const keys = new Set(fixture.keyboard.slots.map(slot => slot.vk));
+  return checkedRows(rows, {
+    ...fixture.tokens, keys, mouse_parts: fixture.mouse_parts, facets: fixture.facets,
+  }, true);
+}
+
+function checkedRows(rows: unknown, meta: {
+  dark: Record<string, string>; light: Record<string, string>; keys: Set<number>;
+  mouse_parts: string[]; facets: { key: string; options: string[] }[];
+}, desktop: boolean): Row[] {
+  const { dark, light, keys, mouse_parts, facets } = meta;
   const slots = (v: unknown) => Array.isArray(v) && v.every((key) => keys.has(key));
   const parts = (v: unknown) => strings(v) && v.every((part) => mouse_parts.includes(part));
-  const { dark, light, ui_font, mono_font } = tokens;
   const color = (v: unknown) => string(v) && Object.hasOwn(dark, v) && Object.hasOwn(light, v);
   check(Array.isArray(rows), "触发器列表");
-  const ids = new Set<number>();
+  const ids = new Set<string | number>();
   for (const [i, row] of rows.entries()) {
     const field = "第 " + (i + 1) + " 条触发器";
-    check(record(row) && typeof row.id === "number" && Number.isSafeInteger(row.id) &&
-      row.id >= 0 && !ids.has(row.id), field + "编号");
+    check(record(row), field);
+    if (desktop) {
+      check(string(row.id) && /^(0|[1-9][0-9]{0,19})$/.test(row.id)
+        && BigInt(row.id) <= 0xffffffffffffffffn && typeof row.editable === "boolean", "本机触发器编号或权限");
+      check(row.gesture === null || (Array.isArray(row.gesture) && row.gesture.length === 32
+        && row.gesture.every(p => Array.isArray(p) && p.length === 2
+          && p.every(v => Number.isInteger(v) && Math.abs(v) <= 1000))), "本机手势");
+    } else {
+      check(typeof row.id === "number" && Number.isSafeInteger(row.id) && row.id >= 0, field + "编号");
+    }
+    check(!ids.has(row.id), field + "编号");
     ids.add(row.id);
     check(string(row.name) && typeof row.enabled === "boolean" && icon(row.icon) && color(row.tint) &&
       Array.isArray(row.caps) && row.caps.every(cap) && string(row.detail) && color(row.detail_color) &&
@@ -67,11 +96,7 @@ export function readPreview(text: string): Preview {
       typeof row.key_terminal === "boolean" && slots(row.key_slots) && slots(row.held_slots) &&
       parts(row.mouse_terminal) && parts(row.mouse_prefix), field);
     const labels = row.facets;
-    check(record(labels) && facets.every(({ key, options }) => options.includes(labels[key])), field + "筛选值");
+    check(record(labels) && facets.every(({ key, options }) => string(labels[key]) && options.includes(labels[key])), field + "筛选值");
   }
-  // 只按图标名使用随页面发布的资源。文件内的 SVG 从不参与解析或渲染。
-  return {
-    format: 1, tokens: { dark, light, ui_font, mono_font }, icons: fixture.icons,
-    facets, group_by, keyboard: { width, height, slots: keyboard.slots }, mouse_parts, rows,
-  };
+  return rows;
 }

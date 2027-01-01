@@ -112,12 +112,38 @@ fn round_trip(config: &Path, endpoint: &str, account: &Mutex<Option<Account>>) {
     assert_eq!(local.bindings[0].message, "快速打开");
     assert_eq!(read(), saved);
 
+    // 网页本机列表修改同一条绑定，下一次桌面对账把开关带回原账号。
+    let bindings = json!({"op":"bindings","accountKey":key});
+    let view = crate::web_workspace::local(config, bindings.clone()).unwrap();
+    let row = &view["rows"][0];
+    assert_eq!(row["enabled"], false);
+    assert_eq!(row["editable"], true);
+    let edit = json!({
+        "op":"saveBindings","accountKey":key,"revision":view["revision"],
+        "enabled":{(row["id"].as_str().unwrap()):true}
+    });
+    let next = crate::web_workspace::local(config, edit.clone()).unwrap();
+    assert_eq!(next["rows"][0]["enabled"], true);
+    assert_ne!(next["revision"], view["revision"]);
+    assert!(crate::web_workspace::local(config, edit).is_err());
+    assert_eq!(read(), saved);
+    sync();
+    let latest = read();
+    assert_eq!(latest["triggers"][0]["id"], ID.to_string());
+    assert_eq!(latest["triggers"][0]["enabled"], true);
+    assert_eq!(latest["revision"], "3");
+
     // 使用当前修订和真正有变化的内容，确保拒绝源自账号校验。
-    save["revision"] = saved["revision"].clone();
+    save["revision"] = latest["revision"].clone();
     save["theme"] = json!("light");
     account.lock().unwrap().as_mut().unwrap().id = Uuid::new_v4();
+    assert_eq!(
+        crate::web_workspace::local(config, bindings.clone()).unwrap_err(),
+        web::CHANGED
+    );
     assert_eq!(web::handle(config, save.clone()).unwrap_err(), web::CHANGED);
     *account.lock().unwrap() = None;
+    assert!(crate::web_workspace::local(config, bindings).is_err());
     assert_eq!(
         web::handle(config, save).unwrap_err(),
         web::ApiError::Unauthorized.message()
@@ -167,7 +193,7 @@ fn web_account_roundtrip() {
             }
         }
     });
-    assert_eq!(cloud.revision, 2);
+    assert_eq!(cloud.revision, 3);
     assert_eq!(cloud.data.theme, Some(omnitrigger_sync::Theme::Dark));
     drop(cleanup);
     assert!(credentials::read(&key).unwrap().is_none());

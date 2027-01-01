@@ -1,0 +1,41 @@
+.binding-editor,.binding-empty {
+  display:flex;flex:1;min-height:0;min-width:0;flex-direction:column;
+}
+.binding-empty {
+  align-items:center;justify-content:center;text-align:center;gap:14px;
+  color:var(--minor);padding:26px;
+}
+.binding-empty>svg {color:var(--blue)}
+.binding-empty h2 {color:var(--ink);font-size:19px;font-weight:620}
+.binding-empty p {max-width:385px;line-height:1.8;font-size:13px}
+.binding-empty .control {margin-top:4px}
+.binding-editor {container-type:inline-size}
+.binding-editor .binding-detail>div:first-child {max-width:100%;overflow-x:auto}
+.binding-editor .binding-group-label>div:first-of-type {max-width:calc(100% - 105px);overflow-x:auto}
+@container (max-width:655px) {
+  .binding-groups {display:none!important}
+  .binding-detail {flex-direction:column;align-items:flex-start!important;gap:4px!important}
+  .binding-detail>.truncate {max-width:100%;flex:none!important}
+}
+.binding-editor>header {
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  flex-wrap:wrap;padding:18px 18px 12px 20px;
+}
+.binding-identity {display:grid;gap:4px;flex:1 1 212px;min-width:0}
+.binding-identity strong {font-size:15px;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.binding-identity small {font-size:12px;color:var(--minor)}
+.binding-actions,.binding-source {display:flex;align-items:center;gap:8px}
+.binding-source {background:var(--surface);padding:3px;border-radius:9px;gap:2px}
+.binding-source button {height:30px;padding:0 13px;border-radius:6px;font-size:13px;color:var(--minor);cursor:pointer}
+.binding-source button[aria-pressed=true] {background:var(--paper);color:var(--blue);box-shadow:0 1px 4px #20375b1a;font-weight:600}
+.binding-readonly {flex:none;color:var(--minor);font-size:11px;min-width:40px;text-align:center}
+.binding-error {
+  margin:0 18px 10px 20px;padding:10px 14px;border-radius:8px;
+  background:color-mix(in srgb,#e89831 12%,var(--paper));color:var(--ink);font-size:13px;
+}
+@media(max-width:700px) {
+  .binding-editor>header {padding:10px 12px;gap:10px}
+  .binding-editor {min-width:340px}
+  .binding-actions .control {padding:0 9px;font-size:12px}
+  .binding-source button {padding:0 9px;font-size:12px}
+}

@@ -612,7 +612,8 @@ mod tests {
         let config = dir.path().join("bindings.json");
         let wheels = dir.path().join("wheels.json");
         settings::use_path(config.clone()).unwrap();
-        std::fs::write(&config, r#"{"version":25,"bindings":[]}"#).unwrap();
+        let original = vec![settings::defaults().remove(0)];
+        settings::save(&settings::defaults(), &original).unwrap();
         let save = move |label: &str| {
             let file = serde_json::json!({"version":8,"wheels":[{
                 "id":"test","name":"临时轮盘","slots":[{"label":label,"action":{"kind":"edit_wheel"}}]
@@ -670,11 +671,20 @@ mod tests {
                             .update(cx, |input, cx| input.set_text("草稿", cx));
                         v.open_account_settings(cx);
                         assert_eq!(v.page, Page::Wheels);
+                        // 网页轮盘和本机开关共用一个通知。两份配置应同时生效。
+                        let mut disabled = original.clone();
+                        disabled[0].enabled = false;
+                        settings::save(&original, &disabled).unwrap();
                         save("网页保存");
                         assert!(WorkspaceInstance::notify_wheels_changed(&key).unwrap());
                         v.poll_account_sync(cx);
                         assert_eq!(v.wheel_slot_label.read(cx).text_ref(), "草稿");
                         assert_eq!(v.wheels.wheels[0].slots[0].label, "原格");
+                        assert_eq!(v.triggers.bindings(), original);
+                        assert!(matches!(
+                            v.triggers.toggle(original[0].spec.id),
+                            Err(crate::service::TriggerError::ReloadRequired(_))
+                        ));
                         v.wheel_slot_label
                             .update(cx, |input, cx| input.set_text("原格", cx));
                         let retry = |v: &mut Workspace, cx: &mut Context<Workspace>| {
@@ -682,9 +692,24 @@ mod tests {
                             *due = Instant::now();
                             v.poll_account_sync(cx);
                         };
-                        v.pending = Some(settings::defaults().remove(0).spec);
+                        v.account_sync.as_mut().unwrap().busy = true;
+                        retry(v, cx);
+                        v.account_sync.as_mut().unwrap().busy = false;
+                        v.message
+                            .update(cx, |input, cx| input.set_text("未提交的说明", cx));
+                        retry(v, cx);
+                        assert_eq!(v.message.read(cx).text_ref(), "未提交的说明");
+                        v.load_selected_message(cx);
+                        v.pending = Some(settings::defaults().remove(1).spec);
                         retry(v, cx);
                         assert!(v.pending.take().is_some());
+                        v.conflict = Some(settings::Conflict {
+                            title: "按键冲突",
+                            detail: String::new(),
+                            other: v.selected,
+                        });
+                        retry(v, cx);
+                        assert!(v.conflict.take().is_some());
                         v.local_invocations.insert(1, 1);
                         retry(v, cx);
                         v.local_invocations.clear();
@@ -692,10 +717,23 @@ mod tests {
                         let lock = settings::lock_config(&config, "热键").unwrap();
                         retry(v, cx);
                         assert!(v.account_sync.as_ref().unwrap().reload_error.is_some());
+                        assert_eq!(v.triggers.bindings(), original);
                         drop(lock);
                         retry(v, cx);
                         assert!(v.account_sync.as_ref().unwrap().reload.is_none());
                         assert_eq!(v.page, Page::Wheels);
+                        assert_eq!(v.wheel_cell, Some((0, 0)));
+                        assert_eq!(v.wheel_slot_label.read(cx).text_ref(), "网页保存");
+                        assert_eq!(v.triggers.bindings(), disabled);
+                        assert!(v.triggers.active_specs(|_| true).0.is_empty());
+                        // 仅修改触发器也要重新下发可监听的组合，轮盘仍保留选中位置。
+                        settings::save(&disabled, &original).unwrap();
+                        assert!(WorkspaceInstance::notify_wheels_changed(&key).unwrap());
+                        v.poll_account_sync(cx);
+                        assert_eq!(
+                            v.triggers.active_specs(|_| true).0,
+                            std::slice::from_ref(&original[0].spec)
+                        );
                         assert_eq!(v.wheel_cell, Some((0, 0)));
                         assert_eq!(v.wheel_slot_label.read(cx).text_ref(), "网页保存");
                         v.open_account_settings(cx);

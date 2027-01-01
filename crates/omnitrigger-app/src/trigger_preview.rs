@@ -6,8 +6,8 @@
 
 use serde_json::{json, Value};
 
-use crate::settings::Binding;
-use crate::trigger_browse::{Facet, GroupBy, Terminal};
+use crate::settings::{self, ActionSpec, Binding};
+use crate::trigger_browse::{Facet, GroupBy, Row, Terminal};
 use crate::trigger_input_map::{self, MousePart, KEYBOARD};
 
 const FORMAT: u32 = 1;
@@ -46,12 +46,10 @@ fn token_name(color: u32) -> &'static str {
         .unwrap_or("TEXT")
 }
 
-fn row(binding: &Binding) -> Value {
-    // 预览不连接动作服务，按动作可用处理；不可用原因只在应用内显示。
-    let summary = crate::browse_row(binding, true);
+// 本机网页和文件预览只共用结构化的组合、键位和筛选项。桌面搜索串会包含备注、
+// 命令与网址等内容，不能作为网页搜索索引。
+fn public_fields(binding: &Binding, summary: &Row, caps: &[crate::theme::Cap]) -> Value {
     let (glyph, tint) = crate::action_look(&binding.action);
-    let (detail, detail_color) = crate::row_detail(binding, None);
-    let caps = crate::theme::caps_for(&binding.spec);
     let prefix_len = crate::prefix_caps(&binding.spec).len();
     let key_slots: Vec<u16> = match summary.terminal {
         Terminal::Key(key) => KEYBOARD
@@ -71,7 +69,7 @@ fn row(binding: &Binding) -> Value {
         })
         .map(|slot| slot.vk)
         .collect();
-    let single = [&summary];
+    let single = [summary];
     let mut mouse_terminal = Vec::new();
     let mut mouse_prefix = Vec::new();
     for part in MousePart::ALL {
@@ -84,8 +82,6 @@ fn row(binding: &Binding) -> Value {
         }
     }
     json!({
-        "id": summary.id,
-        "name": binding.message,
         "enabled": binding.enabled,
         "icon": glyph.path(),
         "tint": token_name(tint),
@@ -97,9 +93,6 @@ fn row(binding: &Binding) -> Value {
             // 位置条件的键帽只写位置名称，完整尺寸放在提示里。
             "title": binding.spec.conditions.get(index).map(crate::trigger_conditions::condition_label),
         })).collect::<Vec<_>>(),
-        "detail": detail,
-        "detail_color": token_name(detail_color),
-        "text": summary.text,
         "chord": summary.chord,
         "prefix": summary.prefix,
         "facets": {
@@ -114,6 +107,98 @@ fn row(binding: &Binding) -> Value {
         "mouse_terminal": mouse_terminal,
         "mouse_prefix": mouse_prefix,
     })
+}
+
+fn row(binding: &Binding) -> Value {
+    // 预览不连接动作服务，按动作可用处理；不可用原因只在应用内显示。
+    let summary = crate::browse_row(binding, true);
+    let (detail, detail_color) = crate::row_detail(binding, None);
+    let mut value = public_fields(binding, &summary, &crate::theme::caps_for(&binding.spec));
+    value["id"] = json!(summary.id);
+    value["name"] = json!(binding.message);
+    value["detail"] = json!(detail);
+    value["detail_color"] = json!(token_name(detail_color));
+    value["text"] = json!(summary.text);
+    value
+}
+
+fn web_title(action: &ActionSpec) -> String {
+    let kind = crate::trigger_browse::action_kind(action).label();
+    match action {
+        ActionSpec::SendShortcut(shortcut) => format!("{kind} · {}", shortcut.display()),
+        ActionSpec::ShowWheel(reference) => format!("{kind} · {}", reference.wheel_id),
+        ActionSpec::Window(window) => format!("{kind} · {}", window.display()),
+        ActionSpec::Browser(browser) => format!("{kind} · {}", browser.label()),
+        ActionSpec::Plugin(reference) => crate::eaclip::Verb::from_reference(reference)
+            .map(|verb| format!("EaClip · {}", verb.wheel_label()))
+            .unwrap_or_else(|| kind.to_owned()),
+        _ => kind.to_owned(),
+    }
+}
+
+fn web_scope(binding: &Binding) -> String {
+    let spec = &binding.spec;
+    let sources = &binding.context.scopes;
+    let mut labels = Vec::new();
+    if let (Some(scene), _) = binding.context.authored(spec) {
+        labels.push(format!("场景 {scene}"));
+    }
+    // 展示与场景合并后的实际范围。若仍使用应用集合，一并列出展开的进程名。
+    if !spec.process_scope.is_global() {
+        labels.push(settings::process_scope_detail(
+            &spec.process_scope,
+            sources.process.as_ref(),
+        ));
+    }
+    if !spec.pointer_scope.is_global() {
+        labels.push(format!(
+            "指针窗口：{}",
+            settings::process_scope_detail(&spec.pointer_scope, sources.pointer.as_ref())
+        ));
+    }
+    if labels.is_empty() {
+        crate::trigger_browse::scope_kind(spec).label().to_owned()
+    } else {
+        labels.join(" · ")
+    }
+}
+
+fn web_row(binding: &Binding) -> Value {
+    let summary = crate::browse_row(binding, true);
+    let caps = crate::theme::caps_for(&binding.spec);
+    let mut value = public_fields(binding, &summary, &caps);
+    let name = web_title(&binding.action);
+    let detail = web_scope(binding);
+    let mut text = format!(
+        "#{} {name} {detail} {} {}",
+        summary.id,
+        summary.action.label(),
+        summary.input.label()
+    );
+    for cap in &caps {
+        text.push(' ');
+        text.push_str(&cap.label);
+        if let Some(title) = &cap.title {
+            text.push(' ');
+            text.push_str(title);
+        }
+    }
+    // 绑定标识可超过 JavaScript 安全整数。手势只发送引擎已归一化的形状。
+    value["id"] = json!(summary.id.to_string());
+    value["name"] = json!(name);
+    value["detail"] = json!(detail);
+    value["detail_color"] = json!(token_name(crate::theme::TEXT_DIM));
+    value["text"] = json!(text.to_lowercase());
+    value["editable"] = json!(crate::web_workspace::web_editable(binding));
+    value["gesture"] = match &binding.spec.activation {
+        omnitrigger_core::Activation::Gesture { shape, .. } => json!(shape.points()),
+        _ => Value::Null,
+    };
+    value
+}
+
+pub(crate) fn web_rows(config: &settings::TriggerConfiguration) -> Vec<Value> {
+    config.bindings.iter().map(web_row).collect()
 }
 
 /// 导出预览所需的全部数据。
@@ -193,6 +278,107 @@ pub fn cli(arguments: &[String]) -> Option<Result<String, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_rows_keep_exact_ids_resolved_scenes_and_normalized_gestures() {
+        let bindings = settings::decode_for_tests(
+            &json!({
+                "version": 25,
+                "app_sets": {"tools": ["notepad"]},
+                "scenes": {"browser": {"process_scope": {"allow": ["chrome"]}}},
+                "bindings": [{
+                    "id": u64::MAX, "held": [], "enabled": true, "scene": "browser",
+                    "pointer_scope": {"deny": ["@tools"]},
+                    "activation": {"kind":"gesture", "value": {
+                        "button": {"kind":"right"}, "path":["down", "right"]
+                    }},
+                    "message": "private-note",
+                    "action": {"kind":"send_shortcut", "keys":[162,67]}
+                }]
+            })
+            .to_string(),
+        );
+        let config = settings::TriggerConfiguration {
+            bindings,
+            scenes: Default::default(),
+            excluded_applications: Default::default(),
+        };
+        let rows = web_rows(&config);
+        let view = &rows[0];
+        assert_eq!(view["id"], u64::MAX.to_string());
+        assert_eq!(view["editable"], true);
+        assert_eq!(view["name"], "发送快捷键 · Ctrl+C");
+        assert_eq!(view["facets"]["scope"], "指定应用");
+        let text = view["text"].as_str().unwrap();
+        for term in [
+            "手势",
+            "右键",
+            "ctrl+c",
+            "场景 browser",
+            "chrome",
+            "@tools",
+            "notepad",
+        ] {
+            assert!(text.contains(term), "{term}");
+        }
+        assert!(!view.to_string().contains("private-note"));
+        let binding = &config.bindings[0];
+        let omnitrigger_core::Activation::Gesture { shape, .. } = binding.spec.activation else {
+            panic!("应为手势")
+        };
+        assert_eq!(view["gesture"], json!(shape.points()));
+        let exported = row(binding);
+        for key in [
+            "caps",
+            "chord",
+            "prefix",
+            "facets",
+            "mouse_terminal",
+            "key_slots",
+        ] {
+            assert_eq!(view[key], exported[key]);
+        }
+    }
+
+    #[test]
+    fn web_rows_do_not_expose_private_actions_or_reuse_desktop_search_text() {
+        let mut binding = settings::defaults().remove(0);
+        binding.message = "private-note".into();
+        binding.action = ActionSpec::Command(crate::execution::CommandAction {
+            program: "private-program.exe".into(),
+            args: vec!["private-argument".into()],
+            working_directory: Some("private-directory".into()),
+        });
+        assert!(row(&binding)["text"]
+            .as_str()
+            .unwrap()
+            .contains("private-program"));
+        let view = web_row(&binding);
+        assert_eq!(view["name"], "运行程序");
+        assert_eq!(view["editable"], false);
+        assert_eq!(view["gesture"], Value::Null);
+        assert!(!view.to_string().contains("private-"));
+
+        let mut menu = crate::plugins::PluginActionRef::eaclip(crate::eaclip::Verb::FileMenu);
+        binding.action = ActionSpec::Plugin(menu.clone());
+        let file_menu = web_row(&binding);
+        assert_eq!(file_menu["name"], "EaClip · 文件菜单");
+        assert_eq!(file_menu["editable"], true);
+        menu.parameters
+            .insert("private-key".into(), json!("private-value"));
+        binding.action = ActionSpec::Plugin(menu);
+        let custom = web_row(&binding);
+        assert_eq!(custom["name"], "插件");
+        assert_eq!(custom["editable"], false);
+        assert!(!custom.to_string().contains("private-"));
+
+        binding.action = ActionSpec::ShowWheel(crate::wheels::WheelActionRef {
+            wheel_id: "chrome-wheel".into(),
+        });
+        let wheel = web_row(&binding);
+        assert_eq!(wheel["name"], "轮盘 · chrome-wheel");
+        assert_eq!(wheel["editable"], true);
+    }
 
     #[test]
     fn fixture_export_lights_the_same_keys_as_the_keyboard_view() {

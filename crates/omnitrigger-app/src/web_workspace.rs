@@ -9,7 +9,9 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{io::Read, path::Path};
+use std::{collections::BTreeMap, io::Read, path::Path};
+
+mod bindings;
 
 const INVALID: &str = "网页工作区请求无效。";
 const STALE: &str = "本机配置已变化，请重新载入后再编辑。";
@@ -27,7 +29,15 @@ pub(super) fn run(startup: &profiles::Startup) {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-enum LayoutRequest {
+enum LocalRequest {
+    Bindings {
+        account_key: String,
+    },
+    SaveBindings {
+        account_key: String,
+        revision: String,
+        enabled: BTreeMap<String, bool>,
+    },
     Wheels {
         account_key: String,
     },
@@ -49,28 +59,78 @@ fn request(startup: &profiles::Startup) -> Result<Value, String> {
     }
     let input: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
     let path = settings::path();
-    if !matches!(input["op"].as_str(), Some("wheels" | "saveWheels")) {
+    if !matches!(
+        input["op"].as_str(),
+        Some("wheels" | "saveWheels" | "bindings" | "saveBindings")
+    ) {
         return sync_client::web::handle(&path, input);
     }
-    let (key, edit) = match serde_json::from_value(input).map_err(|_| INVALID)? {
-        LayoutRequest::Wheels { account_key } => (account_key, None),
-        LayoutRequest::SaveWheels {
-            account_key,
-            revision,
-            file,
-        } => (account_key, Some((revision, file))),
-    };
-    sync_client::web::with_account(&path, &key, || {
-        let changed = edit.is_some();
-        let result = workspace(&path, &key, edit)?;
-        if changed {
-            #[cfg(windows)]
-            if let Ok(instance) = startup.workspace_key(&path) {
-                let _ = omnitrigger_windows::WorkspaceInstance::notify_wheels_changed(&instance);
-            }
+    let changed = matches!(input["op"].as_str(), Some("saveWheels" | "saveBindings"));
+    let result = local(&path, input)?;
+    // 桌面端收到通知后会在空闲时一起重载触发器和轮盘。
+    if changed {
+        #[cfg(windows)]
+        if let Ok(instance) = startup.workspace_key(&path) {
+            let _ = omnitrigger_windows::WorkspaceInstance::notify_wheels_changed(&instance);
         }
-        Ok(result)
+    }
+    Ok(result)
+}
+
+pub(super) fn local(path: &Path, input: Value) -> Result<Value, String> {
+    let request: LocalRequest = serde_json::from_value(input).map_err(|_| INVALID)?;
+    let key = match &request {
+        LocalRequest::Bindings { account_key }
+        | LocalRequest::SaveBindings { account_key, .. }
+        | LocalRequest::Wheels { account_key }
+        | LocalRequest::SaveWheels { account_key, .. } => account_key.clone(),
+    };
+    sync_client::web::with_account(path, &key, || match request {
+        LocalRequest::Wheels { .. } => workspace(path, &key, None),
+        LocalRequest::SaveWheels { revision, file, .. } => {
+            workspace(path, &key, Some((revision, file)))
+        }
+        LocalRequest::Bindings { .. } => binding_view(path, &key),
+        LocalRequest::SaveBindings {
+            revision, enabled, ..
+        } => {
+            let changes = parse_changes(enabled)?;
+            bindings::apply(path, &revision, &changes)?;
+            binding_view(path, &key)
+        }
     })
+}
+
+fn parse_changes(enabled: BTreeMap<String, bool>) -> Result<BTreeMap<u64, bool>, String> {
+    if enabled.is_empty() || enabled.len() > 512 {
+        return Err(INVALID.into());
+    }
+    enabled
+        .into_iter()
+        .map(|(key, value)| {
+            let id = key.parse::<u64>().map_err(|_| INVALID)?;
+            if id.to_string() != key {
+                return Err(INVALID.into());
+            }
+            Ok((id, value))
+        })
+        .collect()
+}
+
+fn binding_view(config: &Path, account: &str) -> Result<Value, String> {
+    let (revision, _, current) = read(config)?;
+    let rows = crate::trigger_preview::web_rows(&current);
+    Ok(json!({"accountKey":account, "revision":revision, "rows":rows}))
+}
+
+pub(crate) fn web_editable(binding: &settings::Binding) -> bool {
+    matches!(
+        &binding.action,
+        ActionSpec::Notification
+            | ActionSpec::ShowPanel
+            | ActionSpec::ShowSearch
+            | ActionSpec::ShowWheel(_)
+    ) || editable_action(&binding.action)
 }
 
 // 只有简单按键和内置、无参数的 EaClip 菜单可由网页直接指定。
@@ -78,12 +138,17 @@ fn editable(action: &Value) -> bool {
     if !matches!(action["kind"].as_str(), Some("plugin" | "send_shortcut")) {
         return false;
     }
-    match serde_json::from_value::<ActionSpec>(action.clone()) {
-        Ok(ActionSpec::SendShortcut(shortcut)) => {
+    serde_json::from_value::<ActionSpec>(action.clone())
+        .is_ok_and(|action| editable_action(&action))
+}
+
+fn editable_action(action: &ActionSpec) -> bool {
+    match action {
+        ActionSpec::SendShortcut(shortcut) => {
             shortcut.timing.is_default() && shortcut.validate().is_ok()
         }
-        Ok(ActionSpec::Plugin(reference)) => matches!(
-            Verb::from_reference(&reference),
+        ActionSpec::Plugin(reference) => matches!(
+            Verb::from_reference(reference),
             Some(
                 Verb::ClipToggle
                     | Verb::ClipShow
@@ -229,6 +294,8 @@ fn workspace(config: &Path, account: &str, edit: Option<(String, Value)>) -> Res
     let (mut rev, wheels, current) = read(config)?;
     let (mut view, references) = project(&wheels)?;
     if let Some((base, file)) = edit {
+        let _proposal = settings::reflex::wheel_routes::lock_without_proposal(config)
+            .map_err(|_| "请先在本机处理待确认方案，或稍后重试。")?;
         if base != rev {
             return Err(STALE.into());
         }
@@ -258,6 +325,28 @@ fn workspace(config: &Path, account: &str, edit: Option<(String, Value)>) -> Res
 mod tests {
     use super::*;
     use crate::wheels::WheelApplicationOverride;
+
+    #[test]
+    fn binding_ids_are_canonical_strings_and_edits_are_strict() {
+        assert!(
+            !parse_changes(BTreeMap::from([(u64::MAX.to_string(), false)])).unwrap()[&u64::MAX]
+        );
+        for bad in ["-1", "+1", "01", "18446744073709551616"] {
+            assert!(parse_changes(BTreeMap::from([(bad.to_string(), true)])).is_err());
+        }
+        for extra in [
+            json!({"command":"x"}),
+            json!({"rows":[]}),
+            json!({"enabled":{"1":1}}),
+        ] {
+            let mut request = json!({"op":"saveBindings","accountKey":"key","revision":"rev","enabled":{"1":false}});
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert!(serde_json::from_value::<LocalRequest>(request).is_err());
+        }
+    }
 
     #[test]
     fn opaque_actions_are_references_only_and_cannot_move_between_apps() {

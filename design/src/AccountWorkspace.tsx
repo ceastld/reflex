@@ -8,6 +8,7 @@ type Props = {
   request: typeof accountRequest;
   refresh: () => void;
   openWheels: () => void;
+  openBindings: () => void;
 };
 
 const themes = [["system", "跟随系统", "window"], ["light", "浅色", "sun"], ["dark", "深色", "moon"]] as const;
@@ -44,7 +45,7 @@ function snapshot(value: unknown, key: string) {
   return data;
 }
 
-export function AccountWorkspace({ account, request, refresh, openWheels }: Props) {
+export function AccountWorkspace({ account, request, refresh, openWheels, openBindings }: Props) {
   const accountKey = account?.state === "enabled" ? account.accountKey : "";
   const [base, setBase] = useState<AccountSnapshot | null>(null);
   const [draft, setDraft] = useState<AccountSnapshot | null>(null);
@@ -169,9 +170,12 @@ export function AccountWorkspace({ account, request, refresh, openWheels }: Prop
 
       {accountKey && <div className="account-local">
         <div>
-          <h3>本机轮盘</h3>
-          <p>与这台电脑的 Reflex 共用一份配置。轮盘和本地程序信息仅在本机保存。</p>
+          <h3>本机日常配置</h3>
+          <p>与这台电脑的 Reflex 共用。轮盘、手势和场景仅在本机保存。</p>
         </div>
+        <button className="control outline" disabled={blocked} onClick={openBindings}>
+          <Glyph name="keyboard"/>本机触发器
+        </button>
         <button className="control primary" disabled={blocked} onClick={openWheels}>
           <Glyph name="wheel"/>编辑本机轮盘
         </button>

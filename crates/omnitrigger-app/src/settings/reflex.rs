@@ -439,6 +439,33 @@ pub(crate) fn has_pending(config: &Path) -> Result<bool, String> {
         .map_err(|e| e.to_string())
 }
 
+/// 仅更新原文中的开关，保留手势方向简写、场景和集合引用。调用方持有热键和轮盘锁。
+pub(crate) fn save_enabled_locked(
+    config: &Path,
+    _bindings_lock: &fs::File,
+    previous: &[Binding],
+    next: &[Binding],
+) -> Result<(), String> {
+    let (source, existed) = match fs::read_to_string(config) {
+        Ok(text) => (text, true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (initial_document()?, false),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !same_bindings(&decode(&source)?, previous) {
+        return Err(STALE.into());
+    }
+    let mut document = parse(&source)?;
+    upgrade_binding_document(&mut document, previous)?;
+    for (item, binding) in document.bindings.iter_mut().zip(next) {
+        item.enabled = binding.enabled;
+    }
+    let text = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
+    if !same_bindings(&decode(&text)?, next) {
+        return Err(STALE.into());
+    }
+    save_binding_document(config, existed.then_some(&source), text.as_bytes())
+}
+
 #[test]
 fn pending_marker_does_not_parse_the_request_or_confuse_it_with_undo() {
     let dir = tempfile::tempdir().unwrap();

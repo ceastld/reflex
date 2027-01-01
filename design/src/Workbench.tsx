@@ -11,6 +11,7 @@ import { connectedDocument, DesktopEditor, type Document as WheelDocument } from
 import { parseDesktopFile } from "./desktopFile";
 import { AppearancePanel } from "./AppearancePanel";
 import { GestureLab } from "./GestureLab";
+import { DesktopBindings } from "./DesktopBindings";
 import { TriggerPage } from "./TriggerPage";
 import { ExcludedApplications } from "./ExcludedApplications";
 import { accents, defaults, decode, encode, readStudio, restoreStep, sliders, slot, storageKey, validProcess,
@@ -25,7 +26,7 @@ import "./shortcut.css";
 const nav = [
   ["wheel", "轮盘草稿", "wheel"],
   ["gesture", "手势练习", "gesture"],
-  ["triggers", "触发器预览", "keyboard"],
+  ["triggers", "触发器", "keyboard"],
   ["blacklist", "黑名单预览", "shield"],
   ["account", "账号与同步", "cloud"],
 ] as const;
@@ -52,6 +53,7 @@ export function Workbench({ initial }: { initial: Preview }) {
   const activeKey = useRef("");
   activeKey.current = account?.state === "enabled" ? account.accountKey : "";
   const [preview, setPreview] = useState(initial);
+  const [examples, showExamples] = useState(false);
   const [source, setSource] = useState("示例触发器");
   const [data, setData] = useState(readStudio);
   const [panel, open] = useState<Panel>(null);
@@ -113,7 +115,7 @@ export function Workbench({ initial }: { initial: Preview }) {
   }
   function canLeave() {
     return !document.querySelector('[data-account-unsaved="true"]') ||
-      window.confirm("账号修改还没保存，确认放弃并离开？");
+      window.confirm("配置修改还没保存，确认放弃并离开？");
   }
   function go(next: Page, app?: string) {
     if (next !== page && !canLeave()) return;
@@ -168,7 +170,7 @@ export function Workbench({ initial }: { initial: Preview }) {
   });
   useEffect(() => { document.title = (desktop ? "轮盘编辑" : title) + " · Reflex"; }, [desktop, title]);
   useEffect(() => {
-    if (page !== "account") { setAccount(null); return; }
+    if (page !== "account" && (page !== "triggers" || examples)) { setAccount(null); return; }
     let alive = true, timeout = 0;
     async function check() {
       try {
@@ -188,7 +190,7 @@ export function Workbench({ initial }: { initial: Preview }) {
     }
     void check();
     return () => { alive=false; clearTimeout(timeout); };
-  }, [page, desktop, accountRefresh]);
+  }, [page, desktop, accountRefresh, examples]);
 
   async function openConnected() {
     if (account?.state !== "enabled" || loading || !canLeave()) return;
@@ -262,8 +264,14 @@ export function Workbench({ initial }: { initial: Preview }) {
             </>}
             {wheel && <button className="primary control" onClick={() => test(!trial)}><Glyph name={trial ? "exit" : "play"} size={16}/>{trial ? "退出试用" : "试用轮盘"}</button>}
             {page === "triggers" && <>
-              <span className="save-status">{source} · {preview.rows.length} 条</span>
-              <label className="outline control"><Glyph name="upload" size={16}/>打开导出文件<input hidden type="file" accept=".json" onChange={e => {void importFile(e.target.files?.[0],"triggers"); e.target.value = "";}}/></label>
+              <div className="binding-source" role="group" aria-label="触发器数据源">
+                <button aria-pressed={!examples} onClick={() => showExamples(false)}>本机</button>
+                <button aria-pressed={examples} onClick={() => { if (!examples && canLeave()) showExamples(true); }}>预览</button>
+              </div>
+              {examples && <>
+              <span className="save-status" title={source}>预览 · {preview.rows.length} 条</span>
+              <label className="outline control"><Glyph name="upload" size={16}/><span>打开导出文件</span><input aria-label="打开导出文件" hidden type="file" accept=".json" onChange={e => {void importFile(e.target.files?.[0],"triggers"); e.target.value = "";}}/></label>
+              </>}
             </>}
             {page === "blacklist" && <span className="save-status">示例进程，刷新后重置</span>}
           </div>
@@ -272,11 +280,15 @@ export function Workbench({ initial }: { initial: Preview }) {
           {wheel && <WheelStudio divider={columns.divider(columns.panel)} scene={scene} key={scene.id} look={display} edit={changeScene} trial={trial} onTrial={test}
             shortcuts={shortcuts} openShortcut={open} notify={notify} openScene={() => open("edit")}/>}
           {page === "gesture" && <GestureLab/>}
-          {page === "triggers" && <TriggerPage key={source} initialView="list"/>}
+          {page === "triggers" && (examples ? <TriggerPage key={source} initialView="list"/>
+            : <PreviewContext.Provider value={initial}>
+              <DesktopBindings account={account} openAccount={() => go("account")}/>
+            </PreviewContext.Provider>)}
           {page === "blacklist" && <ExcludedApplications/>}
           {page === "account" && <AccountWorkspace
             key={account?.state === "enabled" ? account.accountKey : account?.state}
-            account={account} request={accountRequest} refresh={()=>refreshAccount(t=>t+1)} openWheels={()=>void openConnected()}/>}
+            account={account} request={accountRequest} refresh={()=>refreshAccount(t=>t+1)} openWheels={()=>void openConnected()}
+            openBindings={()=>{showExamples(false);go("triggers");}}/>}
           {loading && <div className="toast" role="status">正在读取本机轮盘…</div>}
         </div>
       </main>

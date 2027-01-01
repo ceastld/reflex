@@ -18,23 +18,26 @@ import { MouseView } from "./MouseView";
 export type View = "list" | "keyboard" | "mouse";
 type Menu = FacetKey | "group" | null;
 
-export function TriggerPage({ initialView = "list" }: { initialView?: View }) {
+type LiveList = { rows: Row[]; busy: boolean; toggle: (row: Row) => void };
+
+export function TriggerPage({ initialView = "list", live }: { initialView?: View; live?: LiveList }) {
   const preview = usePreview();
-  const [rows, setRows] = useState(preview.rows);
+  const [example, setRows] = useState(preview.rows);
+  const rows = live?.rows ?? example;
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>({});
   const [groupBy, setGroupBy] = useState<GroupKey>("prefix");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<Menu>(null);
   const [view, setView] = useState<View>(initialView);
-  const [selected, setSelected] = useState<number | null>(preview.rows[0]?.id ?? null);
+  const [selected, setSelected] = useState<Row['id'] | null>(rows[0]?.id ?? null);
 
   const search = normalizeQuery(query);
   const groups = browse(rows, search, filter, groupBy);
   const shown = groups.reduce((sum, group) => sum + group.rows.length, 0);
   const shownRows = visible(rows, search, filter);
   const grouped = groupBy !== "none";
-  const toggle = (id: number) =>
+  const toggle = (id: Row['id']) =>
     setRows((current) =>
       current.map((row) =>
         row.id === id
@@ -67,7 +70,7 @@ export function TriggerPage({ initialView = "list" }: { initialView?: View }) {
     }
     setCurrent(active ?? container.querySelector<HTMLElement>("[data-group]")?.dataset.group ?? null);
   };
-  useEffect(spy, [groupBy, query, filter, collapsed, view]);
+  useEffect(spy, [groupBy, query, filter, collapsed, view, rows]);
   const jump = (key: string) => {
     setCurrent(key);
     jumping.current = Date.now() + 700;
@@ -90,7 +93,8 @@ export function TriggerPage({ initialView = "list" }: { initialView?: View }) {
   };
 
   const renderRow = (row: Row) => (
-    <TriggerRow key={row.id} row={row} selected={selected === row.id} onSelect={() => setSelected(row.id)} onToggle={() => toggle(row.id)} />
+    <TriggerRow key={row.id} row={row} selected={selected === row.id} onSelect={() => setSelected(row.id)} live={live}
+      onToggle={() => live ? live.toggle(row) : toggle(row.id)} />
   );
 
   return (
@@ -99,7 +103,8 @@ export function TriggerPage({ initialView = "list" }: { initialView?: View }) {
       style={{
         flex: 1,
         minWidth: 0,
-        height: "100%",
+        height: live ? undefined : "100%",
+        minHeight: 0,
         boxSizing: "border-box",
         padding: "6px 18px 16px 20px",
         display: "flex",
@@ -107,10 +112,10 @@ export function TriggerPage({ initialView = "list" }: { initialView?: View }) {
         gap: 14,
       }}
     >
-      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 12 }}>
+      {!live && <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 12 }}>
         <Heading title="触发器" subtitle="按住前缀再按目标键或滚轮，支持应用范围" />
         <PrimaryButton icon="icons/record.svg" label="录制组合" />
-      </div>
+      </div>}
       <Toolbar
         rows={rows}
         search={search}
@@ -176,6 +181,7 @@ export function TriggerPage({ initialView = "list" }: { initialView?: View }) {
           })}
         {view === "keyboard" && shown > 0 && <KeyboardView rows={shownRows} renderRow={renderRow} />}
         {view === "mouse" && shown > 0 && <MouseView rows={shownRows} renderRow={renderRow} />}
+        {!rows.length && <Caption>还没有触发器</Caption>}
         {rows.length > 0 && shown === 0 && (
           <div style={{ padding: "56px 0", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
             <IconTile path="icons/search.svg" color="ACCENT_2" size={48} />
@@ -184,7 +190,7 @@ export function TriggerPage({ initialView = "list" }: { initialView?: View }) {
         )}
       </div>
       </div>
-      <Caption>最多 512 条触发器，每条最多 8 个前缀。单独按下未用于组合的前缀时，原输入会补发给应用。</Caption>
+      {live ? <Caption>手势圆点标记起点。程序、脚本等只读动作请到桌面端调整。</Caption> : <Caption>最多 512 条触发器，每条最多 8 个前缀。单独按下未用于组合的前缀时，原输入会补发给应用。</Caption>}
     </div>
   );
 }
@@ -280,7 +286,7 @@ function Toolbar(props: ToolbarProps) {
         )}
         <div style={{ flex: 1 }} />
         <div style={{ ...mono, flex: "none", fontSize: 11.5, color: c("TEXT_FAINT") }}>
-          {props.shown} / {rows.length} 条 · {enabled} 启用 · 本次 0
+          {props.shown} / {rows.length} 条 · {enabled} 启用
         </div>
         {props.view === "list" && (
           <Dropdown
@@ -391,7 +397,7 @@ function Dropdown(props: {
   );
 }
 
-export function TriggerRow({ row, selected, onSelect, onToggle }: { row: Row; selected: boolean; onSelect: () => void; onToggle: () => void }) {
+export function TriggerRow({ row, live, selected, onSelect, onToggle }: { row: Row; live?: LiveList; selected: boolean; onSelect: () => void; onToggle: () => void }) {
   return (
     <div
       className={selected ? undefined : "hover-row"}
@@ -412,9 +418,14 @@ export function TriggerRow({ row, selected, onSelect, onToggle }: { row: Row; se
       )}
       <div
         onClick={onSelect}
-        style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 10, cursor: "pointer", opacity: row.enabled ? 1 : 0.45 }}
+        style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 10, cursor: "pointer", opacity: row.enabled ? 1 : 0.68 }}
       >
-        <IconTile path={row.icon} color={row.tint} size={28} />
+        {live && row.gesture ? <svg role="img" aria-label="手势轨迹" viewBox="-1360 -1360 2720 2720" width={32} height={32}
+          style={{ flex: "none", color: c("ACCENT") }}>
+          <polyline points={row.gesture.map(p => p.join(",")).join(" ")} fill="none" stroke="currentColor"
+            strokeWidth={160} strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx={row.gesture[0][0]} cy={row.gesture[0][1]} r={295} fill="currentColor"/>
+        </svg> : <IconTile path={row.icon} color={row.tint} size={28} />}
         <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 5 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <div className="truncate" style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 600 }}>
@@ -422,15 +433,19 @@ export function TriggerRow({ row, selected, onSelect, onToggle }: { row: Row; se
             </div>
             {!row.enabled && <div style={{ flex: "none", fontSize: 11, color: c("TEXT_FAINT") }}>已停用</div>}
           </div>
-          <div style={{ minWidth: 0, display: "flex", alignItems: "center", gap: 10 }}>
+          <div className="binding-detail" style={{ minWidth: 0, display: "flex", alignItems: "center", gap: 10 }}>
             <Combo caps={row.caps} />
-            <div className="truncate" style={{ flex: 1, minWidth: 0, fontSize: 12, color: c(row.detail_color) }}>
+            <div className="truncate" title={row.detail} style={{ flex: 1, minWidth: 0, fontSize: 12, color: c(row.detail_color) }}>
               {row.detail}
             </div>
           </div>
         </div>
       </div>
-      <Switch on={row.enabled} onClick={onToggle} />
+      {live && !row.editable ? <span className="binding-readonly" title="请到桌面端调整此动作">只读</span>
+        : <button type="button" role="switch" aria-label={row.name} aria-checked={row.enabled}
+            style={{ padding: 0, border: 0, background: "transparent" }} disabled={live?.busy} onClick={onToggle}>
+            <Switch on={row.enabled}/>
+          </button>}
     </div>
   );
 }
@@ -447,6 +462,7 @@ function GroupHeader(props: {
   return (
     <div
       onClick={props.onClick}
+      className="binding-group-label"
       style={{
         flex: "none",
         display: "flex",
@@ -483,7 +499,7 @@ interface NavItem {
 /** 分组导航列：样式沿用应用侧栏的导航项，计数用等宽字体，整组停用时变暗。 */
 function GroupNav({ items, current, onPick }: { items: NavItem[]; current: string | null; onPick: (key: string) => void }) {
   return (
-    <div
+    <div className="binding-groups"
       style={{
         flex: "none",
         width: 168,

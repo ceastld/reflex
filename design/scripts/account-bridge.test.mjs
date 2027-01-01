@@ -173,3 +173,41 @@ test("客户端超时会收到中止信号", async t => {
   assert.equal((await post({ op: "status" })).status, 504);
   assert.equal(cancelled, true);
 });
+
+test("本机触发器只接受已有编号和开关，公开行与手势坐标严格受限", async t => {
+  const max = "18446744073709551615";
+  const revision = "b".repeat(64);
+  const read = { op: "bindings", accountKey };
+  const write = { op: "saveBindings", accountKey, revision, enabled: { [max]: false } };
+  const row = {
+    id: max, enabled: false, editable: true, name: "发送快捷键 · Ctrl+C", icon: "icons/keyboard.svg",
+    tint: "ACCENT", caps: [{ label: "鼠标右键", mouse: true, prefix: false, arrow: null, title: null }],
+    detail: "chrome", detail_color: "TEXT", text: "ctrl+c chrome", chord: [], prefix: "",
+    facets: { input: "手势", action: "发送快捷键", scope: "应用", status: "已停用" },
+    key_terminal: false, key_slots: [], held_slots: [], mouse_terminal: [], mouse_prefix: [],
+    gesture: Array.from({ length: 32 }, (_, i) => [i * 60 - 1000, 25]),
+  };
+  let view = { accountKey, revision, rows: [row] };
+  const { post, calls } = await setup(t, { reply: () => JSON.stringify(view) });
+  for (const bad of [
+    { ...read, revision }, { ...write, command: "abc" }, { ...write, revision: "1" },
+    ...[{}, { [id]: true }, { "01": true }, { "18446744073709551616": true }, { [max]: 0 },
+      { "-2": false }, { "1": { action: "command" } }].map(enabled => ({ ...write, enabled })),
+  ]) assert.equal((await post(bad)).status, 400);
+  assert.deepEqual(calls, []);
+  for (const body of [read, write]) {
+    const result = await post(body);
+    assert.equal(result.status, 200);
+    assert.deepEqual(await result.json(), view);
+    assert.deepEqual(calls.at(-1), ["--web-account", JSON.stringify(body)]);
+  }
+  for (const bad of [
+    { id: 1 }, { action: { kind: "command" } }, { editable: 1 }, { caps: [{ ...row.caps[0], path: "secret" }] },
+    { gesture: [[0, 1]] }, { gesture: row.gesture.map(() => [0, 1001]) }, { facets: { raw: "secret" } },
+  ]) {
+    view = { accountKey, revision, rows: [{ ...row, ...bad }] };
+    const result = await post(read);
+    assert.equal(result.status, 502);
+    assert.doesNotMatch(await result.text(), /secret/);
+  }
+});

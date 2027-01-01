@@ -47,14 +47,44 @@ function projectedFile(file) {
         && wheel.app_overrides.every(app => record(app) && only(app, ["process", "slots"]) && slots(app.slots)))));
 }
 
+function bindingId(id) {
+  return typeof id === "string" && /^(0|[1-9][0-9]{0,19})$/.test(id) && BigInt(id) <= 0xffffffffffffffffn;
+}
+
+function projectedRow(row) {
+  const strings = v => Array.isArray(v) && v.every(s => typeof s === "string");
+  return record(row) && only(row, ["id", "name", "enabled", "editable", "gesture", "icon", "tint",
+    "caps", "detail", "detail_color", "text", "chord", "prefix", "facets", "key_terminal", "key_slots",
+    "held_slots", "mouse_terminal", "mouse_prefix"])
+    && bindingId(row.id) && typeof row.enabled === "boolean" && typeof row.editable === "boolean"
+    && typeof row.key_terminal === "boolean"
+    && strings([row.name, row.icon, row.tint, row.detail, row.detail_color, row.text, row.prefix])
+    && strings(row.chord) && strings(row.mouse_terminal) && strings(row.mouse_prefix)
+    && [row.key_slots, row.held_slots].every(slots => Array.isArray(slots) && slots.every(Number.isInteger))
+    && record(row.facets) && only(row.facets, ["input", "action", "scope", "status"])
+    && strings(Object.values(row.facets))
+    && Array.isArray(row.caps) && row.caps.every(cap => record(cap)
+      && only(cap, ["label", "mouse", "prefix", "arrow", "title"])
+      && typeof cap.label === "string" && typeof cap.mouse === "boolean" && typeof cap.prefix === "boolean"
+      && [cap.arrow, cap.title].every(v => v === null || typeof v === "string"))
+    && (row.gesture === null || (Array.isArray(row.gesture) && row.gesture.length === 32
+      && row.gesture.every(p => Array.isArray(p) && p.length === 2
+        && p.every(v => Number.isInteger(v) && Math.abs(v) <= 1000))));
+}
+
 function valid(body) {
   if (!record(body)) return false;
   if (body.op === "settings" || body.op === "status") return only(body, ["op"]);
   if (typeof body.accountKey !== "string" || !hex.test(body.accountKey)) return false;
   const common = ["op", "accountKey"];
-  if (body.op === "read" || body.op === "wheels") return only(body, common);
+  if (["read", "wheels", "bindings"].includes(body.op)) return only(body, common);
   const { revision, file, theme, excluded, enabled } = body;
   if (typeof revision !== "string") return false;
+  if (body.op === "saveBindings") {
+    return only(body, [...common, "revision", "enabled"]) && hex.test(revision) && record(enabled)
+      && Object.keys(enabled).length > 0 && Object.keys(enabled).length <= 512
+      && Object.entries(enabled).every(([id, value]) => bindingId(id) && typeof value === "boolean");
+  }
   if (body.op === "saveWheels") {
     return only(body, [...common, "revision", "file"]) && hex.test(revision) && projectedFile(file);
   }
@@ -76,6 +106,11 @@ function publicResult(body, result) {
     return only(result, status) && ["paused", "enabled"].includes(result.state) && hex.test(result.accountKey);
   }
   if (body.accountKey !== result.accountKey) return false;
+  if (body.op === "bindings" || body.op === "saveBindings") {
+    return only(result, ["accountKey", "revision", "rows"]) && typeof result.revision === "string"
+      && hex.test(result.revision) && Array.isArray(result.rows) && result.rows.length <= 512
+      && result.rows.every(projectedRow);
+  }
   if (body.op === "wheels" || body.op === "saveWheels") {
     return only(result, ["accountKey", "revision", "file"]) && hex.test(result.revision)
       && projectedFile(result.file);

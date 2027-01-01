@@ -413,3 +413,19 @@ test("拒绝非法动作和悬空编号，不能借导入文件覆盖内置动�
   const exported = JSON.parse(wheelDraft(data.scenes, extra)).wheels[0];
   assert.deepEqual(exported.app_overrides[0].slots[6].action, {kind:"send_shortcut", keys:[0xa2,0x09]});
 });
+
+test("本机触发器使用原始字符串编号，校验手势与开关权限，并共用预览的筛选逻辑", async () => {
+  const { desktopRows, readPreview } = await server.ssrLoadModule("/src/readPreview.ts");
+  const { visible } = await server.ssrLoadModule("/src/data.ts");
+  const { default: fixture } = await server.ssrLoadModule("/data/ui-browse.json");
+  const preview = readPreview(JSON.stringify(fixture));
+  const row = { ...preview.rows[0], id: "18446744073709551615", editable: true,
+    gesture: Array(32).fill([0, -1000]), text: "chrome 按键 ctrl+c" };
+  const rows = desktopRows([row, { ...row, id: "18446744073709551614", editable: false, gesture: null }]);
+  assert.deepEqual(visible(rows, "chrome ctrl+c", {}).map(r => r.id), [row.id, "18446744073709551614"]);
+  assert.throws(() => desktopRows([row, row]));
+  for (const change of [
+    { id: 9 }, { id: "09" }, { id: "18446744073709551616" }, { editable: "yes" },
+    { gesture: [[1, 0]] }, { gesture: Array(32).fill([0, -1001]) }, { facets: {} },
+  ]) assert.throws(() => desktopRows([{ ...row, ...change }]));
+});

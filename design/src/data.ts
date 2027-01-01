@@ -14,7 +14,9 @@ export interface Cap {
 }
 
 export interface Row {
-  id: number;
+  id: number | string;
+  gesture?: [number, number][] | null;
+  editable?: boolean;
   name: string;
   enabled: boolean;
   icon: string;
