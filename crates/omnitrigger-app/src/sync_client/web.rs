@@ -6,7 +6,7 @@ use super::{
 use crate::{appearance, settings};
 use omnitrigger_core::ExcludedApplications;
 use omnitrigger_sync::{
-    reconcile, BuiltInAction, Commit, Snapshot, Theme, WorkspaceData, ALINKO_ENDPOINT,
+    reconcile, Collection, Commit, Snapshot, Theme, WorkspaceData, ALINKO_ENDPOINT,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -51,6 +51,7 @@ fn status(link: &Link) -> Value {
     json!({
         "state": if link.enabled { "enabled" } else { "paused" },
         "accountKey": public_key(link),
+        "gestureSync": link.gestures,
         "name": link.account.name,
         "service": if link.endpoint == ALINKO_ENDPOINT { "Alinko" } else { "自建服务" },
     })
@@ -67,11 +68,7 @@ fn view(link: &Link, snapshot: &Snapshot) -> Value {
             .triggers
             .iter()
             .map(|(id, trigger)| {
-                let action = match trigger.action {
-                    BuiltInAction::Notification => "通知",
-                    BuiltInAction::ShowPanel => "触发面板",
-                    BuiltInAction::ShowSearch => "快速搜索",
-                };
+                let action = projection::action_label(trigger.action);
                 json!({
                     "id": id,
                     "title": omnitrigger_windows::format_trigger(&trigger.spec(0)),
@@ -178,11 +175,17 @@ fn preflight(
     let theme = appearance::load(config).map_err(|_| LOCAL)?;
     let configuration = settings::load_trigger_configuration(config, true).map_err(|_| LOCAL)?;
     let mut ids = device.ids.clone();
-    let mut local = projection::extract(theme, &configuration, &mut ids, current);
     let empty = WorkspaceData::default();
-    let base = if let Some(last) = &device.baseline {
-        &last.data
-    } else {
+    let base = device.baseline.as_ref().map_or(&empty, |last| &last.data);
+    let mut local = projection::extract(
+        theme,
+        &configuration,
+        &mut ids,
+        base,
+        current,
+        Collection::Basic,
+    );
+    if device.baseline.is_none() {
         // 首次同步前，尚未落盘的内置值不代表用户修改。
         if !appearance::path_for(config)
             .try_exists()
@@ -194,11 +197,11 @@ fn preflight(
             local.triggers.clear();
             local.excluded_applications = None;
         }
-        &empty
-    };
+    }
     let merged = checked_merge(base, &local, current, next)?;
     // 只预演桌面合并。未同步的本机修改不会随网页保存一并上传。
-    projection::plan(&configuration, theme, &ids, &merged).map_err(|_| CONFLICT)?;
+    projection::plan(&configuration, theme, &ids, &merged, Collection::Basic)
+        .map_err(|_| CONFLICT)?;
     Ok(())
 }
 
@@ -215,7 +218,7 @@ pub(crate) fn handle(config: &Path, input: Value) -> Result<Value, String> {
         Request::Save(edit) => (edit.account_key.clone(), Some(edit)),
     };
     with_session(config, &key, |link, api, token, device| {
-        let remote = api.workspace(token).map_err(api_error)?;
+        let remote = api.workspace(token, Collection::Basic).map_err(api_error)?;
         if device
             .baseline
             .as_ref()
@@ -235,7 +238,10 @@ pub(crate) fn handle(config: &Path, input: Value) -> Result<Value, String> {
             base_revision: remote.revision,
             data: next.clone(),
         };
-        match api.commit(token, commit).map_err(api_error)? {
+        match api
+            .commit(token, commit, Collection::Basic)
+            .map_err(api_error)?
+        {
             Save::Applied(saved) if saved.data == next && saved.revision > remote.revision => {
                 Ok(view(link, &saved))
             }
@@ -248,7 +254,7 @@ pub(crate) fn handle(config: &Path, input: Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omnitrigger_sync::{Account, Activation, InputButton, Trigger};
+    use omnitrigger_sync::{Account, Activation, BuiltInAction, InputButton, Trigger};
 
     #[cfg(windows)]
     mod roundtrip;
@@ -337,8 +343,10 @@ mod tests {
                 name: "示例".into(),
             },
             enabled: true,
+            gestures: false,
         };
         let value = view(&link, &snapshot());
+        assert_eq!(value["gestureSync"], false);
         assert_eq!(value["revision"], (u64::MAX - 1).to_string());
         assert_eq!(value["triggers"][0]["title"], "左 Ctrl + 滚轮上滚");
         assert!(!value.to_string().contains(&link.endpoint));

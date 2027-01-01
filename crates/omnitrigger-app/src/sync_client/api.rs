@@ -1,8 +1,8 @@
 use super::{loopback::Loopback, Pairing};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use omnitrigger_sync::{
-    Account, Commit, DesktopGrant, DesktopLogin, DesktopTicket, PairRequest, PairTicket, Snapshot,
-    ALINKO_ENDPOINT, MAX_BODY_BYTES, PAIR_SECONDS,
+    Account, Collection, Commit, DesktopGrant, DesktopLogin, DesktopTicket, PairRequest,
+    PairTicket, Snapshot, ALINKO_ENDPOINT, MAX_BODY_BYTES, PAIR_SECONDS,
 };
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
@@ -34,6 +34,7 @@ pub(super) enum Error {
     TooLarge,
     LocalCallback,
     LoginExpired,
+    GesturesUnsupported,
 }
 
 impl Error {
@@ -47,6 +48,9 @@ impl Error {
             Self::TooLarge => "同步内容超出服务端大小限制，请减少触发器数量或备注长度。",
             Self::LocalCallback => "无法在本机接收浏览器登录结果，请重试。",
             Self::LoginExpired => "登录请求已失效，请重新登录。",
+            Self::GesturesUnsupported => {
+                "当前服务尚未支持手势同步。基础同步可继续使用。请更新同步服务后重试。"
+            }
         }
         .into()
     }
@@ -157,13 +161,14 @@ impl Api {
         self.get("v1/session", token)
     }
 
-    pub(super) fn workspace(&self, token: &str) -> Result<Snapshot, Error> {
-        let snapshot: Snapshot = self.get("v1/workspace", token)?;
-        snapshot
-            .data
-            .validate()
-            .map_err(|_| Error::InvalidResponse)?;
-        Ok(snapshot)
+    pub(super) fn workspace(&self, token: &str, collection: Collection) -> Result<Snapshot, Error> {
+        let response = self
+            .client
+            .get(self.endpoint(collection_path(collection)).as_str())
+            .header("Authorization", format!("Bearer {token}"))
+            .call()
+            .map_err(|_| Error::Unavailable)?;
+        workspace_response(response, collection, false)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str, token: &str) -> Result<T, Error> {
@@ -176,10 +181,18 @@ impl Api {
         read(response)
     }
 
-    pub(super) fn commit(&self, token: &str, commit: Commit) -> Result<Save, Error> {
+    pub(super) fn commit(
+        &self,
+        token: &str,
+        commit: Commit,
+        collection: Collection,
+    ) -> Result<Save, Error> {
+        collection
+            .validate(&commit.data)
+            .map_err(|_| Error::InvalidResponse)?;
         let response = self
             .client
-            .put(self.endpoint("v1/workspace").as_str())
+            .put(self.endpoint(collection_path(collection)).as_str())
             .header("Authorization", format!("Bearer {token}"))
             .send_json(commit)
             .map_err(|_| Error::Unavailable)?;
@@ -187,15 +200,7 @@ impl Api {
             return Err(Error::TooLarge);
         }
         let stale = response.status().as_u16() == 409;
-        let snapshot: Snapshot = if stale {
-            decode(response)?
-        } else {
-            read(response)?
-        };
-        snapshot
-            .data
-            .validate()
-            .map_err(|_| Error::InvalidResponse)?;
+        let snapshot = workspace_response(response, collection, stale)?;
         Ok(if stale {
             Save::Stale(snapshot)
         } else {
@@ -216,6 +221,43 @@ impl Api {
             Err(Error::Unavailable)
         }
     }
+}
+
+fn collection_path(collection: Collection) -> &'static str {
+    match collection {
+        Collection::Basic => "v1/workspace",
+        Collection::Gestures => "v1/gestures",
+    }
+}
+
+fn workspace_response(
+    response: Response<Body>,
+    collection: Collection,
+    stale: bool,
+) -> Result<Snapshot, Error> {
+    // 空的基础工作区与空的手势工作区形状相同，不能把旧服务的兜底响应当成已支持。
+    if collection == Collection::Gestures {
+        let code = response.status().as_u16();
+        if matches!(code, 404 | 405 | 501)
+            || ((code == 200 || stale)
+                && response
+                    .headers()
+                    .get("x-reflex-collection")
+                    .and_then(|value| value.to_str().ok())
+                    != Some("gestures"))
+        {
+            return Err(Error::GesturesUnsupported);
+        }
+    }
+    let snapshot: Snapshot = if stale {
+        decode(response)?
+    } else {
+        read(response)?
+    };
+    collection
+        .validate(&snapshot.data)
+        .map_err(|_| Error::InvalidResponse)?;
+    Ok(snapshot)
 }
 
 fn read<T: DeserializeOwned>(response: Response<Body>) -> Result<T, Error> {

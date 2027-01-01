@@ -1,14 +1,16 @@
 mod alinko;
+#[cfg(test)]
+mod gesture_tests;
 mod store;
 
 use axum::{
     extract::{DefaultBodyLimit, Path, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
-    Form, Json, Router,
+    Extension, Form, Json, Router,
 };
-use omnitrigger_sync::{Commit, PairRequest, MAX_BODY_BYTES};
+use omnitrigger_sync::{Collection, Commit, PairRequest, Snapshot, MAX_BODY_BYTES};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use store::{Error, Store};
@@ -50,10 +52,16 @@ fn router(service: Service) -> Router {
     } else {
         Router::new().route("/pair/{code}", get(pair_page).post(approve_pair))
     };
+    let workspace_routes = |collection: Collection| {
+        get(workspace)
+            .put(commit_workspace)
+            .layer(Extension(collection))
+    };
     login
         .route("/v1/pair", post(create_pair))
         .route("/v1/session", get(current_account).delete(sign_out))
-        .route("/v1/workspace", get(workspace).put(commit_workspace))
+        .route("/v1/workspace", workspace_routes(Collection::Basic))
+        .route("/v1/gestures", workspace_routes(Collection::Gestures))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(service)
 }
@@ -106,29 +114,40 @@ async fn sign_out(
 
 async fn workspace(
     State(service): State<Service>,
+    Extension(collection): Extension<Collection>,
     headers: HeaderMap,
-) -> Result<impl IntoResponse, Error> {
+) -> Result<Response, Error> {
     let hash = credentials(&headers)?;
-    database(service, move |store| store.workspace(&hash))
-        .await
-        .map(Json)
+    let snapshot = database(service, move |store| store.workspace(&hash, collection)).await?;
+    Ok(workspace_response(collection, StatusCode::OK, snapshot))
 }
 
 async fn commit_workspace(
     State(service): State<Service>,
+    Extension(collection): Extension<Collection>,
     headers: HeaderMap,
     Json(input): Json<Commit>,
-) -> Result<impl IntoResponse, Error> {
+) -> Result<Response, Error> {
     let hash = credentials(&headers)?;
-    let (applied, snapshot) = database(service, move |store| store.commit(&hash, input)).await?;
-    Ok((
-        if applied {
-            StatusCode::OK
-        } else {
-            StatusCode::CONFLICT
-        },
-        Json(snapshot),
-    ))
+    let (applied, snapshot) =
+        database(service, move |store| store.commit(&hash, collection, input)).await?;
+    let status = if applied {
+        StatusCode::OK
+    } else {
+        StatusCode::CONFLICT
+    };
+    Ok(workspace_response(collection, status, snapshot))
+}
+
+fn workspace_response(collection: Collection, status: StatusCode, snapshot: Snapshot) -> Response {
+    let mut response = (status, Json(snapshot)).into_response();
+    // 空手势列表和空基础工作区的 JSON 相同，客户端还需确认服务支持这条独立路由。
+    if collection == Collection::Gestures {
+        response
+            .headers_mut()
+            .insert("x-reflex-collection", HeaderValue::from_static("gestures"));
+    }
+    response
 }
 
 #[derive(Deserialize)]

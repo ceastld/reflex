@@ -82,6 +82,8 @@ function checkedRows(rows: unknown, meta: {
     if (desktop) {
       check(string(row.id) && /^(0|[1-9][0-9]{0,19})$/.test(row.id)
         && BigInt(row.id) <= 0xffffffffffffffffn && typeof row.editable === "boolean", "本机触发器编号或权限");
+      check(row.portableGesture === undefined || row.portableGesture === false ||
+        (row.portableGesture === true && row.editable && row.gesture !== null), "手势同步范围");
       check(row.gesture === null || (Array.isArray(row.gesture) && row.gesture.length === 32
         && row.gesture.every(p => Array.isArray(p) && p.length === 2
           && p.every(v => Number.isInteger(v) && Math.abs(v) <= 1000))), "本机手势");

@@ -5,7 +5,7 @@ use crate::{
     appearance, settings,
     sync_client::{self, credentials, web, Api, Link, Pairing, SyncResult},
 };
-use omnitrigger_sync::{Commit, Snapshot};
+use omnitrigger_sync::{Collection, Commit, Snapshot};
 use serde_json::json;
 use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
@@ -52,6 +52,14 @@ fn respond(mut socket: TcpStream, account: &Mutex<Option<Account>>, cloud: &mut 
             None => ("401 Unauthorized", json!({})),
         },
         "GET /v1/workspace HTTP/1.1" => ("200 OK", json!(cloud)),
+        // 模拟旧服务由通用路径兜底，缺少手势能力标识时客户端必须拒绝。
+        "GET /v1/gestures HTTP/1.1" => (
+            "200 OK",
+            json!(Snapshot {
+                revision: 0,
+                data: Default::default()
+            }),
+        ),
         "PUT /v1/workspace HTTP/1.1" => {
             let commit: Commit = serde_json::from_reader(input.take(length.unwrap())).unwrap();
             assert_eq!(commit.base_revision, cloud.revision);
@@ -77,7 +85,10 @@ fn round_trip(config: &Path, endpoint: &str, account: &Mutex<Option<Account>>) {
     let link = sync_client::finish(config, &pairing).unwrap().unwrap();
     let status = || web::handle(config, json!({"op":"status"})).unwrap();
     assert_eq!(status()["state"], "paused");
-    let link = sync_client::set_enabled(config, &link, true).unwrap();
+    let link = sync_client::set_collection(config, &link, Collection::Basic, true).unwrap();
+    let error = sync_client::set_collection(config, &link, Collection::Gestures, true).unwrap_err();
+    assert!(error.message().contains("尚未支持手势同步"));
+    assert_eq!(status()["gestureSync"], false);
     let sync = || {
         let report = sync_client::sync(config, &link, None);
         assert!(matches!(report.result.unwrap(), SyncResult::Updated));
@@ -170,6 +181,7 @@ fn web_account_roundtrip() {
             name: "临时账号".into(),
         },
         enabled: false,
+        gestures: false,
     };
     let key = sync_client::credential_key(&config, &link).unwrap();
     assert!(credentials::read(&key).unwrap().is_none());

@@ -1,5 +1,5 @@
-//! 桌面端和同步服务共用的第一版数据契约。
-use omnitrigger_core::{Button, Engine, MouseButton, TriggerSpec, WheelDirection};
+//! 桌面端和同步服务共用的数据契约。基础设置与手势分别校验、修订和合并。
+use omnitrigger_core::{Button, Engine, GestureShape, MouseButton, TriggerSpec, WheelDirection};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -187,6 +187,42 @@ pub enum Activation {
     WheelDown,
     WheelLeft,
     WheelRight,
+    Gesture {
+        button: InputButton,
+        #[serde(with = "gesture_shape")]
+        shape: GestureShape,
+    },
+}
+
+mod gesture_shape {
+    use omnitrigger_core::{GestureShape, GESTURE_SHAPE_POINTS};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        shape: &GestureShape,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        shape.points().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<GestureShape, D::Error> {
+        let points = <[(i16, i16); GESTURE_SHAPE_POINTS]>::deserialize(deserializer)?;
+        checked(&points).map_err(serde::de::Error::custom)
+    }
+
+    // 跨设备传输的是已保存的模板。拒绝依赖导入端重新采样、平移或缩放的轨迹。
+    pub(super) fn checked(
+        points: &[(i16, i16); GESTURE_SHAPE_POINTS],
+    ) -> Result<GestureShape, &'static str> {
+        let raw = points.map(|(x, y)| (i32::from(x), i32::from(y)));
+        let shape = GestureShape::from_points(&raw).map_err(|_| "手势轨迹无效。")?;
+        if shape.points() != points {
+            return Err("手势轨迹未按标准坐标保存。");
+        }
+        Ok(shape)
+    }
 }
 
 impl From<Activation> for omnitrigger_core::Activation {
@@ -204,6 +240,10 @@ impl From<Activation> for omnitrigger_core::Activation {
             Activation::WheelDown => Self::Wheel(WheelDirection::Down),
             Activation::WheelLeft => Self::Wheel(WheelDirection::Left),
             Activation::WheelRight => Self::Wheel(WheelDirection::Right),
+            Activation::Gesture { button, shape } => Self::Gesture {
+                button: button.into(),
+                shape,
+            },
         }
     }
 }
@@ -226,7 +266,11 @@ impl TryFrom<omnitrigger_core::Activation> for Activation {
             Input::Wheel(WheelDirection::Down) => Self::WheelDown,
             Input::Wheel(WheelDirection::Left) => Self::WheelLeft,
             Input::Wheel(WheelDirection::Right) => Self::WheelRight,
-            Input::Drag { .. } | Input::Gesture { .. } => return Err(()),
+            Input::Gesture { button, shape } => Self::Gesture {
+                button: button.into(),
+                shape,
+            },
+            Input::Drag { .. } => return Err(()),
         })
     }
 }
@@ -237,11 +281,40 @@ pub enum BuiltInAction {
     Notification,
     ShowPanel,
     ShowSearch,
+    Copy,
+    Paste,
+    Backspace,
+    ClipToggle,
+    ClipShow,
+    FileMenu,
+    ClipboardMenu,
+    WindowMenu,
+    TextMenu,
+    SearchToggle,
+    SearchClipboard,
 }
 
 impl WorkspaceData {
+    /// 保持原有工作区的字段和动作范围，避免旧设备接收到无法识别的绑定。
     pub fn validate(&self) -> Result<(), &'static str> {
-        if let Some(names) = &self.excluded_applications {
+        Collection::Basic.validate(self)
+    }
+}
+
+/// 集合由请求的接口决定，不能通过修改上传内容来切换。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Collection {
+    Basic,
+    Gestures,
+}
+
+impl Collection {
+    pub fn validate(self, data: &WorkspaceData) -> Result<(), &'static str> {
+        if self == Self::Gestures && (data.theme.is_some() || data.excluded_applications.is_some())
+        {
+            return Err("手势集合不能包含主题或全局黑名单。");
+        }
+        if let Some(names) = &data.excluded_applications {
             if names.len() > MAX_EXCLUSIONS
                 || names.iter().any(|name| name.is_empty() || name.len() > 256)
                 || omnitrigger_core::ExcludedApplications::new(names.clone()).is_err()
@@ -249,18 +322,33 @@ impl WorkspaceData {
                 return Err("全局黑名单包含无效的进程名或条目过多。");
             }
         }
-        if self.triggers.len() > MAX_TRIGGERS || self.triggers.keys().any(Uuid::is_nil) {
+        if data.triggers.len() > MAX_TRIGGERS || data.triggers.keys().any(Uuid::is_nil) {
             return Err("触发器编号无效或条目过多。");
         }
-        for trigger in self.triggers.values() {
+        for trigger in data.triggers.values() {
+            let gesture = matches!(trigger.activation, Activation::Gesture { .. });
+            if gesture != (self == Self::Gestures) {
+                return Err("触发器类型与同步集合不符。");
+            }
+            if self == Self::Basic
+                && !matches!(
+                    trigger.action,
+                    BuiltInAction::Notification
+                        | BuiltInAction::ShowPanel
+                        | BuiltInAction::ShowSearch
+                )
+            {
+                return Err("基础触发器不支持此动作。");
+            }
             if trigger.held.len() > 16
+                || (gesture && trigger.message.trim().is_empty())
                 || trigger.message.len() > MAX_MESSAGE_BYTES
                 || trigger.message.contains('\0')
             {
-                return Err("触发器内容超出首版同步范围。");
+                return Err("触发器内容超出同步范围。");
             }
         }
-        let specs = self
+        let specs = data
             .triggers
             .values()
             .enumerate()
@@ -368,6 +456,112 @@ mod tests {
             enabled: true,
             action: BuiltInAction::Notification,
         }
+    }
+
+    fn gesture() -> Trigger {
+        Trigger {
+            held: vec![],
+            activation: Activation::Gesture {
+                button: InputButton::Middle,
+                shape: GestureShape::from_polyline(&[(29, 8), (0, 15), (0, 32), (33, 45)]).unwrap(),
+            },
+            message: "复制".into(),
+            enabled: true,
+            action: BuiltInAction::Copy,
+        }
+    }
+
+    #[test]
+    fn gesture_shape_keeps_direction_and_rejects_noncanonical_points() {
+        let activation = gesture().activation;
+        let native = omnitrigger_core::Activation::from(activation);
+        assert_eq!(Activation::try_from(native), Ok(activation));
+        let omnitrigger_core::Activation::Gesture {
+            button: Button::Mouse(MouseButton::Middle),
+            shape,
+        } = native
+        else {
+            panic!("手势类型或按键发生变化");
+        };
+        for expected in [shape, shape.reversed()] {
+            assert_eq!(gesture_shape::checked(expected.points()), Ok(expected));
+        }
+        for invalid in [
+            shape.points().map(|_| (0, 0)),
+            shape.points().map(|(x, y)| (x / 2, y / 2)),
+            shape.points().map(|(x, y)| (x + 1, y)),
+            shape.points().map(|(x, y)| (x * 2, y * 2)),
+        ] {
+            assert!(gesture_shape::checked(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn collections_reject_cross_writes_and_allow_empty_gesture_deletion() {
+        let id = Uuid::from_u128(1);
+        let mut data = WorkspaceData::default();
+        assert_eq!(Collection::Gestures.validate(&data), Ok(()));
+        data.triggers.insert(id, notice("原有触发器"));
+        assert_eq!(data.validate(), Ok(()));
+        assert!(Collection::Gestures.validate(&data).is_err());
+        for action in [
+            BuiltInAction::Copy,
+            BuiltInAction::Paste,
+            BuiltInAction::Backspace,
+            BuiltInAction::ClipToggle,
+            BuiltInAction::ClipShow,
+            BuiltInAction::FileMenu,
+            BuiltInAction::ClipboardMenu,
+            BuiltInAction::WindowMenu,
+            BuiltInAction::TextMenu,
+            BuiltInAction::SearchToggle,
+            BuiltInAction::SearchClipboard,
+        ] {
+            data.triggers.insert(
+                id,
+                Trigger {
+                    action,
+                    ..notice("")
+                },
+            );
+            assert!(data.validate().is_err());
+            data.triggers.insert(
+                id,
+                Trigger {
+                    action,
+                    ..gesture()
+                },
+            );
+            assert_eq!(Collection::Gestures.validate(&data), Ok(()));
+        }
+        data.triggers.get_mut(&id).unwrap().action = BuiltInAction::Notification;
+        assert!(data.validate().is_err());
+        assert_eq!(Collection::Gestures.validate(&data), Ok(()));
+        data.triggers.get_mut(&id).unwrap().message = "  ".into();
+        assert!(Collection::Gestures.validate(&data).is_err());
+        data.triggers.get_mut(&id).unwrap().message = "复制".into();
+        data.theme = Some(Theme::System);
+        assert!(Collection::Gestures.validate(&data).is_err());
+        data.theme = None;
+        data.excluded_applications = Some(vec![]);
+        assert!(Collection::Gestures.validate(&data).is_err());
+    }
+
+    #[test]
+    fn gesture_registration_rejects_non_mouse_input_and_duplicate_templates() {
+        let id = Uuid::from_u128(1);
+        let mut data = WorkspaceData {
+            triggers: BTreeMap::from([(id, gesture()), (Uuid::from_u128(2), gesture())]),
+            ..WorkspaceData::default()
+        };
+        assert!(Collection::Gestures.validate(&data).is_err());
+        data.triggers.remove(&id);
+        assert_eq!(Collection::Gestures.validate(&data), Ok(()));
+        let trigger = data.triggers.values_mut().next().unwrap();
+        if let Activation::Gesture { button, .. } = &mut trigger.activation {
+            *button = InputButton::Key(65);
+        }
+        assert!(Collection::Gestures.validate(&data).is_err());
     }
 
     #[test]

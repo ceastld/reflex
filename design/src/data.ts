@@ -17,6 +17,7 @@ export interface Row {
   id: number | string;
   gesture?: [number, number][] | null;
   editable?: boolean;
+  portableGesture?: boolean;
   name: string;
   enabled: boolean;
   icon: string;

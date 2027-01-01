@@ -28,6 +28,11 @@
 .binding-source {background:var(--surface);padding:3px;border-radius:9px;gap:2px}
 .binding-source button {height:30px;padding:0 13px;border-radius:6px;font-size:13px;color:var(--minor);cursor:pointer}
 .binding-source button[aria-pressed=true] {background:var(--paper);color:var(--blue);box-shadow:0 1px 4px #20375b1a;font-weight:600}
+.binding-actions {flex-wrap:wrap}
+.studio .gesture-filter[aria-pressed=true],.gesture-scope[data-included=true] {
+  color:var(--blue);background:var(--wash);border-color:var(--blue)
+}
+.gesture-scope {flex:none;color:var(--minor);font-size:11px;border-radius:5px;background:var(--surface);padding:1px 5px}
 .binding-readonly {flex:none;color:var(--minor);font-size:11px;min-width:40px;text-align:center}
 .binding-error {
   margin:0 18px 10px 20px;padding:10px 14px;border-radius:8px;

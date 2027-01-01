@@ -171,7 +171,9 @@ export function AccountWorkspace({ account, request, refresh, openWheels, openBi
       {accountKey && <div className="account-local">
         <div>
           <h3>本机日常配置</h3>
-          <p>与这台电脑的 Reflex 共用。轮盘、手势和场景仅在本机保存。</p>
+          <p>轮盘和场景与本机 Reflex 共用。{account?.state === "enabled" && account.gestureSync
+            ? "已开启全局手势同步，可在本机触发器中查看同步范围。"
+            : "手势保存在本机，可在桌面端的「账号与同步」中开启手势同步。"}</p>
         </div>
         <button className="control outline" disabled={blocked} onClick={openBindings}>
           <Glyph name="keyboard"/>本机触发器

@@ -20,7 +20,7 @@ type Props = { account: AccountStatus | null; openAccount: () => void };
 
 export function DesktopBindings({ account, openAccount }: Props) {
   if (account?.state === "enabled") {
-    return <Editor key={account.accountKey} accountKey={account.accountKey} name={account.name}/>;
+    return <Editor key={account.accountKey} accountKey={account.accountKey} name={account.name} gestureSync={account.gestureSync}/>;
   }
   return <section className="binding-empty">
     <Glyph name="keyboard" size={40}/>
@@ -34,7 +34,8 @@ export function DesktopBindings({ account, openAccount }: Props) {
   </section>;
 }
 
-function Editor({ accountKey, name }: { accountKey: string; name: string }) {
+function Editor({ accountKey, name, gestureSync }: { accountKey: string; name: string; gestureSync?: boolean }) {
+  const [onlyGestures, setOnlyGestures] = useState(false);
   const [base, setBase] = useState<Snapshot | null>(null);
   const [enabled, setEnabled] = useState<Record<string, boolean>>({});
   const count = Object.keys(enabled).length;
@@ -47,6 +48,11 @@ function Editor({ accountKey, name }: { accountKey: string; name: string }) {
     const on = enabled[row.id];
     return { ...row, enabled: on, facets: { ...row.facets, status: on ? "已启用" : DISABLED } };
   }) ?? [], [base, enabled]);
+
+  const gestures = useMemo(() => rows.filter(row => row.gesture), [rows]);
+  const eligible = gestures.filter(row => row.portableGesture).length;
+  const scope = gestureSync === undefined ? "手势仅保存在本机" : (gestureSync
+    ? "手势同步已开启" : "手势同步未开启") + " · " + eligible + " 条符合条件";
 
   // 刷新和写入只替换本次请求对应的快照。失败时保留原始版本和全部开关草稿。
   async function load(save = false) {
@@ -125,9 +131,13 @@ function Editor({ accountKey, name }: { accountKey: string; name: string }) {
       <div className="binding-identity">
         <strong>本机日常配置 · <bdi>{name}</bdi></strong>
         <small role="status">{busy === "read" ? "正在读取…" : note || (count
-          ? "有 " + count + " 处开关修改未保存" : "基础触发器会随账号同步，手势和场景仅保存在本机。")}</small>
+          ? "有 " + count + " 处开关修改未保存" : "基础触发器随账号同步 · " + scope)}</small>
       </div>
       <div className="binding-actions">
+        {(!!gestures.length || onlyGestures) && <button className="control outline gesture-filter"
+          aria-pressed={onlyGestures} onClick={() => setOnlyGestures(!onlyGestures)}>
+          <Glyph name="gesture" size={16}/>只看手势 · {gestures.length}
+        </button>}
         {!!count && <button className="control outline" disabled={!!busy} onClick={() => {
           setEnabled({}); setNote("");
         }}>撤销修改</button>}
@@ -140,6 +150,6 @@ function Editor({ accountKey, name }: { accountKey: string; name: string }) {
       </div>
     </header>
     {error && <div className="binding-error" role="alert">{error}{!!count && " 未保存的开关修改已保留。"}</div>}
-    {base && <TriggerPage live={{ rows, busy: !!busy, toggle }}/>}
+    {base && <TriggerPage live={{ rows: onlyGestures ? gestures : rows, busy: !!busy, toggle, gestureSync }}/>}
   </section>;
 }

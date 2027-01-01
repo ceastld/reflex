@@ -190,6 +190,7 @@ fn web_row(binding: &Binding) -> Value {
     value["detail_color"] = json!(token_name(crate::theme::TEXT_DIM));
     value["text"] = json!(text.to_lowercase());
     value["editable"] = json!(crate::web_workspace::web_editable(binding));
+    value["portableGesture"] = json!(crate::sync_client::is_portable_gesture(binding));
     value["gesture"] = match &binding.spec.activation {
         omnitrigger_core::Activation::Gesture { shape, .. } => json!(shape.points()),
         _ => Value::Null,

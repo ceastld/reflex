@@ -59,7 +59,7 @@ impl DeviceRoot {
         let raw = std::fs::read_to_string(journal_path(&config)).unwrap();
         assert!(!raw.contains(&pairing.token));
         assert_eq!(current(&config).unwrap(), Some(link.clone()));
-        set_enabled(&config, &link, true).unwrap()
+        set_collection(&config, &link, Collection::Basic, true).unwrap()
     }
 }
 
@@ -227,4 +227,129 @@ fn two_local_profiles_sync_changes_conflicts_and_deletions() {
         sync(&second.config(), &second_link, None).result,
         Err(Error::SignedOut)
     ));
+}
+
+#[test]
+#[ignore = "需启动注册模式的本机同步服务和可用的 Windows 凭据管理器"]
+fn gestures_opt_in_roundtrip_with_two_devices_and_web_edits() {
+    use crate::settings::{ActionSpec, Binding};
+    use crate::shortcut::ShortcutAction;
+    use omnitrigger_core::{GestureDirection::*, GestureShape, MouseButton};
+    use serde_json::json;
+
+    let endpoint = std::env::var("OMNITRIGGER_SYNC_TEST_ENDPOINT").unwrap();
+    assert!(endpoint.starts_with("http://127.0.0.1:"));
+    let user = format!("test-{}", &Uuid::new_v4().simple().to_string()[..24]);
+    let a = DeviceRoot::new();
+    let b = DeviceRoot::new();
+    let basic = a.connect(&endpoint, &user, "register");
+    let other = b.connect(&endpoint, &user, "login");
+    let gestures = |d: &DeviceRoot| {
+        d.read()
+            .bindings
+            .into_iter()
+            .filter(is_portable_gesture)
+            .collect::<Vec<_>>()
+    };
+    let change = |d: &DeviceRoot, link: &Link, enabled| {
+        set_collection(&d.config(), link, Collection::Gestures, enabled).unwrap()
+    };
+    let gesture = |id, path: &[_], keys, name: &str| {
+        let mut binding = settings::defaults().remove(0);
+        binding.spec.held.clear();
+        binding.spec.id = id;
+        binding.spec.activation = Activation::Gesture {
+            button: Button::Mouse(MouseButton::Middle),
+            shape: GestureShape::from_directions(path).unwrap(),
+        };
+        binding.action = ActionSpec::SendShortcut(ShortcutAction::new(keys));
+        binding.message = name.into();
+        binding
+    };
+    let authored = [
+        gesture(41, &[Left, Down, Right], vec![162, 67], "复制"),
+        gesture(42, &[DownRight, UpRight], vec![162, 86], "粘贴"),
+        gesture(43, &[Down, Right], vec![162, 86], "另一条粘贴"),
+        gesture(44, &[Left, Up], vec![8], "退格"),
+    ];
+    a.edit(|c| c.bindings.extend_from_slice(&authored));
+    updated(&a, &basic);
+    updated(&b, &other);
+    assert!(gestures(&b).is_empty());
+    let first = change(&a, &basic, true);
+    updated(&a, &first);
+    updated(&b, &other);
+    assert!(gestures(&b).is_empty());
+    assert!(!std::fs::read_to_string(journal_path(&a.config()))
+        .unwrap()
+        .contains("另一条粘贴"));
+    b.edit(|c| c.excluded_applications = ExcludedApplications::new(vec!["game".into()]).unwrap());
+    updated(&b, &other);
+    let second = change(&b, &other, true);
+    updated(&b, &second);
+    let imported = gestures(&b);
+    assert_eq!(imported.len(), 4);
+    for original in &authored {
+        let same = |item: &Binding| item.spec.activation == original.spec.activation;
+        let found = imported.iter().find(|item| same(item)).unwrap();
+        assert_eq!(found.action, original.action);
+        assert_eq!(found.message, original.message);
+    }
+    // 第二台在网页切换开关，编号和轨迹在两边都不可互换。
+    let status = web::handle(&b.config(), json!({"op":"status"})).unwrap();
+    assert_eq!(status["gestureSync"], true);
+    let key = &status["accountKey"];
+    let local = |input| crate::web_workspace::local(&b.config(), input).unwrap();
+    let view = local(json!({"op":"bindings","accountKey":key}));
+    let rows = view["rows"].as_array().unwrap();
+    assert_eq!(
+        rows.iter().filter(|r| r["portableGesture"] == true).count(),
+        4
+    );
+    let copy = imported.iter().find(|item| item.message == "复制").unwrap();
+    local(
+        json!({"op":"saveBindings","accountKey":key,"revision":view["revision"],
+        "enabled":{(copy.spec.id.to_string()):false}}),
+    );
+    updated(&b, &second);
+    updated(&a, &first);
+    assert_eq!(a.read().excluded_applications.names(), ["game"]);
+    assert!(
+        !gestures(&a)
+            .iter()
+            .find(|item| item.spec.id == 41)
+            .unwrap()
+            .enabled
+    );
+    // 一台删除与另一台改名冲突，确认前保留修改，选择云端才删除。
+    a.edit(|c| c.bindings.retain(|binding| binding.spec.id != 42));
+    b.edit(|c| {
+        c.bindings
+            .iter_mut()
+            .find(|x| x.message == "粘贴")
+            .unwrap()
+            .message = "本机修改".into()
+    });
+    updated(&a, &first);
+    let SyncResult::Conflict(review) = sync(&b.config(), &second, None).result.unwrap() else {
+        panic!("应提示手势删除冲突");
+    };
+    assert_eq!(review.collection, Collection::Gestures);
+    assert_eq!(gestures(&b).len(), 4);
+    assert!(matches!(
+        sync(&b.config(), &second, Some((review, ConflictChoice::Remote)))
+            .result
+            .unwrap(),
+        SyncResult::Updated
+    ));
+    assert_eq!(gestures(&b).len(), 3);
+    assert!(gestures(&b).iter().any(|item| item.message == "另一条粘贴"));
+    let paused = change(&b, &second, false);
+    a.edit(|c| c.bindings.retain(|binding| binding.spec.id != 44));
+    updated(&a, &first);
+    updated(&b, &paused);
+    assert_eq!(gestures(&b).len(), 3);
+    let resumed = change(&b, &paused, true);
+    updated(&b, &resumed);
+    assert_eq!(gestures(&b).len(), 2);
 }

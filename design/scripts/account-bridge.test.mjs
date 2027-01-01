@@ -180,7 +180,7 @@ test("本机触发器只接受已有编号和开关，公开行与手势坐标�
   const read = { op: "bindings", accountKey };
   const write = { op: "saveBindings", accountKey, revision, enabled: { [max]: false } };
   const row = {
-    id: max, enabled: false, editable: true, name: "发送快捷键 · Ctrl+C", icon: "icons/keyboard.svg",
+    id: max, enabled: false, editable: true, portableGesture: true, name: "发送快捷键 · Ctrl+C", icon: "icons/keyboard.svg",
     tint: "ACCENT", caps: [{ label: "鼠标右键", mouse: true, prefix: false, arrow: null, title: null }],
     detail: "chrome", detail_color: "TEXT", text: "ctrl+c chrome", chord: [], prefix: "",
     facets: { input: "手势", action: "发送快捷键", scope: "应用", status: "已停用" },
@@ -202,7 +202,7 @@ test("本机触发器只接受已有编号和开关，公开行与手势坐标�
     assert.deepEqual(calls.at(-1), ["--web-account", JSON.stringify(body)]);
   }
   for (const bad of [
-    { id: 1 }, { action: { kind: "command" } }, { editable: 1 }, { caps: [{ ...row.caps[0], path: "secret" }] },
+    { portableGesture: 1 }, { editable: false }, { gesture: null }, { id: 1 }, { action: { kind: "command" } }, { editable: 1 }, { caps: [{ ...row.caps[0], path: "secret" }] },
     { gesture: [[0, 1]] }, { gesture: row.gesture.map(() => [0, 1001]) }, { facets: { raw: "secret" } },
   ]) {
     view = { accountKey, revision, rows: [{ ...row, ...bad }] };
@@ -210,4 +210,16 @@ test("本机触发器只接受已有编号和开关，公开行与手势坐标�
     assert.equal(result.status, 502);
     assert.doesNotMatch(await result.text(), /secret/);
   }
+});
+
+test("账号页只展示桌面手势开关，网页不能自行开启上传", async t => {
+  const replies = [{ ...profile, gestureSync: true }, { ...snapshot, gestureSync: false }, { ...profile, gestureSync: "yes" }];
+  const { post, calls } = await setup(t, { reply: () => JSON.stringify(replies.shift()) });
+  for (const op of ["status", "read", "save", "saveBindings"]) {
+    assert.equal((await post({ ...save, op, gestureSync: true })).status, 400);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal((await (await post({ op: "status" })).json()).gestureSync, true);
+  assert.equal((await (await post({ op: "read", accountKey })).json()).gestureSync, false);
+  assert.equal((await post({ op: "status" })).status, 502);
 });

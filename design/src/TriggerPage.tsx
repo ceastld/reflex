@@ -18,7 +18,7 @@ import { MouseView } from "./MouseView";
 export type View = "list" | "keyboard" | "mouse";
 type Menu = FacetKey | "group" | null;
 
-type LiveList = { rows: Row[]; busy: boolean; toggle: (row: Row) => void };
+type LiveList = { gestureSync?: boolean; rows: Row[]; busy: boolean; toggle: (row: Row) => void };
 
 export function TriggerPage({ initialView = "list", live }: { initialView?: View; live?: LiveList }) {
   const preview = usePreview();
@@ -431,6 +431,9 @@ export function TriggerRow({ row, live, selected, onSelect, onToggle }: { row: R
             <div className="truncate" style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 600 }}>
               {row.name}
             </div>
+            {live && row.gesture && <span className="gesture-scope" data-included={!!live.gestureSync && !!row.portableGesture}>
+              {!row.portableGesture ? "仅本机" : live.gestureSync ? "随账号同步" : "可同步"}
+            </span>}
             {!row.enabled && <div style={{ flex: "none", fontSize: 11, color: c("TEXT_FAINT") }}>已停用</div>}
           </div>
           <div className="binding-detail" style={{ minWidth: 0, display: "flex", alignItems: "center", gap: 10 }}>

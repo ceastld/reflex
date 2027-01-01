@@ -3,7 +3,9 @@ use argon2::{
     Argon2,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use omnitrigger_sync::{Account, Commit, PairTicket, Snapshot, WorkspaceData, PAIR_SECONDS};
+use omnitrigger_sync::{
+    Account, Collection, Commit, PairTicket, Snapshot, WorkspaceData, PAIR_SECONDS,
+};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
@@ -52,7 +54,10 @@ pub enum AlinkoProof<'a> {
 
 impl Store {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        let connection = Connection::open(path)?;
+        Self::initialize(Connection::open(path)?)
+    }
+
+    fn initialize(connection: Connection) -> rusqlite::Result<Self> {
         connection.busy_timeout(Duration::from_secs(3))?;
         connection.execute_batch(
             "PRAGMA foreign_keys = ON;
@@ -62,6 +67,11 @@ impl Store {
                  name TEXT UNIQUE NOT NULL,
                  password TEXT NOT NULL,
                  revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+                 workspace TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS gesture_workspaces (
+                 account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 revision INTEGER NOT NULL CHECK (revision >= 0),
                  workspace TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS pairs (
@@ -324,18 +334,25 @@ impl Store {
         Ok(())
     }
 
-    pub fn workspace(&self, hash: &str) -> Result<Snapshot, Error> {
+    pub fn workspace(&self, hash: &str, collection: Collection) -> Result<Snapshot, Error> {
         let connection = self.connection()?;
         let account = account(&connection, hash, now()?)?;
-        snapshot(&connection, account.id)
+        snapshot(&connection, account.id, collection)
     }
 
-    pub fn commit(&self, hash: &str, pending: Commit) -> Result<(bool, Snapshot), Error> {
-        pending.data.validate().map_err(|_| Error::Invalid)?;
+    pub fn commit(
+        &self,
+        hash: &str,
+        collection: Collection,
+        pending: Commit,
+    ) -> Result<(bool, Snapshot), Error> {
+        collection
+            .validate(&pending.data)
+            .map_err(|_| Error::Invalid)?;
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let account = account(&tx, hash, now()?)?;
-        let current = snapshot(&tx, account.id)?;
+        let current = snapshot(&tx, account.id, collection)?;
         if current.data == pending.data {
             // 客户端未收到前一次应答时，可以提交相同内容取得当前修订。
             return Ok((true, current));
@@ -344,8 +361,16 @@ impl Store {
             return Ok((false, current));
         }
         let revision = current.revision.checked_add(1).ok_or(Error::Unavailable)?;
+        let write = match collection {
+            Collection::Basic => "UPDATE accounts SET revision = ?1, workspace = ?2 WHERE id = ?3",
+            Collection::Gestures => {
+                "INSERT INTO gesture_workspaces (revision, workspace, account_id) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(account_id) DO UPDATE SET
+                     revision = excluded.revision, workspace = excluded.workspace"
+            }
+        };
         tx.execute(
-            "UPDATE accounts SET revision = ?1, workspace = ?2 WHERE id = ?3",
+            write,
             params![
                 revision,
                 serde_json::to_string(&pending.data)?,
@@ -434,20 +459,38 @@ fn account(connection: &Connection, hash: &str, now: u64) -> Result<Account, Err
     })
 }
 
-fn snapshot(connection: &Connection, id: Uuid) -> Result<Snapshot, Error> {
-    let (revision, payload): (u64, String) = connection.query_row(
-        "SELECT revision, workspace FROM accounts WHERE id = ?1",
-        [id.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+fn snapshot(connection: &Connection, id: Uuid, collection: Collection) -> Result<Snapshot, Error> {
+    let read = match collection {
+        Collection::Basic => "SELECT revision, workspace FROM accounts WHERE id = ?1",
+        Collection::Gestures => {
+            "SELECT revision, workspace FROM gesture_workspaces WHERE account_id = ?1"
+        }
+    };
+    let stored: Option<(u64, String)> = connection
+        .query_row(read, [id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let Some((revision, payload)) = stored else {
+        // 旧数据库只需新建空表。账号首次保存手势之前无需写入占位记录。
+        return match collection {
+            Collection::Gestures => Ok(Snapshot {
+                revision: 0,
+                data: WorkspaceData::default(),
+            }),
+            Collection::Basic => Err(Error::Unavailable),
+        };
+    };
     let data = serde_json::from_str(&payload)?;
+    collection.validate(&data).map_err(|_| Error::Unavailable)?;
     Ok(Snapshot { revision, data })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omnitrigger_sync::Theme;
+    use omnitrigger_sync::{
+        Collection::{Basic, Gestures},
+        Theme,
+    };
 
     fn register(store: &Store, material: u8, name: &str) -> String {
         let token = URL_SAFE_NO_PAD.encode([material; 32]);
@@ -473,7 +516,7 @@ mod tests {
                 store.approve_alinko(code, sub, name, AlinkoProof::LegacyPin("wrong")),
                 Err(Error::WrongPin)
             );
-            assert_eq!(store.workspace(&hash), Err(Error::Unauthorized));
+            assert_eq!(store.workspace(&hash, Basic), Err(Error::Unauthorized));
             store
                 .approve_alinko(code, sub, name, AlinkoProof::LegacyPin(&pin))
                 .unwrap();
@@ -491,6 +534,7 @@ mod tests {
         store
             .commit(
                 &first,
+                Basic,
                 Commit {
                     base_revision: 0,
                     data: data.clone(),
@@ -499,13 +543,13 @@ mod tests {
             .unwrap();
         let second = connect(3, "sub1", "更名");
         assert_eq!(store.account(&first).unwrap().name, "更名");
-        assert_eq!(store.workspace(&second).unwrap().data, data);
+        assert_eq!(store.workspace(&second, Basic).unwrap().data, data);
         for other in [password_account, connect(4, "sub2", "alex")] {
-            assert_eq!(store.workspace(&other).unwrap().revision, 0);
+            assert_eq!(store.workspace(&other, Basic).unwrap().revision, 0);
         }
         store.revoke(&first).unwrap();
-        assert_eq!(store.workspace(&first), Err(Error::Unauthorized));
-        assert!(store.workspace(&second).is_ok());
+        assert_eq!(store.workspace(&first, Basic), Err(Error::Unauthorized));
+        assert!(store.workspace(&second, Basic).is_ok());
     }
 
     #[test]
@@ -554,10 +598,10 @@ mod tests {
                 ..Default::default()
             },
         };
-        assert!(store.commit(&first, change.clone()).unwrap().0);
-        assert_eq!(store.workspace(&second).unwrap().data, change.data);
-        assert_eq!(store.workspace(&other).unwrap().data.theme, None);
-        let retry = store.commit(&first, change).unwrap();
+        assert!(store.commit(&first, Basic, change.clone()).unwrap().0);
+        assert_eq!(store.workspace(&second, Basic).unwrap().data, change.data);
+        assert_eq!(store.workspace(&other, Basic).unwrap().data.theme, None);
+        let retry = store.commit(&first, Basic, change).unwrap();
         assert_eq!((retry.0, retry.1.revision), (true, 1));
         let stale = Commit {
             base_revision: 0,
@@ -566,10 +610,47 @@ mod tests {
                 ..Default::default()
             },
         };
-        let rejected = store.commit(&second, stale).unwrap();
+        let rejected = store.commit(&second, Basic, stale).unwrap();
         assert_eq!((rejected.0, rejected.1.revision), (false, 1));
         store.revoke(&second).unwrap();
-        assert_eq!(store.workspace(&second), Err(Error::Unauthorized));
-        assert!(store.workspace(&first).is_ok());
+        assert_eq!(store.workspace(&second, Basic), Err(Error::Unauthorized));
+        assert!(store.workspace(&first, Basic).is_ok());
+    }
+
+    #[test]
+    fn existing_accounts_keep_their_workspace_when_gestures_are_added() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE accounts (
+                id TEXT PRIMARY KEY NOT NULL, name TEXT UNIQUE NOT NULL,
+                password TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+                workspace TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        let id = Uuid::new_v4();
+        let data = WorkspaceData {
+            theme: Some(Theme::Light),
+            excluded_applications: Some(vec!["editor".into()]),
+            ..Default::default()
+        };
+        db.execute(
+            "INSERT INTO accounts VALUES (?1, 'legacy', '', 42, ?2)",
+            params![id.to_string(), serde_json::to_string(&data).unwrap()],
+        )
+        .unwrap();
+        let store = Store::initialize(db).unwrap();
+        let db = store.connection().unwrap();
+        assert_eq!(
+            snapshot(&db, id, Basic).unwrap(),
+            Snapshot { revision: 42, data }
+        );
+        assert_eq!(
+            snapshot(&db, id, Gestures).unwrap(),
+            Snapshot {
+                revision: 0,
+                data: WorkspaceData::default()
+            },
+        );
     }
 }

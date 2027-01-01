@@ -7,7 +7,7 @@ use crate::{
     Workspace,
 };
 use gpui::{div, prelude::*, px, Context, Div, Entity, FontWeight};
-use omnitrigger_sync::{ConflictChoice, ALINKO_ENDPOINT};
+use omnitrigger_sync::{Collection, ConflictChoice, ALINKO_ENDPOINT};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -173,7 +173,12 @@ impl Workspace {
         );
     }
 
-    fn change_account_sync(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    fn change_account_sync(
+        &mut self,
+        collection: Collection,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(link) = self
             .account_sync
             .as_ref()
@@ -183,7 +188,7 @@ impl Workspace {
         };
         self.account_task(
             cx,
-            move || sync_client::set_enabled(&settings::path(), &link, enabled),
+            move || sync_client::set_collection(&settings::path(), &link, collection, enabled),
             |this, result, _| {
                 let state = this.account_sync.as_mut().expect("account UI");
                 match result {
@@ -436,14 +441,16 @@ impl Workspace {
                     })
                     .child(
                         theme::button("account-sync-pause", "暂停同步", Tone::Secondary, available)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.change_account_sync(false, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.change_account_sync(Collection::Basic, false, cx)
+                            })),
                     )
             } else {
                 controls.child(
                     theme::button("account-sync-enable", "开启同步", Tone::Primary, available)
-                        .on_click(cx.listener(|this, _, _, cx| this.change_account_sync(true, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.change_account_sync(Collection::Basic, true, cx)
+                        })),
                 )
             };
             let provider = if link.endpoint == ALINKO_ENDPOINT {
@@ -462,6 +469,26 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, _, cx| this.disconnect_account(cx))),
                 ),
             )
+            .when(link.enabled, |el| {
+                let enabled = link.gestures;
+                el.child(
+                    div().flex().items_center().flex_wrap().gap(px(10.))
+                        .child(theme::button(
+                            "account-sync-gestures",
+                            if enabled { "关闭手势同步" } else { "开启手势同步" },
+                            Tone::Secondary,
+                            available,
+                        ).on_click(cx.listener(move |this, _, _, cx| {
+                            this.change_account_sync(Collection::Gestures, !enabled, cx)
+                        })))
+                        .child(caption(if enabled {
+                            "已开启。关闭后保留本机和云端的手势。"
+                        } else {
+                            "此设备尚未同步手势。请在需要的设备上分别开启。"
+                        })),
+                )
+                .child(caption("同步全局手势的轨迹、按键、说明和开关。支持复制、粘贴、退格、内置菜单、通知、面板和搜索。已启用的手势也会在其他已开启设备上生效。"))
+            })
             .when_some(state.review.as_ref(), |el, review| {
                 el.child(caption(format!(
                     "本机与云端有 {} 处冲突。请选择冲突项采用哪一端的值。",
@@ -739,6 +766,19 @@ mod tests {
                         v.open_account_settings(cx);
                         assert_eq!(v.page, Page::Settings);
                         assert_eq!(v.settings_section, Some(SettingsSection::AccountSync));
+                        for gestures in [false, true] {
+                            v.account_sync.as_mut().unwrap().link = Some(Link {
+                                endpoint: ALINKO_ENDPOINT.into(),
+                                account: omnitrigger_sync::Account {
+                                    id: uuid::Uuid::new_v4(),
+                                    name: "本机界面检查".into(),
+                                },
+                                enabled: true,
+                                gestures,
+                            });
+                            assert!(v.render_account_sync(cx).is_some());
+                        }
+                        v.account_sync.as_mut().unwrap().link = None;
                     })
                     .unwrap();
                 cx.quit();

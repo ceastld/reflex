@@ -53,10 +53,12 @@ function bindingId(id) {
 
 function projectedRow(row) {
   const strings = v => Array.isArray(v) && v.every(s => typeof s === "string");
-  return record(row) && only(row, ["id", "name", "enabled", "editable", "gesture", "icon", "tint",
+  return record(row) && only(row, ["id", "name", "enabled", "editable", "gesture", "portableGesture", "icon", "tint",
     "caps", "detail", "detail_color", "text", "chord", "prefix", "facets", "key_terminal", "key_slots",
     "held_slots", "mouse_terminal", "mouse_prefix"])
     && bindingId(row.id) && typeof row.enabled === "boolean" && typeof row.editable === "boolean"
+    && (row.portableGesture === undefined || typeof row.portableGesture === "boolean")
+    && (!row.portableGesture || (row.editable && row.gesture !== null))
     && typeof row.key_terminal === "boolean"
     && strings([row.name, row.icon, row.tint, row.detail, row.detail_color, row.text, row.prefix])
     && strings(row.chord) && strings(row.mouse_terminal) && strings(row.mouse_prefix)
@@ -100,7 +102,8 @@ function valid(body) {
 
 function publicResult(body, result) {
   if (body.op === "settings") return result.ok === true && only(result, ["ok"]);
-  const status = ["state", "accountKey", "name", "service"];
+  const status = ["state", "accountKey", "name", "service", "gestureSync"];
+  if (result.gestureSync !== undefined && typeof result.gestureSync !== "boolean") return false;
   if (body.op === "status") {
     if (result.state === "signed_out") return only(result, ["state"]);
     return only(result, status) && ["paused", "enabled"].includes(result.state) && hex.test(result.accountKey);
