@@ -1047,7 +1047,7 @@ impl Engine {
     }
 
     /// 只传入物理鼠标位置；平台应在鼠标按下前同步位置，供长按记录起点。
-    /// 鼠标长按在 8 像素半径外取消；仍有拖拽候选时继续等待，不提前回放。
+    /// 鼠标长按在 8 像素半径外取消，仍有拖拽或手势候选时继续等待。
     /// 先推进截止时间，拖拽仅接受严格早于 max_start_ms 的位移；键盘长按不受移动影响。
     pub fn pointer_moved(&mut self, position: (i32, i32), now_ms: u64) -> Decision {
         self.pointer_position = Some(position);
@@ -1922,7 +1922,8 @@ impl Engine {
                         .keys()
                         .all(|button| binding.held.contains(button))
             });
-        if lost_wheel || lost_prefix || (had_timed && self.hold.is_none() && self.drag.is_none()) {
+        // 同键长按失去条件时，仍在等待起笔的手势继续使用按下时的候选和时限。
+        if lost_wheel || lost_prefix || (had_timed && !self.has_pending_activation()) {
             decision.replay.extend(self.flush_pending());
         }
         decision

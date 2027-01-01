@@ -3,6 +3,7 @@ use super::*;
 const CAPS: Button = Button::Key(0x14);
 const W: Button = Button::Key(0x57);
 const RIGHT: Button = Button::Mouse(MouseButton::Right);
+const MIDDLE: Button = Button::Mouse(MouseButton::Middle);
 
 fn rect(left: i32, top: i32, right: i32, bottom: i32) -> ScreenRect {
     ScreenRect {
@@ -724,18 +725,21 @@ fn conditional_press_release_is_owned_outside_and_outside_prefix_cannot_be_borro
     assert!(engine.process(event(InputKind::Up(CAPS))).consume);
 }
 
-#[test]
-fn region_exit_before_time_evaluation_cancels_a_keyboard_hold_at_its_deadline() {
-    let spec = binding(
+fn left_edge_hold(button: Button) -> TriggerSpec {
+    binding(
         1,
         &[],
         Activation::Hold {
-            button: W,
+            button,
             duration_ms: 300,
         },
         edge(ScreenEdge::Left),
-    );
-    let mut engine = engine(vec![spec], (0, 100));
+    )
+}
+
+#[test]
+fn region_exit_before_time_evaluation_cancels_a_keyboard_hold_at_its_deadline() {
+    let mut engine = engine(vec![left_edge_hold(W)], (0, 100));
     engine.process_at(event(InputKind::Down(W)), 0);
     let moved = engine.pointer_moved((100, 100), 300);
     assert!(moved.triggered.is_empty());
@@ -746,6 +750,76 @@ fn region_exit_before_time_evaluation_cancels_a_keyboard_hold_at_its_deadline() 
     assert_eq!(engine.advance_time(700).triggered, [1]);
     engine.pointer_moved((100, 100), 701);
     assert!(engine.process_at(event(InputKind::Up(W)), 702).consume);
+}
+
+fn press_middle_at_left_edge() -> Engine {
+    let hold = left_edge_hold(MIDDLE);
+    let paste = TriggerSpec {
+        id: 2,
+        activation: Activation::Gesture {
+            button: MIDDLE,
+            shape: GestureShape::from_polyline(&[(0, 0), (50, 100), (100, 0)]).unwrap(),
+        },
+        conditions: vec![],
+        ..hold.clone()
+    };
+    let mut engine = engine(vec![hold, paste], (7, 100));
+    let down = engine.process_at(event(InputKind::Down(MIDDLE)), 0);
+    assert!(down.consume && down.replay.is_empty() && down.triggered.is_empty());
+    assert_eq!(engine.next_deadline_ms(), Some(300));
+    engine
+}
+
+#[test]
+fn leaving_a_hold_region_keeps_the_global_middle_gesture() {
+    // 即使越界的首包恰好到达长按时限，也要先撤销长按，再由手势接收这段位移。
+    for at in [10, 300] {
+        let mut engine = press_middle_at_left_edge();
+        assert_eq!(engine.pointer_moved((57, 200), at), Decision::default());
+        assert_eq!(engine.gesture_session(), Some((MIDDLE, true)));
+        assert_eq!(
+            engine.pointer_moved((107, 100), at + 10),
+            Decision::default()
+        );
+        let up = engine.process_at(event(InputKind::Up(MIDDLE)), at + 10);
+        assert!(up.consume && up.replay.is_empty());
+        assert_eq!(up.triggered, [2]);
+        assert_eq!(engine.gesture_session(), None);
+    }
+}
+
+#[test]
+fn middle_click_timeout_and_stationary_hold_keep_their_original_delivery() {
+    let deadline = u64::from(GESTURE_START_MS);
+    let leave = || {
+        let mut engine = press_middle_at_left_edge();
+        // 仅移动 1 px 即离开长按区域，此时还不能确定是点击还是手势。
+        assert_eq!(engine.pointer_moved((8, 100), 10), Decision::default());
+        assert_eq!(engine.next_deadline_ms(), Some(deadline));
+        engine
+    };
+    let release = event(InputKind::Up(MIDDLE));
+    let mut click = leave();
+    let up = click.process_at(release, 20);
+    assert!(up.consume && up.triggered.is_empty());
+    assert_eq!(up.replay, [InputKind::Down(MIDDLE), InputKind::Up(MIDDLE)]);
+
+    let mut timeout = leave();
+    assert_eq!(timeout.advance_time(deadline - 1), Decision::default());
+    let expired = timeout.advance_time(deadline);
+    assert_eq!(expired.replay, [InputKind::Down(MIDDLE)]);
+    assert!(expired.triggered.is_empty());
+    assert_eq!(
+        timeout.process_at(release, deadline + 1),
+        Decision::default()
+    );
+
+    let mut still = press_middle_at_left_edge();
+    let fired = still.advance_time(300);
+    assert_eq!(fired.triggered, [1]);
+    assert!(fired.replay.is_empty() && still.gesture_session().is_none());
+    let up = still.process_at(release, 301);
+    assert!(up.consume && up.replay.is_empty() && up.triggered.is_empty());
 }
 
 #[test]
@@ -776,16 +850,7 @@ fn drag_lifecycle_cancels_on_region_exit_and_drains_the_owned_release() {
 
 #[test]
 fn topology_changes_are_transactional_and_cancel_old_gestures_but_equal_snapshots_do_not() {
-    let spec = binding(
-        1,
-        &[],
-        Activation::Hold {
-            button: W,
-            duration_ms: 300,
-        },
-        edge(ScreenEdge::Left),
-    );
-    let mut engine = engine(vec![spec], (0, 100));
+    let mut engine = engine(vec![left_edge_hold(W)], (0, 100));
     engine.process_at(event(InputKind::Down(W)), 0);
     assert_eq!(
         engine.set_screens(vec![rect(0, 0, 1000, 800)]).unwrap(),
@@ -802,16 +867,7 @@ fn topology_changes_are_transactional_and_cancel_old_gestures_but_equal_snapshot
 
 #[test]
 fn injected_discrete_events_cannot_advance_time_or_flush_regional_pending_input() {
-    let spec = binding(
-        1,
-        &[],
-        Activation::Hold {
-            button: W,
-            duration_ms: 300,
-        },
-        edge(ScreenEdge::Left),
-    );
-    let mut engine = engine(vec![spec], (0, 100));
+    let mut engine = engine(vec![left_edge_hold(W)], (0, 100));
     engine.process_at(event(InputKind::Down(W)), 1000);
     assert_eq!(
         engine.process_at(

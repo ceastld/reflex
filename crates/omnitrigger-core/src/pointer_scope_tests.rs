@@ -136,6 +136,56 @@ fn pointer_scope_loss_cancels_timed_action_without_retargeting_and_equal_context
 }
 
 #[test]
+fn losing_a_scoped_hold_keeps_the_original_gesture_and_its_prefix() {
+    let middle = Button::Mouse(MouseButton::Middle);
+    let mut hold = row(1, scope("reader"));
+    hold.held = vec![CAPS];
+    hold.wheel = WheelPolicy::Notch;
+    hold.activation = Activation::Hold {
+        button: middle,
+        duration_ms: 300,
+    };
+    let mut global = hold.clone();
+    global.id = 2;
+    global.pointer_scope = Default::default();
+    global.activation = Activation::Gesture {
+        button: middle,
+        shape: GestureShape::from_polyline(&[(0, 0), (10, 20), (20, 0)]).unwrap(),
+    };
+    let mut editor = global.clone();
+    editor.id = 3;
+    editor.pointer_scope = scope("editor");
+    let mut e = Engine::new(vec![hold, global, editor]).unwrap();
+
+    for (at, expected) in [(0, 2), (600, 3)] {
+        e.pointer_moved((0, 0), at);
+        if at == 0 {
+            pointer(&mut e, Some("reader"));
+        }
+        for button in [CAPS, middle] {
+            let down = input(&mut e, InputKind::Down(button));
+            assert!(down.consume && down.replay.is_empty() && down.triggered.is_empty());
+        }
+        if at == 0 {
+            assert_eq!(e.next_hold_deadline_ms(), Some(300));
+            // 指针身份先失效，随后变成另一个有同形手势的窗口。
+            assert_eq!(pointer(&mut e, None), Decision::default());
+            assert_eq!(pointer(&mut e, Some("editor")), Decision::default());
+            assert_eq!(e.next_hold_deadline_ms(), None);
+            assert_eq!(e.next_deadline_ms(), Some(u64::from(GESTURE_START_MS)));
+        }
+        // 超过原长按时限，仍应仅使用按下时的候选。
+        assert_eq!(e.pointer_moved((10, 20), at + 310), Decision::default());
+        assert_eq!(e.pointer_moved((20, 0), at + 340), Decision::default());
+        let up = input(&mut e, InputKind::Up(middle));
+        assert!(up.consume && up.replay.is_empty());
+        assert_eq!(up.triggered, [expected]);
+        let prefix = input(&mut e, InputKind::Up(CAPS));
+        assert!(prefix.consume && prefix.replay.is_empty() && prefix.triggered.is_empty());
+    }
+}
+
+#[test]
 fn pointer_scope_conflicts_compare_each_subject_separately_and_reject_invalid_replacement() {
     assert!(Engine::new(vec![row(1, scope("reader")), row(2, scope("other"))]).is_ok());
     let mut foreground_only = row(2, Default::default());

@@ -1,7 +1,11 @@
 use super::*;
-use omnitrigger_core::{Activation, ProcessScope, WheelDirection, WheelPolicy, WindowRole};
+use omnitrigger_core::{
+    Activation, GestureShape, ProcessScope, WheelDirection, WheelPolicy, WindowRole,
+    GESTURE_START_MS,
+};
 
 const SIDE: Button = Button::Mouse(MouseButton::X1);
+const MIDDLE: Button = Button::Mouse(MouseButton::Middle);
 const POINT: (i32, i32) = (20, 30);
 fn setup() -> (ThreadState, Receiver<BackendEvent>) {
     let (tx, rx) = mpsc::sync_channel(EVENT_CAPACITY);
@@ -302,6 +306,84 @@ fn pointer_context_backend_expiry_cancels_before_timed_matching() {
     assert_eq!(state.engine.pointer_process(), None);
     assert!(state.pointer_context.is_none());
     assert!(state.engine.next_hold_deadline_ms().is_none());
+    assert!(!events
+        .try_iter()
+        .any(|event| matches!(event, BackendEvent::Triggered { .. })));
+}
+
+fn press_middle_with_scoped_hold() -> (ThreadState, Receiver<BackendEvent>) {
+    let (mut state, events, mut gesture) = fallback_state();
+    gesture.activation = Activation::Gesture {
+        button: MIDDLE,
+        shape: GestureShape::from_polyline(&[(0, 0), (10, 20), (20, 0)]).unwrap(),
+    };
+    let hold = TriggerSpec {
+        id: 8,
+        activation: Activation::Hold {
+            button: MIDDLE,
+            duration_ms: 300,
+        },
+        pointer_scope: ProcessScope {
+            allow: vec!["reader".into()],
+            ..Default::default()
+        },
+        ..gesture.clone()
+    };
+    state.command(BackendCommand::SetBindings(vec![hold, gesture]));
+    sample(&mut state);
+    let down = state.input_at(Some(InputKind::Down(MIDDLE)), None, Some(POINT), 1);
+    assert!(down.consume && down.replay_kinds.is_empty());
+    assert_eq!(state.engine.next_hold_deadline_ms(), Some(301));
+    assert_eq!(state.engine.gesture_session(), Some((MIDDLE, false)));
+    (state, events)
+}
+
+#[test]
+fn pointer_context_backend_first_move_keeps_the_global_middle_gesture() {
+    let (mut state, events) = press_middle_with_scoped_hold();
+    // 首次移动使原坐标的快照失效，同一个包也越过手势起步距离。
+    let moved = state.input_at(None, None, Some((30, 50)), 10);
+    assert!(!moved.consume && moved.replay_kinds.is_empty());
+    assert!(state.pointer_context.is_none());
+    assert_eq!(state.engine.next_hold_deadline_ms(), None);
+    assert_eq!(state.engine.gesture_session(), Some((MIDDLE, true)));
+    assert!(!events
+        .try_iter()
+        .any(|event| matches!(event, BackendEvent::Triggered { .. })));
+
+    // 末段只有松手包。已及时起笔，即使松手晚于起步窗口也只能触发一次。
+    let end = (40, 30);
+    let up = state.input_at(Some(InputKind::Up(MIDDLE)), None, Some(end), 600);
+    assert!(up.consume && up.replay_kinds.is_empty());
+    let hits: Vec<_> = events
+        .try_iter()
+        .filter_map(|event| match event {
+            BackendEvent::Triggered { id, pointer, .. } => Some((id, pointer)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hits, [(1, Some(end))]);
+    assert_eq!(state.engine.gesture_session(), None);
+    assert!(state.owned_press.is_empty());
+}
+
+#[test]
+fn pointer_context_backend_expired_hold_preserves_the_original_gesture_deadline() {
+    let (mut state, events) = press_middle_with_scoped_hold();
+    state.pointer_context.as_mut().unwrap().observed = Instant::now() - pointer_context::MAX_AGE;
+    let expired = state.advance_time_at(301);
+    assert!(expired.replay_kinds.is_empty());
+    assert!(state.pointer_context.is_none());
+    assert_eq!(state.engine.next_hold_deadline_ms(), None);
+    let deadline = 1 + u64::from(GESTURE_START_MS);
+    assert_eq!(state.engine.next_deadline_ms(), Some(deadline));
+    assert!(state.advance_time_at(deadline - 1).replay_kinds.is_empty());
+    assert_eq!(
+        state.advance_time_at(deadline).replay_kinds,
+        [InputKind::Down(MIDDLE)]
+    );
+    let up = state.input_at(Some(InputKind::Up(MIDDLE)), None, Some(POINT), deadline + 1);
+    assert!(!up.consume && up.replay_kinds.is_empty());
     assert!(!events
         .try_iter()
         .any(|event| matches!(event, BackendEvent::Triggered { .. })));
