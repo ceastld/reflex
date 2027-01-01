@@ -18,6 +18,7 @@ pub(super) struct Suggestion {
 struct Attempt {
     drawn: Option<GestureShape>,
     start: StrokeStart,
+    ending: GestureEnding,
     correction: Option<GestureCorrection>,
     outcome: Outcome,
     empty: bool,
@@ -53,10 +54,11 @@ impl Baseline<'_> {
                 &drawn,
                 None,
                 self.attempt.start,
+                self.attempt.ending,
             )
             .0;
         }
-        let mut score = template.match_score(&drawn);
+        let mut score = self.attempt.ending.score(&template, &drawn);
         if self.corrected {
             if score >= GESTURE_ACCEPT {
                 return vec![(id, score)];
@@ -84,6 +86,7 @@ impl Round {
                 .shape
                 .filter(|_| !empty || pad.start == StrokeStart::Normal),
             start: pad.start,
+            ending: pad.ending,
             correction: pad.correction,
             outcome,
             empty,
@@ -138,7 +141,8 @@ impl Round {
         let recent = &self.replay.recent;
         let misses: Vec<_> = recent
             .iter()
-            .filter(|a| a.empty && a.outcome == Outcome::Miss)
+            // 回钩参与整轮回放，但模板无法记录采样间隔内的回钩，不能据此推荐新画法。
+            .filter(|a| a.empty && a.outcome == Outcome::Miss && a.ending == GestureEnding::Normal)
             .filter_map(|a| a.drawn)
             .collect();
         if misses.len() < 2 || !matches!(self.target.action, ActionSpec::SendShortcut(_)) {
@@ -169,8 +173,13 @@ impl Round {
             let Some(drawn) = &attempt.drawn else {
                 continue;
             };
-            let (matches, corrected) =
-                compare_stroke(current, drawn, attempt.correction.as_ref(), attempt.start);
+            let (matches, corrected) = compare_stroke(
+                current,
+                drawn,
+                attempt.correction.as_ref(),
+                attempt.start,
+                attempt.ending,
+            );
             if matches.is_empty() != attempt.empty
                 || self.outcome(&matches, lookup) != attempt.outcome
             {
@@ -344,7 +353,7 @@ mod tests {
             let score = shape(target(1)).unwrap().match_score(&drawn);
             assert!(advice::near(score) && score < GESTURE_ACCEPT);
             assert!(reference.similarity(&drawn) > score + GESTURE_CLOSE_MARGIN);
-            let feedback = advice::miss(templates(None, live), &drawn);
+            let feedback = advice::miss(templates(None, live), &drawn, GestureEnding::Normal);
             assert_eq!(feedback.reference, Some(reference));
             for i in 0..2 {
                 assert!(suggest(live, target(i), drawn).is_none());
@@ -390,18 +399,24 @@ mod tests {
             &drawn,
             None,
             start,
+            GestureEnding::Normal,
         );
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].0, id);
         assert!(wide.match_score(&drawn) >= GESTURE_ACCEPT && !wide.matches_compact_arc(&drawn));
-        assert!(
-            compare_stroke(|| [(id, wide)].into_iter(), &drawn, None, start)
-                .0
-                .is_empty()
-        );
+        assert!(compare_stroke(
+            || [(id, wide)].into_iter(),
+            &drawn,
+            None,
+            start,
+            GestureEnding::Normal
+        )
+        .0
+        .is_empty());
         let attempt = Attempt {
             drawn: Some(drawn),
             start,
+            ending: GestureEnding::Normal,
             correction: None,
             outcome: Outcome::Hit,
             empty: false,
@@ -426,6 +441,7 @@ mod tests {
         let attempt = Attempt {
             drawn: Some(full),
             start: StrokeStart::Normal,
+            ending: GestureEnding::Normal,
             correction: Some(GestureCorrection::Release(v)),
             outcome: Outcome::Hit,
             empty: false,
@@ -436,6 +452,7 @@ mod tests {
                 &full,
                 attempt.correction.as_ref(),
                 attempt.start,
+                attempt.ending,
             );
             let baseline = Baseline {
                 attempt: &attempt,
@@ -448,6 +465,7 @@ mod tests {
                     &full,
                     attempt.correction.as_ref(),
                     attempt.start,
+                    attempt.ending,
                 );
                 assert_eq!(baseline.with_extra(8, extra, &[]), expected);
             }

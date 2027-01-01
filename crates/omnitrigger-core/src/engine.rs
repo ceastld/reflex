@@ -893,9 +893,10 @@ impl Engine {
             return Recognition::None;
         };
         // 整笔先和所有候选比较。完整命中、候选选择和受限动作都不得被复核覆盖。
-        let result = self.recognize_shape(gesture, |template| template.match_score(&drawn));
+        let ending = trace.ending();
+        let result = self.recognize_shape(gesture, |template| ending.score(template, &drawn));
         if matches!(result, Recognition::None)
-            && let Some(correction) = trace.correction_for(&drawn)
+            && let Some(correction) = trace.correction_for(&drawn, ending)
         {
             let retry = self.recognize_shape(gesture, |template| correction.score(template));
             let blocked = |id| self.blocks_gesture_retry(gesture, &drawn, id);

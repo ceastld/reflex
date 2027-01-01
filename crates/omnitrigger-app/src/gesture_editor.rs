@@ -10,7 +10,9 @@ use gpui::{
     canvas, div, fill, point, prelude::*, px, size, Bounds, Context, Div, Hsla, PathBuilder,
     Pixels, Point, Window,
 };
-use omnitrigger_core::{GestureCorrection, GestureShape, GestureTrace, GESTURE_START_MS};
+use omnitrigger_core::{
+    GestureCorrection, GestureEnding, GestureShape, GestureTrace, GESTURE_START_MS,
+};
 
 use crate::theme::{self, hsla, rgb};
 use crate::{caption, TriggerMode, Workspace};
@@ -66,6 +68,8 @@ pub(crate) enum StrokeStart {
 pub(crate) struct GestureDraft {
     pub(crate) shape: Option<GestureShape>,
     pub(crate) start: StrokeStart,
+    /// 采样间隔内的收笔只参与试画，不写入模板。
+    pub(crate) ending: GestureEnding,
     review_deadline: Option<Instant>,
     /// 仅供试画未命中时复核，编辑和保存仍使用 shape。
     pub(crate) correction: Option<GestureCorrection>,
@@ -153,6 +157,7 @@ impl GestureDraft {
     fn draw(&mut self, input: PadInput) -> bool {
         match input {
             PadInput::Start(position, scale) => {
+                self.ending = GestureEnding::Normal;
                 self.correction = None;
                 let local = self.local(position);
                 self.trace = Some(GestureTrace::new(physical(position, scale)));
@@ -182,6 +187,7 @@ impl GestureDraft {
                 match result {
                     Ok((shape, correction)) => {
                         self.shape = Some(shape);
+                        self.ending = trace.ending();
                         self.correction = correction;
                     }
                     Err(_) => self.too_short = true,

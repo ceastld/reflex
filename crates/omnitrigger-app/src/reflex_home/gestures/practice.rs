@@ -85,8 +85,9 @@ impl Round {
         &self,
         candidates: impl Iterator<Item = (&'a Binding, GestureShape)>,
         drawn: &GestureShape,
+        ending: GestureEnding,
     ) -> Feedback {
-        let feedback = advice::miss(candidates.filter(|(b, _)| self.accepts(b)), drawn);
+        let feedback = advice::miss(candidates.filter(|(b, _)| self.accepts(b)), drawn, ending);
         // 参考画法固定在画板上方，失败时不推荐其他操作。
         if feedback.reference.is_some() {
             Feedback::plain(feedback.text)

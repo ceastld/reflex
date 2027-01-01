@@ -138,6 +138,36 @@ pub enum GestureMismatch {
     DifferentEndpoints,
 }
 
+/// 仅本次绘制保留的收笔信息。采样间距内的两次转向可能与一次斜移得到相同的形状。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum GestureEnding {
+    #[default]
+    Normal,
+    Hook,
+}
+
+impl GestureEnding {
+    /// 比较整笔，已有的同形模板和带折返的画法仍按原分数参与匹配。
+    pub fn compare(
+        self,
+        template: &GestureShape,
+        drawn: &GestureShape,
+    ) -> Result<u16, GestureMismatch> {
+        let score = template.compare_stroke(drawn)?;
+        if self == Self::Hook
+            && (GESTURE_ACCEPT..GESTURE_DUPLICATE).contains(&score)
+            && template.turn_profile().is_some_and(|p| p.is_simple())
+        {
+            return Err(GestureMismatch::ExtraTurn);
+        }
+        Ok(score)
+    }
+
+    pub fn score(self, template: &GestureShape, drawn: &GestureShape) -> u16 {
+        self.compare(template, drawn).unwrap_or(0)
+    }
+}
+
 /// 归一化的手势形状：沿路径等距的 [`GESTURE_SHAPE_POINTS`] 个点，较长一边占满 ±1000。
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub struct GestureShape {
@@ -223,7 +253,7 @@ impl GestureShape {
                 >= GESTURE_DUPLICATE
     }
 
-    /// 对一次实际绘制的评分，额外允许手写时的宽高和倾斜变化。
+    /// 仅按采样形状评分，允许手写时的宽高和倾斜变化。实际绘制还需核对 [`GestureEnding`]。
     pub fn match_score(&self, drawn: &Self) -> u16 {
         self.compare_stroke(drawn).unwrap_or(0)
     }
@@ -269,7 +299,7 @@ impl GestureShape {
         template.same_open_arc(&arc) && arc.round_single_peak()
     }
 
-    /// 返回与运行时相同的评分，保留因形状差异被判零的原因。
+    /// 返回形状评分，保留因形状差异被判零的原因。
     /// 得分仍需与 [`GESTURE_ACCEPT`] 比较。
     pub fn compare_stroke(&self, drawn: &Self) -> Result<u16, GestureMismatch> {
         self.score_with_similarity(drawn, self.similarity(drawn), false)
@@ -1310,13 +1340,15 @@ impl CornerProgress {
     }
 }
 
-/// 保留一个原始采样点、间隔内继续前进的两步和回拉的四步。
-/// 超过容量时不把部分尾笔当成完整回拉。
+/// 两个采样间距内的短尾。按每步一个像素，保留起点和两轴各五步。
+const HOOK_SPAN: u32 = 2 * TRACE_SPACING_PX as u32;
+
 #[derive(Clone, Debug, Default)]
 struct ReleaseTrail {
-    points: [(i32, i32); 7],
+    points: [(i32, i32); 2 * (HOOK_SPAN as usize - 1) + 1],
     next: usize,
-    // 分别从末次和倒数第二次采样之后开始计数。超过容量的计数保留为 8。
+    filled: usize,
+    // 分别从末次和倒数第二次采样之后开始计数。
     pending: usize,
     total: usize,
 }
@@ -1325,6 +1357,7 @@ impl ReleaseTrail {
     fn push(&mut self, point: (i32, i32), sampled: bool) {
         self.points[self.next] = point;
         self.next = (self.next + 1) % self.points.len();
+        self.filled = (self.filled + 1).min(self.points.len());
         if sampled {
             self.total = self.pending;
             self.pending = 0;
@@ -1334,13 +1367,47 @@ impl ReleaseTrail {
         self.total = (self.total + 1).min(self.points.len() + 1);
     }
 
-    fn suffix(&self, count: usize) -> Option<impl ExactSizeIterator<Item = (i32, i32)> + '_> {
+    fn suffix(
+        &self,
+        count: usize,
+    ) -> Option<impl ExactSizeIterator<Item = (i32, i32)> + DoubleEndedIterator + '_> {
         let size = self.points.len();
-        if count == 0 || count > size {
+        if count == 0 || count > self.filled {
             return None;
         }
         let start = self.next + size - count;
         Some((start..start + count).map(move |i| self.points[i % size]))
+    }
+
+    // 从松手点逆向检查三段。两段同向回拉之间要有明确的横移，
+    // 每段都至少走两像素。多个连续小步和一次上报的位移等价。
+    fn hook(&self) -> Option<([i32; 2], usize)> {
+        // 三段可能横跨多个采样点，不受最近两个采样点计数重置的影响。
+        let mut points = self
+            .suffix(self.filled)?
+            .rev()
+            .map(|(x, y)| [x, y])
+            .peekable();
+        let tip = points.next()?;
+        let axis = usize::from(tip[0] == points.peek()?[0]);
+        let mut cursor = tip;
+        let mut segment = |along: usize| {
+            let start = cursor;
+            let direction = points.peek()?[along].cmp(&start[along]);
+            while let Some(&p) = points.peek() {
+                if p[1 - along] != start[1 - along] || p[along].cmp(&cursor[along]) != direction {
+                    break;
+                }
+                cursor = p;
+                points.next();
+            }
+            (cursor[along].abs_diff(start[along]) >= 2).then_some(direction)
+        };
+        let end = segment(axis)?;
+        segment(1 - axis)?;
+        (segment(axis)? == end
+            && cursor[0].abs_diff(tip[0]).max(cursor[1].abs_diff(tip[1])) < HOOK_SPAN)
+            .then_some((cursor, axis))
     }
 }
 
@@ -1509,6 +1576,37 @@ impl GestureTrace {
         self.finish(None, self.len, self.tip)
     }
 
+    /// 仅在短手势的末段确实掉头时保留尾钩。直行中的小台阶和
+    /// 尚未越过起步半径的小弧线沿用原有规则。
+    pub fn ending(&self) -> GestureEnding {
+        if !self.started || self.spacing != TRACE_SPACING_PX || self.len < 4 {
+            return GestureEnding::Normal;
+        }
+        let Some((anchor, axis)) = self.trail.hook() else {
+            return GestureEnding::Normal;
+        };
+        let (width, height) = self.dimensions();
+        if width.max(height) > 2 * GESTURE_MIN_LENGTH_PX {
+            return GestureEnding::Normal;
+        }
+        // 离开拐点两个采样间距再检查来向，避免放大末尾一两个像素的偏差。
+        let approach = self.points[..self.len - 1]
+            .iter()
+            .rev()
+            .map(|&(x, y)| [x, y])
+            .find(|p| p[0].abs_diff(anchor[0]).max(p[1].abs_diff(anchor[1])) >= HOOK_SPAN);
+        if let Some(p) = approach
+            // 弧线收尾时也可能出现台阶。整段必须朝来路折返。
+            && turn((p[0], p[1]), (anchor[0], anchor[1]), self.tip).0 < 0
+            && p[axis].cmp(&anchor[axis]) == [self.tip.0, self.tip.1][axis].cmp(&anchor[axis])
+            && 2 * p[axis].abs_diff(anchor[axis]) >= p[1 - axis].abs_diff(anchor[1 - axis])
+        {
+            GestureEnding::Hook
+        } else {
+            GestureEnding::Normal
+        }
+    }
+
     /// 仅在完整轨迹没有任何候选时使用。保留原有收笔复核的优先级，不叠加修正。
     pub fn correction(&self) -> Option<GestureCorrection> {
         self.shape_with_correction().ok()?.1
@@ -1519,11 +1617,18 @@ impl GestureTrace {
         &self,
     ) -> Result<(GestureShape, Option<GestureCorrection>), GestureShapeError> {
         let full = self.shape()?;
-        Ok((full, self.correction_for(&full)))
+        Ok((full, self.correction_for(&full, self.ending())))
     }
 
     /// 引擎已比较完整轨迹。纠偏不得把接近闭合的整笔拆成开口手势。
-    pub(crate) fn correction_for(&self, full: &GestureShape) -> Option<GestureCorrection> {
+    pub(crate) fn correction_for(
+        &self,
+        full: &GestureShape,
+        ending: GestureEnding,
+    ) -> Option<GestureCorrection> {
+        if ending == GestureEnding::Hook {
+            return None;
+        }
         let bend = Bend::new(full);
         if bend.as_ref().is_some_and(|b| b.nearly_closed()) {
             return None;
@@ -1833,7 +1938,8 @@ impl GestureTrace {
     }
 
     fn release_from(&self, at: usize, count: usize) -> Option<GestureShape> {
-        if at < 2 {
+        // 只容许间隔内继续前进的两步和回拉的四步。
+        if at < 2 || count > 6 {
             return None;
         }
         let mut steps = self.trail.suffix(count + 1)?.peekable();

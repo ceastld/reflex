@@ -1,5 +1,5 @@
 //! 仅在试画没有候选时给出对照，不参与命中、排序或保存。
-use super::{Binding, GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN};
+use super::{Binding, GestureEnding, GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN};
 use omnitrigger_core::GestureMismatch;
 
 pub(super) struct Feedback {
@@ -33,6 +33,7 @@ struct Example<'a> {
 pub(super) fn miss<'a>(
     templates: impl Iterator<Item = (&'a Binding, GestureShape)>,
     drawn: &GestureShape,
+    ending: GestureEnding,
 ) -> Feedback {
     let retry = || Feedback::plain("未命中。请对照下方手势，从圆点画到箭头。");
     let reversed = drawn.reversed();
@@ -43,7 +44,7 @@ pub(super) fn miss<'a>(
         let (difference, relevance) = if template.same_template(&reversed) {
             (Difference::Reversed, template.similarity(&reversed))
         } else {
-            match template.compare_stroke(drawn) {
+            match ending.compare(&template, drawn) {
                 Err(reason) => (Difference::Shape(reason), template.similarity(drawn)),
                 Ok(score) if score < GESTURE_ACCEPT => (Difference::Near, score),
                 Ok(_) => continue,
@@ -85,6 +86,9 @@ pub(super) fn miss<'a>(
         Difference::Shape(reason) => match reason {
             GestureMismatch::TooRound => "转角偏圆，试着画出尖角。",
             GestureMismatch::TooSharp => "转角偏尖，试着沿弧线转弯。",
+            GestureMismatch::ExtraTurn if ending == GestureEnding::Hook => {
+                "收笔多了回钩，试着在箭头处停笔。"
+            }
             GestureMismatch::ExtraTurn => "多了折返，试着沿图示方向画，避免来回。",
             GestureMismatch::MissingTurn => "少了折返，注意图中往回画的那一段。",
             GestureMismatch::GapTooSmall => "起点和终点太近，试着留出更大的开口。",

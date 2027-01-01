@@ -3,8 +3,8 @@ use self::advice::Feedback;
 use super::*;
 use crate::gesture_editor::{review_icon, GestureDraft, PadInput, StrokeStart};
 use omnitrigger_core::{
-    GestureCorrection, GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN, GESTURE_MIN_LENGTH_PX,
-    GESTURE_START_MS, GESTURE_START_PX,
+    GestureCorrection, GestureEnding, GestureShape, GESTURE_ACCEPT, GESTURE_CLOSE_MARGIN,
+    GESTURE_MIN_LENGTH_PX, GESTURE_START_MS, GESTURE_START_PX,
 };
 
 mod advice;
@@ -99,6 +99,7 @@ fn compare(preview: &Preview, drawn: &GestureShape) -> Vec<(u64, u16)> {
     rank(
         templates(Some(preview), &[]).map(|(b, s)| (b.spec.id, s)),
         drawn,
+        GestureEnding::Normal,
     )
 }
 
@@ -212,8 +213,9 @@ fn needs_pause(listener: Listener, bindings: &[Binding]) -> bool {
 fn rank(
     templates: impl Iterator<Item = (u64, GestureShape)>,
     drawn: &GestureShape,
+    ending: GestureEnding,
 ) -> Vec<(u64, u16)> {
-    rank_by(templates, |template| template.match_score(drawn))
+    rank_by(templates, |template| ending.score(template, drawn))
 }
 
 fn rank_by(
@@ -240,11 +242,12 @@ fn compare_stroke<I: Iterator<Item = (u64, GestureShape)>>(
     drawn: &GestureShape,
     correction: Option<&GestureCorrection>,
     start: StrokeStart,
+    ending: GestureEnding,
 ) -> (Vec<(u64, u16)>, bool) {
     if matches!(start, StrokeStart::TooSmall | StrokeStart::Late) {
         return (Vec::new(), false);
     }
-    let full = rank(candidates(), drawn);
+    let full = rank(candidates(), drawn, ending);
     if start == StrokeStart::CompactArc {
         // 先检查整笔的近候选，再检查小弧线。不同画法即使发同一个快捷键也不能合并。
         // 试画跨范围比较，没有前台优先级，同形的多条绑定仍一起展示。
@@ -370,7 +373,14 @@ impl Workspace {
             templates(self.home.draft.as_ref(), self.triggers.bindings())
                 .map(|(b, s)| (b.spec.id, s))
         };
-        compare_stroke(candidates, drawn, pad.correction.as_ref(), pad.start).0
+        compare_stroke(
+            candidates,
+            drawn,
+            pad.correction.as_ref(),
+            pad.start,
+            pad.ending,
+        )
+        .0
     }
 
     fn feedback(&self, practice: &Practice, matches: &[(u64, u16)]) -> Feedback {
@@ -403,8 +413,8 @@ impl Workspace {
             [] => {
                 let candidates = templates(self.home.draft.as_ref(), self.triggers.bindings());
                 return match round {
-                    Some(round) => round.miss(candidates, drawn),
-                    None => advice::miss(candidates, drawn),
+                    Some(round) => round.miss(candidates, drawn, pad.ending),
+                    None => advice::miss(candidates, drawn, pad.ending),
                 };
             }
             [(id, score)] => {
@@ -433,7 +443,7 @@ impl Workspace {
                 .first()
                 .and_then(|&(id, _)| binding(id))
                 .and_then(shape)
-                .is_some_and(|template| template.match_score(drawn) < GESTURE_ACCEPT)
+                .is_some_and(|template| pad.ending.score(&template, drawn) < GESTURE_ACCEPT)
         });
         Feedback::plain(match correction {
             Some(GestureCorrection::Start(_)) => format!("{result}（已忽略起笔偏移）"),

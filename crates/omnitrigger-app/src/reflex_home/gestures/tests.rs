@@ -443,6 +443,7 @@ fn isolated_gesture_review() {
                     draw_review_stroke(v, &[[0, 0], [8, 16], [5, 16], [10, 20], [20, 0]], cx);
                     check_round_feedback(v, "已忽略中途轻微抖动");
                     check_round(v, paste_id, 8, 10);
+                    check_paste_hook(v, paste_id, cx);
                     check_round_tip_with_paste_alias(v, &preview, cx);
                     let back = preview.ids[2];
                     v.set_practice_target(Some(back), cx);
@@ -900,6 +901,42 @@ fn draw_review_stroke(v: &mut Workspace, route: &[[i32; 2]], cx: &mut Context<Wo
     v.review_gesture_input(PadInput::End(Some((at(end), 1.))), cx);
 }
 
+fn check_paste_hook(v: &mut Workspace, paste: u64, cx: &mut Context<Workspace>) {
+    let hook = [[0, 0], [10, 20], [20, 0], [20, 2], [22, 2], [22, 4]];
+    let direct = [[0, 0], [10, 20], [20, 0], [22, 4]];
+    let full = GestureShape::from_polyline(&direct.map(|[x, y]| (x, y))).unwrap();
+    v.set_practice_target(Some(paste), cx);
+    for _ in 0..2 {
+        draw_review_stroke(v, &hook, cx);
+        assert!(v.practice_matches().is_empty());
+        check_round_feedback(v, "收笔多了回钩");
+        assert!(v.practice_suggestion().is_none());
+    }
+    check_round(v, paste, 0, 2);
+
+    // 两笔采样结果相同，松手直接到达末点仍能命中。再用两笔正常漏判触发整轮回放。
+    draw_review_stroke(v, &direct, cx);
+    assert_eq!(v.home.practice.as_ref().unwrap().pad.shape, Some(full));
+    let matches = v.practice_matches();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].0, paste);
+    check_round(v, paste, 1, 3);
+    for route in &PASTE_MISSES {
+        draw_review_stroke(v, route, cx);
+    }
+    let suggestion = v.practice_suggestion().unwrap();
+    assert_eq!(
+        (suggestion.before, suggestion.after, suggestion.total),
+        (1, 3, 5)
+    );
+    check_round(v, paste, 1, 5);
+
+    draw_review_stroke(v, &hook, cx);
+    v.set_practice_target(None, cx);
+    check_round_feedback(v, "收笔多了回钩");
+    assert_eq!(v.replacement_stroke(), Some(full));
+}
+
 fn check_backspace_release(v: &mut Workspace, back: u64, cx: &mut Context<Workspace>) {
     let drift = [[20, 12], [0, 12], [0, 0], [0, 1], [1, 2], [0, 3]];
     v.set_practice_target(Some(back), cx);
@@ -1042,8 +1079,18 @@ fn compact_arc_checks_all_close_shapes_in_any_order() {
     assert!(a.same_template(&b) && b.same_template(&c) && !a.same_template(&c));
     let check = |routes: &[GestureShape]| {
         let candidates = || (1..).zip(routes.iter().copied());
-        assert_eq!(rank(candidates(), &drawn).len(), routes.len());
-        compare_stroke(candidates, &drawn, None, StrokeStart::CompactArc).0
+        assert_eq!(
+            rank(candidates(), &drawn, GestureEnding::Normal).len(),
+            routes.len()
+        );
+        compare_stroke(
+            candidates,
+            &drawn,
+            None,
+            StrokeStart::CompactArc,
+            GestureEnding::Normal,
+        )
+        .0
     };
     assert_eq!(check(&[a, a, b]).len(), 3);
     assert_eq!(check(&[b, c]).len(), 2);
@@ -1059,7 +1106,10 @@ fn practice_uses_the_runtime_score_for_a_shorter_first_leg() {
     assert!(template.similarity(&drawn) < GESTURE_ACCEPT);
     let score = template.match_score(&drawn);
     assert!(score >= GESTURE_ACCEPT);
-    assert_eq!(rank([(1, template)].into_iter(), &drawn), [(1, score)]);
+    assert_eq!(
+        rank([(1, template)].into_iter(), &drawn, GestureEnding::Normal),
+        [(1, score)]
+    );
 }
 
 #[test]
@@ -1181,9 +1231,9 @@ fn practice_miss_only_suggests_drawings_for_the_selected_action() {
     let selected = preview.after(preview.ids[0]).unwrap();
     let round = practice::Round::new(selected.clone());
     let candidates = || templates(Some(&preview), &[]);
-    let free = advice::miss(candidates(), &right());
+    let free = advice::miss(candidates(), &right(), GestureEnding::Normal);
     assert!(free.text.contains("69.9%"));
-    let focused = round.miss(candidates(), &right());
+    let focused = round.miss(candidates(), &right(), GestureEnding::Normal);
     assert!(focused.text.contains("60.0%"));
     assert!(focused.reference.is_none());
 }
@@ -1208,7 +1258,11 @@ fn practice_explains_both_directions_of_a_gap_mismatch() {
         change["activation"]["value"]["shape"] = json!(template.points());
         let preview = draft(vec![change]);
         assert!(compare(&preview, &drawn).is_empty());
-        let feedback = advice::miss(templates(Some(&preview), &[]), &drawn);
+        let feedback = advice::miss(
+            templates(Some(&preview), &[]),
+            &drawn,
+            GestureEnding::Normal,
+        );
         assert_eq!(feedback.reference, Some(template));
         assert!(feedback.text.contains(hint), "{}", feedback.text);
     }
@@ -1218,7 +1272,11 @@ fn practice_explains_both_directions_of_a_gap_mismatch() {
 fn near_miss_shows_the_actual_score_and_only_the_current_reference() {
     let mut preview = draft(vec![gesture("right", 699), gesture("middle", 630)]);
     let target = shape(preview.after(preview.ids[0]).unwrap()).unwrap();
-    let feedback = advice::miss(templates(Some(&preview), &[]), &right());
+    let feedback = advice::miss(
+        templates(Some(&preview), &[]),
+        &right(),
+        GestureEnding::Normal,
+    );
     assert_eq!(feedback.reference, Some(target));
     assert!(feedback.text.contains("69.9%"));
     assert!(feedback.text.contains("70%"));
@@ -1226,12 +1284,20 @@ fn near_miss_shows_the_actual_score_and_only_the_current_reference() {
 
     let saved = preview.next.clone();
     preview.ids.remove(0);
-    let feedback = advice::miss(templates(Some(&preview), &saved), &right());
+    let feedback = advice::miss(
+        templates(Some(&preview), &saved),
+        &right(),
+        GestureEnding::Normal,
+    );
     assert!(feedback.text.contains("63.0%"));
     preview.undo = true;
-    let feedback = advice::miss(templates(Some(&preview), &saved), &right());
+    let feedback = advice::miss(
+        templates(Some(&preview), &saved),
+        &right(),
+        GestureEnding::Normal,
+    );
     assert!(feedback.reference.is_none());
-    let feedback = advice::miss(templates(None, &saved), &right());
+    let feedback = advice::miss(templates(None, &saved), &right(), GestureEnding::Normal);
     assert_eq!(feedback.reference, Some(target));
 }
 
@@ -1240,7 +1306,11 @@ fn another_action_just_below_the_example_cutoff_still_makes_advice_ambiguous() {
     let mut paste = gesture("middle", 579);
     paste["action"]["keys"] = json!([162, 86]);
     let preview = draft(vec![gesture("right", 630), paste]);
-    let feedback = advice::miss(templates(Some(&preview), &[]), &right());
+    let feedback = advice::miss(
+        templates(Some(&preview), &[]),
+        &right(),
+        GestureEnding::Normal,
+    );
     assert!(feedback.reference.is_none());
 }
 
@@ -1249,7 +1319,8 @@ fn close_examples_require_the_same_shortcut_and_timing_not_just_a_name() {
     let preview = draft(vec![gesture("middle", 1000), gesture("right", 1000)]);
     let mut live = preview.next;
     let reverse = right().reversed();
-    let explain = |saved: &[Binding]| advice::miss(templates(None, saved), &reverse);
+    let explain =
+        |saved: &[Binding]| advice::miss(templates(None, saved), &reverse, GestureEnding::Normal);
     let feedback = explain(&live);
     assert_eq!(feedback.reference, Some(right()));
     assert!(feedback.text.contains("反了"));
@@ -1264,7 +1335,7 @@ fn close_examples_require_the_same_shortcut_and_timing_not_just_a_name() {
     assert_eq!(explain(&live).reference, Some(right()));
 
     let down = GestureShape::from_polyline(&[(0, 0), (0, 100)]).unwrap();
-    let unrelated = advice::miss(templates(None, &live), &down);
+    let unrelated = advice::miss(templates(None, &live), &down, GestureEnding::Normal);
     assert!(unrelated.reference.is_none());
     assert!(!unrelated.text.contains("复制"));
 }
