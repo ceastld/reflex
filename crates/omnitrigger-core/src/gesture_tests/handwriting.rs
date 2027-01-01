@@ -8,6 +8,7 @@ mod inner_turn;
 mod jitter;
 mod noisy_u;
 mod release_steps;
+mod short_arc;
 mod tilted_c;
 mod uneven_v;
 

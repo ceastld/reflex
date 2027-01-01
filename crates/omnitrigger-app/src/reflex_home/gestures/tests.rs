@@ -563,6 +563,7 @@ fn isolated_gesture_review() {
                     assert!(v.practice_suggestion().is_none());
                     assert!(v.home.draft.is_none() && !pending.exists());
                     check_compact_practice(v, copy, cx);
+                    check_dense_copy(v, copy, cx);
                     for next in [paste_id, preview.ids[0]] {
                         draw_paste_misses(v, paste_id, cx);
                         let stale = v.practice_suggestion().unwrap();
@@ -842,6 +843,61 @@ fn check_compact_practice(v: &mut Workspace, copy: u64, cx: &mut Context<Workspa
     draw_review_stroke(v, &small, cx);
     check_round_feedback(v, "请画大一点");
     assert!(v.replacement_stroke().is_some());
+}
+
+fn check_dense_copy(v: &mut Workspace, copy: u64, cx: &mut Context<Workspace>) {
+    let points = [
+        [10, 3],
+        [9, 1],
+        [7, 0],
+        [5, 0],
+        [4, 0],
+        [2, 1],
+        [1, 3],
+        [0, 5],
+        [0, 7],
+        [0, 9],
+        [1, 11],
+        [2, 13],
+        [4, 14],
+        [5, 14],
+        [7, 14],
+        [9, 13],
+        [10, 11],
+    ];
+    let (&[end_x, end_y], short) = points.split_last().unwrap();
+    let [x, y] = points[0];
+    let mut trace = omnitrigger_core::GestureTrace::new((x, y));
+    for &[x, y] in &short[1..] {
+        trace.push((x, y));
+    }
+    // 两笔都已起步，只有松手时补上最后一段才从约 30.1 px 达到 32.4 px。
+    assert!(trace.started());
+    v.set_practice_target(Some(copy), cx);
+    draw_review_stroke(v, short, cx);
+    assert!(v.practice_matches().is_empty());
+    check_round_feedback(v, "太短");
+    check_round(v, copy, 0, 1);
+
+    trace.push((end_x, end_y));
+    let full = trace.shape().unwrap();
+    draw_review_stroke(v, &points, cx);
+    let practice = v.home.practice.as_ref().unwrap();
+    assert_eq!(practice.pad.start, StrokeStart::Normal);
+    assert_eq!(practice.pad.shape, Some(full));
+    let matches = v.practice_matches();
+    assert_eq!(matches.len(), 1);
+    let template = shape(v.binding(copy).unwrap()).unwrap();
+    assert_eq!(
+        matches[0],
+        (copy, practice.pad.ending.score(&template, &full))
+    );
+    assert!(!v.feedback(practice, &matches).text.contains("（已"));
+    check_round_feedback(v, "命中");
+    check_round(v, copy, 1, 2);
+    assert!(v.practice_suggestion().is_none());
+    v.set_practice_target(None, cx);
+    assert_eq!(v.replacement_stroke(), Some(full));
 }
 
 fn draw_paste_misses(v: &mut Workspace, target: u64, cx: &mut Context<Workspace>) {

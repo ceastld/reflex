@@ -10,6 +10,8 @@
 
 use std::fmt;
 
+mod short_arc;
+
 /// 从按下点位移达到此距离（物理像素）后立即认领手势。紧凑弧线只在松开时复核。
 pub const GESTURE_START_PX: u32 = 12;
 /// 按下后严格小于此时长内未达到起始位移时，放弃手势并交还原按压。
@@ -1510,6 +1512,7 @@ pub struct GestureTrace {
     // 两小段都取整时，仅看相邻点会错过尖点。另记原始落点和回程的首个采样下标。
     skipped_tip: Option<(usize, (i32, i32))>,
     trail: ReleaseTrail,
+    arc: short_arc::ShortArc,
     progress: CornerProgress,
     opening: Opening,
     started: bool,
@@ -1530,6 +1533,7 @@ impl GestureTrace {
             clipped: None,
             skipped_tip: None,
             trail: ReleaseTrail::default(),
+            arc: short_arc::ShortArc::new(),
             progress: CornerProgress::default(),
             opening: Opening::default(),
             started: false,
@@ -1586,6 +1590,7 @@ impl GestureTrace {
         let (dx, dy) = delta(last);
         let within_spacing = dx.abs() < self.spacing && dy.abs() < self.spacing;
         if moved && self.spacing == TRACE_SPACING_PX {
+            self.arc.push(delta(self.origin));
             self.trail.push(position, !within_spacing);
             self.progress
                 .observe(self.len, self.tip, position, within_spacing);
@@ -2227,7 +2232,10 @@ impl GestureTrace {
             }
             // 缩短的松手复核不能再用原来的松手点凑足长度。
             if start == 0 && end == self.len && tip == self.tip {
-                return self.short_corner().ok_or(GestureShapeError::TooShort);
+                return self
+                    .short_corner()
+                    .or_else(|| self.arc.shape())
+                    .ok_or(GestureShapeError::TooShort);
             }
             return Err(GestureShapeError::TooShort);
         }
