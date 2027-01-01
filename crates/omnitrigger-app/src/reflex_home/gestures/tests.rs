@@ -458,8 +458,9 @@ fn isolated_gesture_review() {
                     check_round_feedback(v, "较短的第二段");
                     check_round(v, back, 3, 3);
                     let corner = [[24, 12], [12, 14], [10, 10], [0, 12], [0, 0]];
-                    for _ in 0..2 {
-                        draw_review_stroke(v, &corner, cx);
+                    let dense = [[24, 12], [12, 14], [12, 13], [10, 10], [0, 12], [0, 0]];
+                    for points in [&corner[..], &dense[..]] {
+                        draw_review_stroke(v, points, cx);
                         let matches = v.practice_matches();
                         assert_eq!(matches.len(), 1);
                         assert_eq!(matches[0].0, back);

@@ -1226,39 +1226,87 @@ fn follows_segment_with_tolerance(
     true
 }
 
-/// 采样间距内的短横移或回拉也会破坏直角边的单调性。
-/// 每个方向只记最早和最晚没有前进的区间，区间编号从 1 开始。
+/// 采样区间从 1 开始。区间内的小步按上报顺序计数，封口的采样点排在最后。
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+struct CornerStep {
+    interval: u8,
+    order: u8,
+}
+
+/// 每个方向只记录首次和末次中断。单独横移 1 px 后又沿主轴前进，
+/// 可以视为坐标取整。连续横移、反向或收笔时的横移仍然算作中断。
+#[derive(Clone, Debug, Default)]
+struct AxisProgress {
+    first: Option<CornerStep>,
+    last: CornerStep,
+    advancing: bool,
+    paused: bool,
+}
+
+impl AxisProgress {
+    fn observe(&mut self, previous: CornerStep, step: CornerStep, advances: bool, sideways: bool) {
+        let pause = sideways && self.advancing;
+        if !advances && !pause {
+            self.first
+                .get_or_insert(if self.paused { previous } else { step });
+            self.last = step;
+        }
+        self.advancing = advances;
+        self.paused = pause;
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct CornerProgress {
-    breaks: [(u8, u8); 4],
+    up: AxisProgress,
+    down: AxisProgress,
+    left: AxisProgress,
+    right: AxisProgress,
+    previous: CornerStep,
 }
 
 impl CornerProgress {
-    fn observe(&mut self, index: usize, (x, y): (i32, i32), (u, v): (i32, i32)) {
+    fn observe(&mut self, index: usize, (x, y): (i32, i32), (u, v): (i32, i32), within: bool) {
         const { assert!(TRACE_POINTS <= u8::MAX as usize) };
-        let index = index as u8;
-        for ((first, last), advances) in self.breaks.iter_mut().zip([v < y, v > y, u < x, u > x]) {
-            if !advances {
-                if *first == 0 {
-                    *first = index;
-                }
-                *last = index;
-            }
-        }
+        let interval = index as u8;
+        // 罕见的密集往返使序号饱和时，不再用区间内的顺序放宽判断。
+        let order = if !within {
+            u8::MAX
+        } else if self.previous.interval == interval {
+            self.previous.order.saturating_add(1)
+        } else {
+            0
+        };
+        let step = CornerStep { interval, order };
+        let horizontal = y == v && x.abs_diff(u) == 1;
+        let vertical = x == u && y.abs_diff(v) == 1;
+        self.up.observe(self.previous, step, v < y, horizontal);
+        self.down.observe(self.previous, step, v > y, horizontal);
+        self.left.observe(self.previous, step, u < x, vertical);
+        self.right.observe(self.previous, step, u > x, vertical);
+        self.previous = step;
     }
 
     fn follows(&self, corner: usize, [first, last]: [GestureDirection; 2]) -> bool {
         use GestureDirection::{Down, Left, Right, Up};
-        let breaks = |dir| match dir {
-            Up => self.breaks[0],
-            Down => self.breaks[1],
-            Left => self.breaks[2],
-            Right => self.breaks[3],
-            _ => (1, u8::MAX),
+        let progress = |dir| match dir {
+            Up => Some(&self.up),
+            Down => Some(&self.down),
+            Left => Some(&self.left),
+            Right => Some(&self.right),
+            _ => None,
         };
-        let early = usize::from(breaks(first).0);
-        let late = usize::from(breaks(last).1);
-        (early == 0 || early > corner) && late <= corner
+        let (Some(a), Some(b)) = (progress(first), progress(last)) else {
+            return false;
+        };
+        if b.paused || a.first.is_some_and(|p| usize::from(p.interval) <= corner) {
+            return false;
+        }
+        // 真实转折可能落在采样点之后的几小步里。第一段的末步必须
+        // 早于第一段的首次中断，两段不能借用同一次回拉。
+        let end = usize::from(b.last.interval);
+        end <= corner
+            || (end == corner + 1 && b.last.order != u8::MAX && a.first.is_none_or(|p| b.last < p))
     }
 }
 
@@ -1350,8 +1398,12 @@ impl GestureTrace {
             )
         };
         let moved = position != self.tip;
+        let last = self.points[self.len - 1];
+        let (dx, dy) = delta(last);
+        let within_spacing = dx.abs() < self.spacing && dy.abs() < self.spacing;
         if moved && self.spacing == TRACE_SPACING_PX {
-            self.progress.observe(self.len, self.tip, position);
+            self.progress
+                .observe(self.len, self.tip, position, within_spacing);
         }
         self.tip = position;
         if !self.started {
@@ -1361,9 +1413,6 @@ impl GestureTrace {
             self.started =
                 dx.abs() >= start || dy.abs() >= start || dx * dx + dy * dy >= start * start;
         }
-        let last = self.points[self.len - 1];
-        let (dx, dy) = delta(last);
-        let within_spacing = dx.abs() < self.spacing && dy.abs() < self.spacing;
         if moved && (self.len == 1 || (self.len == 2 && within_spacing)) {
             self.opening.push(position);
         }

@@ -1,6 +1,7 @@
 use super::*;
 
 mod corner_jitter;
+mod dense_corner;
 mod inner_turn;
 mod jitter;
 mod noisy_u;
