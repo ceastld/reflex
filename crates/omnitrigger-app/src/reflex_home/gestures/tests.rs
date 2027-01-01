@@ -473,6 +473,7 @@ fn isolated_gesture_review() {
                     let raw = GestureShape::from_polyline(&corner.map(|[x, y]| (x, y))).unwrap();
                     assert_eq!(v.replacement_stroke(), Some(raw));
                     check_backspace_release(v, back, cx);
+                    check_corner_release(v, back, &corner, cx);
                     let copy = preview.ids[0];
                     v.set_practice_target(Some(copy), cx);
                     for route in [
@@ -958,6 +959,44 @@ fn check_backspace_release(v: &mut Workspace, back: u64, cx: &mut Context<Worksp
     let hook = [[20, 12], [0, 12], [0, 0], [0, 2], [0, -2], [0, 3]];
     v.set_practice_target(Some(back), cx);
     draw_review_stroke(v, &hook, cx);
+    assert!(v.practice_matches().is_empty());
+    check_round_feedback(v, "未命中");
+    check_round(v, back, 0, 1);
+}
+
+fn check_corner_release(
+    v: &mut Workspace,
+    back: u64,
+    body: &[[i32; 2]],
+    cx: &mut Context<Workspace>,
+) {
+    let [x, y] = body[0];
+    let mut trace = omnitrigger_core::GestureTrace::new((x, y));
+    for &[x, y] in &body[1..] {
+        trace.push((x, y));
+    }
+    v.set_practice_target(Some(back), cx);
+    for dy in 1..=4 {
+        draw_review_stroke(v, &[body, &[[0, dy]]].concat(), cx);
+        let matches = v.practice_matches();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].0, back);
+        check_round_feedback(v, "已忽略直角手势的抖动和松手偏移");
+        assert!(v.practice_suggestion().is_none());
+
+        // 极短回拉可能在采样时已被合并，画板仍应保留核心返回的完整形状。
+        let mut stroke = trace.clone();
+        stroke.push((0, dy));
+        let pad = &v.home.practice.as_ref().unwrap().pad;
+        assert_eq!(pad.shape, Some(stroke.shape().unwrap()));
+    }
+    check_round(v, back, 4, 4);
+    v.set_practice_target(None, cx);
+    trace.push((0, 4));
+    assert_eq!(v.replacement_stroke(), Some(trace.shape().unwrap()));
+
+    v.set_practice_target(Some(back), cx);
+    draw_review_stroke(v, &[body, &[[2, 0], [2, 1], [2, 3]]].concat(), cx);
     assert!(v.practice_matches().is_empty());
     check_round_feedback(v, "未命中");
     check_round(v, back, 0, 1);

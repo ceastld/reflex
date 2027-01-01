@@ -515,6 +515,10 @@ impl TurnProfile {
         self.along >= 250
     }
 
+    fn has_reversal(&self) -> bool {
+        self.inner_turn() || self.secondary_peak() || self.retraced()
+    }
+
     fn has_extra_turn(&self, simple: &Self) -> bool {
         // 只分开一笔明显折返、另一笔平顺的情况，保留两条多折轨迹之间的容差。
         const SMALL: i32 = 100;
@@ -1067,6 +1071,11 @@ pub enum GestureCorrection {
         directions: [GestureDirection; 2],
         small_jitter: bool,
     },
+    CornerRelease {
+        body: GestureShape,
+        directions: [GestureDirection; 2],
+        allow_release_score: bool,
+    },
     ShortFirst {
         drawn: GestureShape,
         directions: [GestureDirection; 2],
@@ -1084,6 +1093,35 @@ impl GestureCorrection {
             Self::SmallJitter(drawn) => template
                 .score_with_similarity(drawn, template.similarity(drawn), true)
                 .unwrap_or(0),
+            Self::CornerRelease {
+                body,
+                directions,
+                allow_release_score,
+            } => {
+                // 保留本就允许的松手复核，另外只接受同方向的直角。
+                let prior = if *allow_release_score {
+                    template.release_score(body)
+                } else {
+                    0
+                };
+                if prior >= GESTURE_ACCEPT {
+                    return prior;
+                }
+                let direct = template.similarity(body);
+                if direct >= 750
+                    && Bend::new(template)
+                        .and_then(|b| b.axis_corner())
+                        .is_some_and(|(_, legs)| legs == *directions)
+                    && matches!(
+                        template.score_with_similarity(body, direct, false),
+                        Ok(GESTURE_ACCEPT..) | Err(GestureMismatch::ExtraTurn)
+                    )
+                {
+                    GESTURE_ACCEPT
+                } else {
+                    prior
+                }
+            }
             Self::CornerJitter {
                 drawn,
                 directions,
@@ -1269,6 +1307,8 @@ struct CornerStep {
 struct AxisProgress {
     first: Option<CornerStep>,
     last: CornerStep,
+    // 最后一次沿主轴前进时已经存在的中断。松手回拉不能抹掉此前的折返。
+    before_release: CornerStep,
     advancing: bool,
     paused: bool,
 }
@@ -1276,6 +1316,9 @@ struct AxisProgress {
 impl AxisProgress {
     fn observe(&mut self, previous: CornerStep, step: CornerStep, advances: bool, sideways: bool) {
         let pause = sideways && self.advancing;
+        if advances {
+            self.before_release = self.last;
+        }
         if !advances && !pause {
             self.first
                 .get_or_insert(if self.paused { previous } else { step });
@@ -1317,7 +1360,7 @@ impl CornerProgress {
         self.previous = step;
     }
 
-    fn follows(&self, corner: usize, [first, last]: [GestureDirection; 2]) -> bool {
+    fn follows(&self, corner: usize, [first, last]: [GestureDirection; 2], released: bool) -> bool {
         use GestureDirection::{Down, Left, Right, Up};
         let progress = |dir| match dir {
             Up => Some(&self.up),
@@ -1334,14 +1377,22 @@ impl CornerProgress {
         }
         // 真实转折可能落在采样点之后的几小步里。第一段的末步必须
         // 早于第一段的首次中断，两段不能借用同一次回拉。
-        let end = usize::from(b.last.interval);
+        let stop = if released { b.before_release } else { b.last };
+        let end = usize::from(stop.interval);
         end <= corner
-            || (end == corner + 1 && b.last.order != u8::MAX && a.first.is_none_or(|p| b.last < p))
+            || (end == corner + 1 && stop.order != u8::MAX && a.first.is_none_or(|p| stop < p))
     }
 }
 
 /// 两个采样间距内的短尾。按每步一个像素，保留起点和两轴各五步。
 const HOOK_SPAN: u32 = 2 * TRACE_SPACING_PX as u32;
+
+#[derive(Clone, Copy)]
+struct CornerStop {
+    tip: (i32, i32),
+    len: usize,
+    direction: GestureDirection,
+}
 
 #[derive(Clone, Debug, Default)]
 struct ReleaseTrail {
@@ -1377,6 +1428,41 @@ impl ReleaseTrail {
         }
         let start = self.next + size - count;
         Some((start..start + count).map(move |i| self.points[i % size]))
+    }
+
+    // 从松手点寻找连续沿单轴回拉的起点。紧邻起点的上一步必须在同一轴上前进。
+    fn corner_stop(&self, len: usize) -> Option<CornerStop> {
+        use GestureDirection::{Down, Left, Right, Up};
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let mut points = self.suffix(self.filled)?.rev();
+        let tip = points.next()?;
+        let mut anchor = points.next()?;
+        let direction = match (anchor.0.cmp(&tip.0), anchor.1.cmp(&tip.1)) {
+            (Less, Equal) => Left,
+            (Greater, Equal) => Right,
+            (Equal, Less) => Up,
+            (Equal, Greater) => Down,
+            _ => return None,
+        };
+        for (i, p) in points.enumerate() {
+            let count = i + 1;
+            let (dot, cross, span) = turn(tip, anchor, p);
+            if span > 4 || count > self.total {
+                return None;
+            }
+            if dot < 0 && cross.abs() <= -dot {
+                return Some(CornerStop {
+                    tip: anchor,
+                    len: len - usize::from(count > self.pending),
+                    direction,
+                });
+            }
+            if cross != 0 || dot <= 0 {
+                return None;
+            }
+            anchor = p;
+        }
+        None
     }
 
     // 从松手点逆向检查三段。两段同向回拉之间要有明确的横移，
@@ -1636,11 +1722,17 @@ impl GestureTrace {
         let profile = full.turn_profile();
         let retry = self.stroke_correction(full, bend.as_ref(), profile.as_ref());
         let small_jitter = matches!(retry, Some(GestureCorrection::SmallJitter(_)));
-        if retry.is_some() && !small_jitter {
-            return retry;
+        let retry = if retry.is_none() || small_jitter {
+            self.corner_correction(full, profile.as_ref(), small_jitter, None)
+                .or(retry)
+        } else {
+            retry
+        };
+        match retry {
+            None if profile.is_some_and(|p| p.has_reversal()) => self.corner_release(None),
+            Some(GestureCorrection::Release(body)) => self.corner_release(Some(&body)).or(retry),
+            _ => retry,
         }
-        self.corner_correction(full, profile.as_ref(), small_jitter)
-            .or(retry)
     }
 
     fn stroke_correction(
@@ -1811,6 +1903,40 @@ impl GestureTrace {
         })
     }
 
+    // 仅当回拉前的主体本身满足短直角轻抖条件时复核，不递归纠偏。
+    fn corner_release(&self, release: Option<&GestureShape>) -> Option<GestureCorrection> {
+        if !self.started || self.len < 3 || self.spacing != TRACE_SPACING_PX {
+            return None;
+        }
+        let stop = self.trail.corner_stop(self.len)?;
+        let body = self.finish(None, stop.len, stop.tip).ok()?;
+        if release.is_some_and(|prior| *prior != body) {
+            return None;
+        }
+        let profile = body.turn_profile()?;
+        if release.is_some() && !profile.has_reversal() {
+            return None;
+        }
+        // 主体仅有中段回摆时，连同松手回拉一起核对四像素上限。
+        if profile.inner_turn()
+            && !profile.secondary_peak()
+            && !profile.retraced()
+            && !self.inner_motion_within(profile.inner, 4)
+        {
+            return None;
+        }
+        let GestureCorrection::CornerJitter { directions, .. } =
+            self.corner_correction(&body, Some(&profile), false, Some(stop))?
+        else {
+            return None;
+        };
+        (directions[1] == stop.direction).then_some(GestureCorrection::CornerRelease {
+            body,
+            directions,
+            allow_release_score: release.is_some(),
+        })
+    }
+
     // 用实收坐标找离首尾连线最远的拐角。短边在 32 个采样点里可能只剩四五点，
     // 短笔里一两像素的横向抖动也可能被放大成第二个拐角。
     fn corner_correction(
@@ -1818,19 +1944,21 @@ impl GestureTrace {
         full: &GestureShape,
         profile: Option<&TurnProfile>,
         small_jitter: bool,
+        stop: Option<CornerStop>,
     ) -> Option<GestureCorrection> {
         use GestureDirection::{Down, Left, Right, Up};
         let inner = profile.is_some_and(TurnProfile::inner_turn);
         let jitter = profile.is_some_and(|p| p.secondary_peak() || p.retraced());
-        if inner && !jitter {
+        if stop.is_none() && inner && !jitter {
             return None;
         }
-        let end = self.len - usize::from(self.points[self.len - 1] == self.tip);
+        let (len, tip) = stop.map_or((self.len, self.tip), |s| (s.len, s.tip));
+        let end = len - usize::from(self.points[len - 1] == tip);
         let steps = self.points.get(1..end)?;
         let (i, &corner) = steps
             .iter()
             .enumerate()
-            .max_by_key(|(_, p)| turn(self.origin, **p, self.tip).1.abs())?;
+            .max_by_key(|(_, p)| turn(self.origin, **p, tip).1.abs())?;
         let leg = |(x, y): (i32, i32), (u, v): (i32, i32)| {
             let dx = i64::from(x.abs_diff(u));
             let dy = i64::from(y.abs_diff(v));
@@ -1841,7 +1969,7 @@ impl GestureTrace {
             }
         };
         let (first, long, drift) = leg(self.origin, corner);
-        let (last, short, side) = leg(corner, self.tip);
+        let (last, short, side) = leg(corner, tip);
         let horizontal = |d| matches!(d, Left | Right);
         if horizontal(first) == horizontal(last) {
             return None;
@@ -1849,7 +1977,7 @@ impl GestureTrace {
         let directions = [first, last];
         let follows = |tolerance| {
             follows_segment_with_tolerance(self.origin, &steps[..i], corner, tolerance)
-                && follows_segment_with_tolerance(corner, &steps[i + 1..], self.tip, tolerance)
+                && follows_segment_with_tolerance(corner, &steps[i + 1..], tip, tolerance)
         };
         // 长横短竖等画法保留原来的短边要求，不跳过中途折返。
         if !inner
@@ -1867,14 +1995,14 @@ impl GestureTrace {
         // 每段沿主轴须持续前进，防止把末尾横移或回钩当成轻抖。
         let length = long + short;
         let minimum = i64::from(GESTURE_MIN_LENGTH_PX);
-        if !jitter
+        if (stop.is_none() && !jitter)
             || !self.started
             || self.spacing != TRACE_SPACING_PX
             || !(minimum..=2 * minimum).contains(&length)
             || 4 * long.min(short) < length
             || 4 * drift > long
             || 4 * side > short
-            || !self.progress.follows(i + 1, directions)
+            || !self.progress.follows(i + 1, directions, stop.is_some())
             || !follows(4)
         {
             return None;
@@ -1912,8 +2040,17 @@ impl GestureTrace {
     /// 录制、保存和判重始终使用 [`Self::shape`]，这里最多剔除一个采样间距附近的末段。
     pub fn release_variant(&self) -> Option<GestureShape> {
         match self.correction()? {
-            GestureCorrection::Release(variant) => Some(variant),
-            GestureCorrection::Start(_)
+            GestureCorrection::Release(variant)
+            | GestureCorrection::CornerRelease {
+                body: variant,
+                allow_release_score: true,
+                ..
+            } => Some(variant),
+            GestureCorrection::CornerRelease {
+                allow_release_score: false,
+                ..
+            }
+            | GestureCorrection::Start(_)
             | GestureCorrection::OffCenter(_)
             | GestureCorrection::UnevenTip(_)
             | GestureCorrection::TiltedArc(_)

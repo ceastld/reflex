@@ -455,6 +455,9 @@ impl Workspace {
             Some(GestureCorrection::CornerJitter { .. }) => {
                 format!("{result}（已忽略直角手势的轻微抖动）")
             }
+            Some(GestureCorrection::CornerRelease { .. }) => {
+                format!("{result}（已忽略直角手势的抖动和松手偏移）")
+            }
             Some(GestureCorrection::Smoothed(_)) => format!("{result}（已减轻连续抖动的影响）"),
             Some(GestureCorrection::AlignedArc(_)) => format!("{result}（已对齐弧线两端）"),
             Some(GestureCorrection::ShortFirst { .. }) => format!("{result}（已识别较短的第一段）"),

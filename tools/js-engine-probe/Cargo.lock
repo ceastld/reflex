@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "omnitrigger-core"
-version = "0.4.135"
+version = "0.4.136"
 
 [[package]]
 name = "omnitrigger-js-probe"
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "omnitrigger-windows"
-version = "0.4.135"
+version = "0.4.136"
 dependencies = [
  "omnitrigger-core",
  "windows",

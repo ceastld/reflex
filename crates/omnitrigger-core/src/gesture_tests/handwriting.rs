@@ -1,6 +1,7 @@
 use super::*;
 
 mod corner_jitter;
+mod corner_release;
 mod dense_corner;
 mod hooked_tail;
 mod inner_turn;
