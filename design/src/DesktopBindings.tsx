@@ -126,7 +126,7 @@ function Editor({ accountKey, name, gestureSync }: { accountKey: string; name: s
     setNote("");
   }
 
-  return <section className="binding-editor" aria-label="本机触发器" data-account-unsaved={!!count || undefined}>
+  return <section className="binding-editor" aria-label="本机触发器" data-account-saving={busy === "save" || undefined} data-account-unsaved={!!count || undefined}>
     <header>
       <div className="binding-identity">
         <strong>本机日常配置 · <bdi>{name}</bdi></strong>

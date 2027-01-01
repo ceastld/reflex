@@ -214,6 +214,74 @@ test("本机触发器只接受已有编号和开关，公开行与手势坐标�
   }
 });
 
+test("本机黑名单允许中文、完整名单和明确清空，保留已有长名称及原始输入", async t => {
+  const revision = "b".repeat(64);
+  const read = { op: "exclusions", accountKey };
+  const write = { op: "saveExclusions", accountKey, revision };
+  const long = "编".repeat(85) + "a";
+  const full = ["中文 编辑器.EXE", long + ".exe", ...Array.from({ length: 62 }, (_, i) => "app" + i)];
+  let view;
+  const { post, calls } = await setup(t, { reply: () => JSON.stringify(view) });
+  for (const [body, excluded] of [
+    [read, ["记事本", "x".repeat(260)]],
+    [{ ...write, excluded: full }, ["中文 编辑器", long, ...full.slice(2)]],
+    [{ ...write, excluded: [] }, []],
+  ]) {
+    view = { accountKey, revision, excluded };
+    const response = await post(body);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), view);
+    assert.deepEqual(calls.slice(-2), [["--help", undefined], ["--web-account", JSON.stringify(body)]]);
+  }
+  assert.equal((await post({ ...save, excluded: ["x".repeat(257)] })).status, 400);
+});
+
+test("本机黑名单拒绝未指定名单、非法进程、重复名称、额外字段和错账号响应", async t => {
+  const read = { op: "exclusions", accountKey };
+  const revision = "b".repeat(64);
+  const original = { accountKey, revision, excluded: ["editor"] };
+  const write = { ...original, op: "saveExclusions" };
+  let view;
+  const { post, calls } = await setup(t, { reply: () => JSON.stringify(view) });
+  for (const body of [
+    { ...read, accountKey: "bad" }, { ...read, revision }, { ...read, excluded: [] },
+    { ...write, revision: 1 }, { ...write, revision: "12" }, { ...write, revision: revision.toUpperCase() },
+    { ...write, enabled: {} }, { ...write, theme: "dark" }, { ...write, path: "other.json" },
+    ...[undefined, null, {}, "editor", [123], [null], [""], [".exe"], ["."], ["...EXE"],
+      ["Chrome.exe", "CHROME"], ["编辑器.exe", "编辑器"], [" x"], ["x\u3000"], ["A\u0000B"],
+      ["\ud800"], ["\u007f"], ["a;b"], ["C:\\app.exe"], ["folder/x.exe"], ["编".repeat(87)],
+      Array.from({ length: 65 }, (_, i) => "game" + i),
+    ].map(excluded => ({ ...write, excluded })),
+  ]) assert.equal((await post(body)).status, 400, JSON.stringify(body));
+  assert.deepEqual(calls, []);
+  for (const invalid of [
+    { accountKey: "f".repeat(64) }, { token: "secret" }, { revision: [revision] }, { revision: "12" },
+    { excluded: ["C:\\secret"] }, { excluded: [{ raw: "secret" }] }, { excluded: null }, { excluded: undefined },
+  ]) {
+    view = { ...original, ...invalid };
+    for (const body of [read, write]) {
+      const response = await post(body);
+      assert.equal(response.status, 502);
+      assert.doesNotMatch(await response.text(), /secret/);
+    }
+  }
+});
+
+test("本机黑名单遇旧版提示升级，保留新版的版本冲突提示", async t => {
+  const read = { op: "exclusions", accountKey };
+  const write = { op: "saveExclusions", accountKey, revision: "b".repeat(64), excluded: [] };
+  let error = "账号请求格式无效，请刷新后重试。";
+  const { post } = await setup(t, { reply: () => JSON.stringify({ error }) });
+  for (const body of [read, write]) {
+    const response = await post(body);
+    assert.equal(response.status, 503);
+    assert.match((await response.json()).error, /更新本机 Reflex.*黑名单/);
+  }
+  error = "本机配置已变化，请重新载入后再编辑。";
+  assert.deepEqual(await (await post(write)).json(), { error });
+});
+
 test("账号页只展示桌面手势开关，网页不能自行开启上传", async t => {
   const replies = [{ ...profile, gestureSync: true }, { ...snapshot, gestureSync: false }, { ...profile, gestureSync: "yes" }];
   const { post, calls } = await setup(t, { reply: () => JSON.stringify(replies.shift()) });
@@ -277,6 +345,13 @@ test("网页核对与本机编辑按顺序发送，丢弃过期账号请求且�
   });
   t.after(() => vite.close());
   const { accountRequest, syncProgress } = await vite.ssrLoadModule("/src/account.ts");
+  const { addNames } = await vite.ssrLoadModule("/src/exclusionNames.ts");
+  const saved = ["editor"];
+  assert.deepEqual(addNames(saved, "Chrome.exe; 记事本.EXE"), ["chrome", "editor", "记事本"]);
+  for (const bad of ["x.exe.exe", "x .exe", "x;X.EXE", "EDITOR.exe", "x;" + "测".repeat(86)]) {
+    assert.throws(() => addNames(saved, bad));
+  }
+  assert.deepEqual(saved, ["editor"]);
   const states = { basic: "synced", gestures: "review", wheels: "merge" };
   assert.deepEqual(syncProgress({ ...states, accountKey }, accountKey), states);
   assert.throws(() => syncProgress({ ...states, accountKey }, "b".repeat(64)));

@@ -254,6 +254,62 @@ fn two_local_profiles_sync_changes_conflicts_and_deletions() {
 
 #[test]
 #[ignore = "需启动注册模式的本机同步服务和可用的 Windows 凭据管理器"]
+fn web_exclusions_propagate_and_reject_outdated_or_paused_edits() {
+    use crate::web_workspace;
+    use serde_json::{json, Value};
+
+    let endpoint = std::env::var("OMNITRIGGER_SYNC_TEST_ENDPOINT").unwrap();
+    assert!(endpoint.starts_with("http://127.0.0.1:"));
+    let user = format!("test-{}", &Uuid::new_v4().simple().to_string()[..24]);
+    let a = DeviceRoot::new();
+    let b = DeviceRoot::new();
+    let first = a.connect(&endpoint, &user, "register");
+    let second = b.connect(&endpoint, &user, "login");
+    updated(&a, &first);
+    updated(&b, &second);
+    let key = web::handle(&a.config(), json!({"op":"status"})).unwrap()["accountKey"].clone();
+    let view = |device: &DeviceRoot| {
+        web_workspace::local(
+            &device.config(),
+            json!({"op":"exclusions", "accountKey":key}),
+        )
+        .unwrap()
+    };
+    let edit = |device: &DeviceRoot, base: &Value, names: &[&str]| {
+        web_workspace::local(
+            &device.config(),
+            json!({"op":"saveExclusions", "accountKey":key, "revision":base["revision"], "excluded":names}),
+        )
+    };
+    let initial = view(&a);
+    let saved = edit(&a, &initial, &["Chrome.exe", "记事本.exe"]).unwrap();
+    assert_eq!(saved["excluded"], json!(["chrome", "记事本"]));
+    assert_eq!(view(&a), saved);
+    assert!(edit(&a, &initial, &[]).is_err());
+    check_progress(&a, "basic", "upload");
+    updated(&a, &first);
+    check_progress(&b, "basic", "download");
+    updated(&b, &second);
+    let received = view(&b);
+    assert_eq!(received["excluded"], saved["excluded"]);
+    assert_eq!(b.read().excluded_applications.names(), ["chrome", "记事本"]);
+    let cloud = web::handle(&b.config(), json!({"op":"read","accountKey":key})).unwrap();
+    assert_eq!(cloud["excluded"], received["excluded"]);
+    edit(&b, &received, &[]).unwrap();
+    updated(&b, &second);
+    updated(&a, &first);
+    assert_eq!(view(&a)["excluded"], json!([]));
+    let last = view(&a);
+    assert!(
+        web_workspace::local(&a.config(), json!({"op":"exclusions","accountKey":"other"})).is_err()
+    );
+    set_collection(&a.config(), &first, SyncScope::Basic, false).unwrap();
+    assert!(edit(&a, &last, &["chrome"]).is_err());
+    assert!(a.read().excluded_applications.names().is_empty());
+}
+
+#[test]
+#[ignore = "需启动注册模式的本机同步服务和可用的 Windows 凭据管理器"]
 fn gestures_opt_in_roundtrip_with_two_devices_and_web_edits() {
     use crate::settings::{ActionSpec, Binding};
     use crate::shortcut::ShortcutAction;

@@ -1,9 +1,8 @@
-use super::{revision, web_editable, INVALID, STALE};
+use super::{edit_bindings, revision, web_editable, BUSY, INVALID, STALE};
 use crate::settings::{self, reflex, ActionSpec};
 use crate::wheels::Wheels;
 use std::{collections::BTreeMap, path::Path};
 
-const BUSY: &str = "本机配置正在保存或无法访问，请稍后重试。";
 const CONFLICT: &str = "触发器开关有冲突，请检查引导层及其关联的鼠标组合。";
 
 pub(super) fn apply(
@@ -14,20 +13,17 @@ pub(super) fn apply(
     if changes.is_empty() {
         return Err(INVALID.into());
     }
-    // 与首页提交方案、桌面重载使用相同锁序。版本比较、动作许可检查和保存不可分开。
-    let _proposal = reflex::wheel_routes::lock_without_proposal(config)
-        .map_err(|_| "请先在本机处理待确认方案，或稍后重试。")?;
-    let wheel_path = config.with_file_name("wheels.json");
-    for path in [config, &wheel_path] {
-        crate::script_runtime::check_local_path(path).map_err(|_| BUSY)?;
-        let lock = settings::config_lock_path(path).map_err(|_| BUSY)?;
-        crate::script_runtime::check_local_path(&lock).map_err(|_| BUSY)?;
-    }
-    let bindings_lock = settings::lock_config(config, "热键").map_err(|_| BUSY)?;
-    let _wheels_lock = settings::lock_config(&wheel_path, "轮盘").map_err(|_| BUSY)?;
-    if revision(config)? != base {
-        return Err(STALE.into());
-    }
+    edit_bindings(config, base, |lock| {
+        apply_locked(config, base, changes, lock)
+    })
+}
+
+fn apply_locked(
+    config: &Path,
+    base: &str,
+    changes: &BTreeMap<u64, bool>,
+    bindings_lock: &std::fs::File,
+) -> Result<(), String> {
     let previous = settings::load_from(config).map_err(|_| BUSY)?;
     let wheels = Wheels::load(config).map_err(|_| BUSY)?;
     let mut next = previous.clone();
@@ -56,7 +52,7 @@ pub(super) fn apply(
     if revision(config)? != base {
         return Err(STALE.into());
     }
-    reflex::save_enabled_locked(config, &bindings_lock, &previous, &next)
+    reflex::save_enabled_locked(config, bindings_lock, &previous, &next)
         .map_err(|_| "触发器未能保存，请检查本机配置并重新载入。".into())
 }
 

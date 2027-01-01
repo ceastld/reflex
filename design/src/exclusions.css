@@ -2,7 +2,8 @@
   flex: 1;
   min-width: 0;
   overflow: auto;
-  padding: 20px;
+  padding: clamp(14px, 3.6vw, 44px);
+  overflow-wrap: anywhere;
   font-size: 13px;
 }
 
@@ -10,10 +11,12 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 18px;
-  background: var(--ROW);
-  border: 1px solid var(--BORDER);
-  border-radius: 10px;
+  max-width: 870px;
+  margin: 0 auto;
+  padding: 20px 22px;
+  background: var(--paper, var(--ROW));
+  border: 1px solid var(--rule, var(--BORDER));
+  border-radius: 14px;
 }
 
 .exclusions :is(header, h2, ul, li, button, footer, form > div) {
@@ -27,9 +30,9 @@
   flex-wrap: wrap;
 }
 
-.exclusions h2 {
+.exclusions header h2 {
   margin: 0 0 5px;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
 }
 
@@ -39,35 +42,34 @@
   font-size: 12px;
   line-height: 19px;
   background: var(--SURFACE_HI);
-  color: var(--TEXT_MUTED);
+  color: var(--minor, var(--TEXT_MUTED));
 }
 
 .exclusions p {
   margin: 0;
   font-size: 12px;
-  color: var(--TEXT_MUTED);
+  color: var(--minor, var(--TEXT_MUTED));
 }
 
 .exclusions button {
   flex: none;
   cursor: pointer;
   font: inherit;
-  color: var(--TEXT);
-  background: var(--SURFACE);
-  border: 1px solid var(--BORDER_MID);
+  color: var(--ink, var(--TEXT));
+  background: var(--surface, var(--SURFACE));
+  border: 1px solid var(--line, var(--BORDER_MID));
   border-radius: 8px;
   height: 34px;
   padding: 0 14px;
   justify-content: center;
 }
 
-.exclusions button:hover { border-color: var(--BORDER_HI); }
+.exclusions button:hover { border-color: var(--blue, var(--ACCENT)); }
 .exclusions button:focus-visible, .exclusions input:focus { outline: 2px solid var(--ACCENT); }
 .exclusions button:disabled { opacity: .45; cursor: default; }
 
 .exclusions .add-process {
-  height: 30px;
-  padding: 0 10px;
+  padding: 0 12px;
   background: var(--ACCENT_BG);
   border-color: var(--ACCENT_LINE);
   color: var(--ACCENT);
@@ -100,7 +102,7 @@
   border: none;
   border-radius: 5px;
   background: transparent;
-  color: var(--TEXT_MUTED);
+  color: var(--minor, var(--TEXT_MUTED));
 }
 
 .exclusions li button:hover {
@@ -108,7 +110,17 @@
   color: var(--DANGER);
 }
 
-.exclusions footer { justify-content: flex-end; }
+.exclusions .exclusion-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.exclusions footer {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--rule, var(--BORDER));
+  padding-top: 14px;
+}
+.exclusions footer > div:first-child { min-width: 0; flex: 1 1 214px; }
+.exclusions footer strong { font-size: 13px; font-weight: 600; }
+.exclusions footer p { margin-top: 3px; }
 .exclusions .save { background: var(--ACCENT); color: var(--ON_ACCENT); font-weight: 600; }
 .exclusions [role=alert] { color: var(--DANGER); }
 
@@ -127,7 +139,7 @@
   font: inherit;
   color: inherit;
   background: var(--BACKGROUND);
-  border: 1px solid var(--BORDER_MID);
+  border: 1px solid var(--line, var(--BORDER_MID));
   border-radius: 6px;
   height: 36px;
   padding: 0 12px;
@@ -141,5 +153,13 @@
 }
 
 .exclusions form strong { font-size: 12px; color: var(--TEXT_SOFT); }
-.exclusions .process-option[aria-current="true"] { background: var(--SURFACE); }
+.exclusions .process-option[aria-current="true"] { background: var(--surface, var(--SURFACE)); }
 .exclusions .process-option:hover { background: var(--SURFACE_HI); }
+
+@media (max-width: 700px) {
+  .exclusions section { padding: 14px; }
+  .exclusions button { padding: 0 10px; }
+  .exclusions .exclusion-actions { width: 100%; }
+  .exclusions .exclusion-actions button { flex: 1 0 auto; }
+  .exclusions input { padding: 0 8px; }
+}

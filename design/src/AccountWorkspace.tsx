@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   syncLabels, syncProgress, type SyncProgress, type AccountSnapshot, type AccountStatus, type accountRequest,
 } from "./account";
+import { addNames } from "./exclusionNames";
 import { Glyph } from "./Glyph";
 import "./account.css";
 
@@ -11,6 +12,7 @@ type Props = {
   refresh: () => void;
   openWheels: () => void;
   openBindings: () => void;
+  openBlacklist: () => void;
 };
 
 const themes = [["system", "跟随系统", "window"], ["light", "浅色", "sun"], ["dark", "深色", "moon"]] as const;
@@ -29,25 +31,6 @@ function Progress({ data }: { data: SyncProgress | "checking" | "failed" }) {
   </dl>;
 }
 
-function addNames(current: string[], input: string) {
-  const items = input.split(";").map(item => item.trim().toLowerCase()).filter(Boolean);
-  if (!items.length) throw new Error("请输入进程文件名。");
-  const next = [...current];
-  const known = new Set(current.map(item => item.toLowerCase().replace(/\.exe$/, "")));
-  for (const item of items) {
-    const name = item.replace(/\.exe$/, "");
-    if (!name || name === "." || name === ".." || name !== name.trim() || /[\p{Cc}\p{Cs}\/\\:*?"<>|]/u.test(item)
-      || new TextEncoder().encode(name).length > 256) {
-      throw new Error("请输入有效的进程文件名，例如 chrome.exe。");
-    }
-    if (known.has(name)) throw new Error("名单已包含「" + name + "」。");
-    known.add(name);
-    next.push(name);
-  }
-  if (next.length > 64) throw new Error("名单最多可添加 64 个进程。");
-  return next.sort();
-}
-
 function snapshot(value: unknown, key: string) {
   const data = value as AccountSnapshot;
   if (data?.state !== "enabled" || data.accountKey !== key || typeof data.revision !== "string"
@@ -61,7 +44,7 @@ function snapshot(value: unknown, key: string) {
   return data;
 }
 
-export function AccountWorkspace({ account, request, refresh, openWheels, openBindings }: Props) {
+export function AccountWorkspace({ account, request, refresh, openWheels, openBindings, openBlacklist }: Props) {
   const accountKey = account?.state === "enabled" ? account.accountKey : "";
   const [base, setBase] = useState<AccountSnapshot | null>(null);
   const [draft, setDraft] = useState<AccountSnapshot | null>(null);
@@ -192,7 +175,7 @@ export function AccountWorkspace({ account, request, refresh, openWheels, openBi
   const triggers = draft?.triggers.filter(item =>
     [item.title, item.message, item.action].some(text => text.toLowerCase().includes(query))) ?? [];
 
-  return <section className="account-workspace" aria-label="账号与同步" data-account-unsaved={dirty || undefined}>
+  return <section className="account-workspace" aria-label="账号与同步" data-account-saving={busy === "save" || undefined} data-account-unsaved={dirty || undefined}>
     <div className="account-scroll"><div className="account-content">
       <header className="account-head">
         <span className="account-avatar"><Glyph name="cloud" size={25}/></span>
@@ -217,6 +200,9 @@ export function AccountWorkspace({ account, request, refresh, openWheels, openBi
           <h3>本机与云端</h3>
           <p>仅核对已保存的可同步内容。场景和程序参数保留在本机。</p>
         </div>
+        <button className="control outline" disabled={blocked} onClick={openBlacklist}>
+          <Glyph name="shield"/>本机黑名单
+        </button>
         <button className="control outline" disabled={blocked} onClick={openBindings}>
           <Glyph name="keyboard"/>本机触发器
         </button>
@@ -228,7 +214,7 @@ export function AccountWorkspace({ account, request, refresh, openWheels, openBi
 
       {accountKey && draft && <>
         <div className="account-heading">
-          <h2>账号配置</h2>
+          <h2>云端配置</h2>
           <p>网页和桌面端在空闲时约每 30 秒检查更新。</p>
         </div>
         <fieldset className="account-fields" disabled={blocked}>
@@ -240,8 +226,8 @@ export function AccountWorkspace({ account, request, refresh, openWheels, openBi
             </div>
           </section>
           <section className="account-card">
-            <h3><Glyph name="shield"/>全局触发器黑名单 <small>{names.length} / 64</small></h3>
-            <p>这些程序位于前台时，暂停键盘和鼠标触发器。</p>
+            <h3><Glyph name="shield"/>云端黑名单 <small>{names.length} / 64</small></h3>
+            <p>保存到账号后，已开启同步的设备会在空闲时载入。</p>
             <form className="account-add" onSubmit={event => {
               event.preventDefault();
               try {

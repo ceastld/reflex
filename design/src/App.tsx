@@ -104,7 +104,7 @@ function IsolatedPreview() {
             }}
           >
             {/* 切换数据时重建页面状态。 */}
-            {showExclusions ? <ExcludedApplications /> : <TriggerPage key={source} initialView={initialView} />}
+            {showExclusions ? <ExcludedApplications preview /> : <TriggerPage key={source} initialView={initialView} />}
           </div>
         </div>
       </div>

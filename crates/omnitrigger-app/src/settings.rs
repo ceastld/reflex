@@ -1464,7 +1464,17 @@ pub(super) fn save_excluded_applications(
     previous: &ExcludedApplications,
     excluded_applications: &ExcludedApplications,
 ) -> Result<(), String> {
-    let _lock = lock_config(destination, "热键")?;
+    let lock = lock_config(destination, "热键")?;
+    save_excluded_applications_locked(destination, &lock, previous, excluded_applications)
+}
+
+/// 网页保存时，版本核验和名单写入需要共用同一把热键锁。
+pub(super) fn save_excluded_applications_locked(
+    destination: &Path,
+    _bindings_lock: &std::fs::File,
+    previous: &ExcludedApplications,
+    excluded_applications: &ExcludedApplications,
+) -> Result<(), String> {
     let original = match std::fs::read_to_string(destination) {
         Ok(original) => Some(original),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,

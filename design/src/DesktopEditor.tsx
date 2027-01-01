@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ActionLibrary } from "./ActionLibrary";
 import { DesktopDial, type Place } from "./DesktopDial";
 import { Glyph } from "./Glyph";
@@ -24,10 +24,10 @@ export async function connectedDocument(name:string, accountKey:string, changes?
   return {name,accountKey,revision:response.revision,file,portable:portableSlots(file, response.portable)};
 }
 
-type Props = { source:Document; wheelSync?:boolean; studio:Studio; close:()=>void; download:(name:string, text:string)=>void };
+type Props = { source:Document; navigation?:ReactNode; wheelSync?:boolean; studio:Studio; close:()=>void; download:(name:string, text:string)=>void };
 const ringName = ["内圈","中圈","外圈"];
 
-export function DesktopEditor({source, wheelSync, studio, close, download}:Props) {
+export function DesktopEditor({source, navigation, wheelSync, studio, close, download}:Props) {
   const [doc, replace] = useState(source);
   const [state, set] = useState(() => openLayout(source.file));
   const [past, undo] = useState<WheelEdit[]>([]);
@@ -39,7 +39,8 @@ export function DesktopEditor({source, wheelSync, studio, close, download}:Props
   const [busy, wait] = useState(false);
   const [notice, report] = useState("");
   const timer = useRef(0);
-  const dirty = state.file !== doc.file;
+  const [editingLabel, trackLabel] = useState(false);
+  const dirty = editingLabel || state.file !== doc.file;
   const live = !!doc.accountKey;
   const { file, selected, layer } = state;
   const wheel = file.wheels[state.wheel];
@@ -147,11 +148,11 @@ export function DesktopEditor({source, wheelSync, studio, close, download}:Props
     if (item) edit(()=>assignDesktop(state,place,item));
   }
 
-  return <div className={"desktop-editor" + (mobile ? " nav-open" : "")} aria-busy={busy}>
+  return <div className={"desktop-editor" + (mobile ? " nav-open" : "")} aria-busy={busy} data-account-unsaved={dirty || undefined}>
     {mobile && <button className="nav-scrim" aria-label="收起导航" onClick={()=>menu(false)}/>}
     <aside className="rail">
       <div className="brand"><span><Icon path="icons/logo.svg" size={23} color="#fff"/></span>Reflex</div>
-      <button className="desktop-exit" onClick={leave} disabled={busy}><Glyph name="back" size={16}/>{live ? "返回账号与同步" : "返回网页方案"}</button>
+      {navigation ?? <button className="desktop-exit" onClick={leave} disabled={busy}><Glyph name="back" size={16}/>返回网页方案</button>}
       <div className="rail-heading">轮盘 · {file.wheels.length}</div>
       <select aria-label="选择桌面轮盘" value={state.wheel} onChange={e=>switchLayout(Number(e.target.value))}>
         {file.wheels.map((w,i)=><option key={w.id} value={i}>{w.name}</option>)}
@@ -224,11 +225,12 @@ export function DesktopEditor({source, wheelSync, studio, close, download}:Props
               <div><label className="label-field">
                 <input key={[state.wheel,state.app,layer,position,slot.label].join("/")} aria-label="轮盘显示名称"
                   maxLength={60} defaultValue={slot.label}
+                  onChange={e=>trackLabel(e.currentTarget.value !== slot.label)}
                   onKeyDown={e=>{
                     if (e.key==="Escape") e.currentTarget.value=slot.label;
                     if (e.key==="Enter" || e.key==="Escape") e.currentTarget.blur();
                   }}
-                  onBlur={e=>{const label=e.currentTarget.value;e.currentTarget.value=slot.label;edit(()=>labelDesktop(state,label));}}/>
+                  onBlur={e=>{trackLabel(false);const label=e.currentTarget.value;e.currentTarget.value=slot.label;edit(()=>labelDesktop(state,label));}}/>
                 <Glyph name="pencil" size={13}/>
               </label>
               <small><span>{inherited ? "继承 · " : ""}{info.title}</span></small></div>

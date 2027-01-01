@@ -12,7 +12,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Read, path::Path};
 
 mod bindings;
+mod exclusions;
 
+const BUSY: &str = "本机配置正在保存或无法访问，请稍后重试。";
 const INVALID: &str = "网页工作区请求无效。";
 const STALE: &str = "本机配置已变化，请重新载入后再编辑。";
 const LIMIT: u64 = 4 * 1024 * 1024;
@@ -38,6 +40,14 @@ enum LocalRequest {
         revision: String,
         enabled: BTreeMap<String, bool>,
     },
+    Exclusions {
+        account_key: String,
+    },
+    SaveExclusions {
+        account_key: String,
+        revision: String,
+        excluded: Vec<String>,
+    },
     Wheels {
         account_key: String,
     },
@@ -61,13 +71,18 @@ fn request(startup: &profiles::Startup) -> Result<Value, String> {
     let path = settings::path();
     if !matches!(
         input["op"].as_str(),
-        Some("wheels" | "saveWheels" | "bindings" | "saveBindings")
+        Some(
+            "wheels" | "saveWheels" | "bindings" | "saveBindings" | "exclusions" | "saveExclusions"
+        )
     ) {
         return sync_client::web::handle(&path, input);
     }
-    let changed = matches!(input["op"].as_str(), Some("saveWheels" | "saveBindings"));
+    let changed = matches!(
+        input["op"].as_str(),
+        Some("saveWheels" | "saveBindings" | "saveExclusions")
+    );
     let result = local(&path, input)?;
-    // 桌面端收到通知后会在空闲时一起重载触发器和轮盘。
+    // 桌面端收到通知后会在空闲时一起重载触发器、全局黑名单和轮盘。
     if changed {
         #[cfg(windows)]
         if let Ok(instance) = startup.workspace_key(&path) {
@@ -82,6 +97,8 @@ pub(super) fn local(path: &Path, input: Value) -> Result<Value, String> {
     let key = match &request {
         LocalRequest::Bindings { account_key }
         | LocalRequest::SaveBindings { account_key, .. }
+        | LocalRequest::Exclusions { account_key }
+        | LocalRequest::SaveExclusions { account_key, .. }
         | LocalRequest::Wheels { account_key }
         | LocalRequest::SaveWheels { account_key, .. } => account_key.clone(),
     };
@@ -90,6 +107,10 @@ pub(super) fn local(path: &Path, input: Value) -> Result<Value, String> {
         LocalRequest::SaveWheels { revision, file, .. } => {
             workspace(path, &key, Some((revision, file)))
         }
+        LocalRequest::Exclusions { .. } => exclusions::view(path, &key, None),
+        LocalRequest::SaveExclusions {
+            revision, excluded, ..
+        } => exclusions::view(path, &key, Some((revision, excluded))),
         LocalRequest::Bindings { .. } => binding_view(path, &key),
         LocalRequest::SaveBindings {
             revision, enabled, ..
@@ -279,7 +300,35 @@ fn revision(config: &Path) -> Result<String, String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
+fn check_paths(config: &Path) -> Result<(), String> {
+    for path in [config, &config.with_file_name("wheels.json")] {
+        crate::script_runtime::check_local_path(path).map_err(|_| BUSY)?;
+        let lock = settings::config_lock_path(path).map_err(|_| BUSY)?;
+        crate::script_runtime::check_local_path(&lock).map_err(|_| BUSY)?;
+    }
+    Ok(())
+}
+
+// 与首页提交方案、桌面重载使用相同锁序。整个版本核验和写入过程共用这些锁。
+fn edit_bindings<T>(
+    config: &Path,
+    base: &str,
+    update: impl FnOnce(&std::fs::File) -> Result<T, String>,
+) -> Result<T, String> {
+    let _proposal = settings::reflex::wheel_routes::lock_without_proposal(config)
+        .map_err(|_| "请先在本机处理待确认方案，或稍后重试。")?;
+    check_paths(config)?;
+    let bindings_lock = settings::lock_config(config, "热键").map_err(|_| BUSY)?;
+    let _wheels_lock =
+        settings::lock_config(&config.with_file_name("wheels.json"), "轮盘").map_err(|_| BUSY)?;
+    if revision(config)? != base {
+        return Err(STALE.into());
+    }
+    update(&bindings_lock)
+}
+
 fn read(config: &Path) -> Result<(String, Wheels, settings::TriggerConfiguration), String> {
+    check_paths(config)?;
     settings::read_config_pair(config, || {
         Ok((
             revision(config)?,

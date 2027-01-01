@@ -24,17 +24,18 @@ import "./appearance.css";
 import "./shortcut.css";
 
 const nav = [
-  ["wheel", "轮盘草稿", "wheel"],
-  ["gesture", "手势练习", "gesture"],
+  ["wheels", "本机轮盘", "wheel"],
   ["triggers", "触发器", "keyboard"],
-  ["blacklist", "黑名单预览", "shield"],
+  ["blacklist", "黑名单", "shield"],
   ["account", "账号与同步", "cloud"],
+  ["wheel", "轮盘草稿", "grid"],
+  ["gesture", "手势练习", "gesture"],
 ] as const;
 type Page = typeof nav[number][0];
 type Panel = "look" | "files" | "new" | "edit" | ShortcutEdit | null;
-function currentPage(): Page {
+function currentPage(): Page | "start" {
   const page = new URLSearchParams(location.search).get("page");
-  return nav.find(([id]) => id === page)?.[0] ?? "wheel";
+  return nav.find(([id]) => id === page)?.[0] ?? "start";
 }
 function download(name: string, text: string) {
   const a = document.createElement("a");
@@ -49,11 +50,12 @@ export function Workbench({ initial }: { initial: Preview }) {
   const [account, setAccount] = useState<AccountStatus | null>(null);
   const [desktop, openDesktop] = useState<WheelDocument | null>(null);
   const [accountRefresh, refreshAccount] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const activeKey = useRef("");
-  activeKey.current = account?.state === "enabled" ? account.accountKey : "";
+  const [wheelError, setWheelError] = useState("");
+  const accountKey = account?.state === "enabled" ? account.accountKey : "";
+  const accountName = account?.state === "enabled" ? account.name : "";
   const [preview, setPreview] = useState(initial);
   const [examples, showExamples] = useState(false);
+  const [sampleList, setSampleList] = useState(false);
   const [source, setSource] = useState("示例触发器");
   const [data, setData] = useState(readStudio);
   const [panel, open] = useState<Panel>(null);
@@ -85,7 +87,8 @@ export function Workbench({ initial }: { initial: Preview }) {
     "--mono-font": '"' + initial.tokens.mono_font + '", monospace',
     colorScheme: display.dark ? "dark" : "light",
   } as CSSProperties;
-  const title = nav.find(([id]) => id === page)![1];
+  const previewOnly = wheel || page === "gesture" || (page === "triggers" && examples) || (page === "blacklist" && sampleList);
+  const title = nav.find(([id]) => id === page)?.[1] ?? "正在连接本机 Reflex";
 
   function notify(text: string) {
     clearTimeout(timer.current);
@@ -114,6 +117,7 @@ export function Workbench({ initial }: { initial: Preview }) {
     return true;
   }
   function canLeave() {
+    if (document.querySelector('.desktop-editor[aria-busy="true"],[data-account-saving="true"]')) return false;
     return !document.querySelector('[data-account-unsaved="true"]') ||
       window.confirm("配置修改还没保存，确认放弃并离开？");
   }
@@ -122,6 +126,10 @@ export function Workbench({ initial }: { initial: Preview }) {
     message("");
     if (app) setData(current => ({ ...current, current: app }));
     if (next !== page) {
+      openDesktop(null);
+      setWheelError("");
+      if (next === "blacklist") setSampleList(false);
+      if (next === "triggers") showExamples(false);
       const url = new URL(location.href);
       url.searchParams.set("page", next);
       history.pushState(null, "", url);
@@ -140,13 +148,19 @@ export function Workbench({ initial }: { initial: Preview }) {
   }, [data]);
   useEffect(() => {
     const back = () => {
-      if (currentPage() !== page && (desktop || !canLeave())) {
+      const target = currentPage();
+      const remembered = history.state?.reflexHome;
+      const next = target === "start" && (remembered === "wheel" || remembered === "wheels") ? remembered : target;
+      if (next !== page && ((desktop && !desktop.accountKey) || !canLeave())) {
         const url = new URL(location.href);
         url.searchParams.set("page", page);
         history.pushState(null, "", url);
         return;
       }
-      setPage(currentPage()); menu(false); open(null); test(false);
+      if (next !== page) {
+        openDesktop(null); setWheelError(""); setSampleList(false); showExamples(false);
+      }
+      setPage(next); menu(false); open(null); test(false);
     };
     window.addEventListener("popstate", back);
     return () => window.removeEventListener("popstate", back);
@@ -168,39 +182,63 @@ export function Workbench({ initial }: { initial: Preview }) {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  useEffect(() => { document.title = (desktop ? "轮盘编辑" : title) + " · Reflex"; }, [desktop, title]);
+  useEffect(() => { document.title = (desktop && !desktop.accountKey ? "轮盘副本" : title) + " · Reflex"; }, [desktop, title]);
   useEffect(() => {
-    if (page !== "account" && (page !== "triggers" || examples)) { setAccount(null); return; }
+    if (page !== "start" && page !== "wheels" && page !== "account"
+      && (page !== "triggers" || examples) && (page !== "blacklist" || sampleList)) {
+      setAccount(null);
+      return;
+    }
     let alive = true, timeout = 0;
+    // 首页刷新重新按登录状态选择，后退则回到原始数据源。
+    function openHome(source: "wheel" | "wheels") {
+      if (page !== "start") return;
+      history.replaceState({ ...history.state, reflexHome: source }, "");
+      setPage(source);
+    }
     async function check() {
       try {
         const next = await accountRequest({op:"status"}) as AccountStatus;
         if (!alive) return;
         setAccount(next);
+        // 只在第一次打开首页时选择数据源。连接状态随后变化也不能把草稿切到日常配置。
+        openHome(next.state === "enabled" ? "wheels" : "wheel");
         if (desktop?.accountKey && (next.state !== "enabled" || next.accountKey !== desktop.accountKey)) {
           openDesktop(null);
-          notify("设备账号已改变，请重新打开轮盘。");
+          setWheelError("设备账号已改变，请重新打开本机轮盘。");
         }
       } catch (err) {
         if (!alive) return;
+        openHome("wheel");
         const error = err instanceof Error ? err.message : "暂时无法连接本机账号。";
         setAccount(previous => previous?.state === "enabled" ? previous : {state:"unavailable",error});
       }
       if (alive) timeout = window.setTimeout(check, document.hidden ? 30000 : 10000);
     }
-    void check();
+    // 开发模式会重复挂载组件，首帧合并到同一次检查，避免重复启动桌面进程。
+    timeout = window.setTimeout(check, 0);
     return () => { alive=false; clearTimeout(timeout); };
-  }, [page, desktop, accountRefresh, examples]);
+  }, [page, desktop, accountRefresh, examples, sampleList]);
 
-  async function openConnected() {
-    if (account?.state !== "enabled" || loading || !canLeave()) return;
-    setLoading(true);
-    try {
-      const doc = await connectedDocument(account.name,account.accountKey);
-      if (currentPage() === "account" && activeKey.current === doc.accountKey) openDesktop(doc);
-    } catch (err) { notify(err instanceof Error ? err.message : "无法打开本机轮盘。"); }
-    finally { setLoading(false); }
-  }
+  // 网络较慢时离开页面、切换账号或进入预览，旧结果都不能覆盖当前工作区。
+  useEffect(() => {
+    if (page !== "wheels" || !accountKey || desktop || wheelError) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void connectedDocument(accountName, accountKey).then(doc => {
+        if (active) openDesktop(doc);
+      }).catch(err => {
+        if (active) setWheelError(err instanceof Error ? err.message : "无法打开本机轮盘。");
+      });
+    }, 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [page, accountKey, accountName, desktop, wheelError]);
+
+  const navigation = <nav className="rail-group workspace-pages" aria-label="工作区">
+    {nav.map(([id,label,icon]) => <button key={id} aria-current={page === id ? "page" : undefined} onClick={() => go(id)}>
+      <Glyph name={icon} size={19}/>{label}</button>)}
+  </nav>;
+
   function iconButton(icon: GlyphName, label: string, click: () => void, disabled = false) {
     return <button className="tool" type="button" title={label} aria-label={label} onClick={click} disabled={disabled}><Glyph name={icon}/></button>;
   }
@@ -223,25 +261,22 @@ export function Workbench({ initial }: { initial: Preview }) {
   }
   if (desktop) return <PreviewContext.Provider value={preview}>
     <div className={"studio" + (display.dark ? " is-dark" : "")} style={style}>
-      <DesktopEditor source={desktop} wheelSync={account?.state === "enabled" && account.wheelSync} studio={data} download={download} close={()=>openDesktop(null)}/>
+      <DesktopEditor source={desktop} navigation={desktop.accountKey ? navigation : undefined} wheelSync={account?.state === "enabled" && account.wheelSync} studio={data} download={download} close={()=>openDesktop(null)}/>
     </div>
   </PreviewContext.Provider>;
   return <PreviewContext.Provider value={preview}>
     <div className={"studio" + (display.dark ? " is-dark" : "") + (mobileNav ? " nav-open" : "")} style={style}>
       {mobileNav && <button className="nav-scrim" aria-label="收起导航" onClick={() => menu(false)}/>}
       <aside className="rail" id="scene-rail">
-        <div className="brand"><span><Icon path="icons/logo.svg" size={23} color="#fff"/></span>Reflex<small>网页预览</small></div>
-        <nav className="rail-group" aria-label="工作区">
-          {nav.map(([id,label,icon]) => <button key={id} aria-current={page === id ? "page" : undefined} onClick={() => go(id)}>
-            <Glyph name={icon} size={19}/>{label}</button>)}
-        </nav>
-        <div className="rail-heading"><span>草稿场景</span>{iconButton("plus", "新建应用场景", () => {menu(false);open("new");}, scenes.length >= 33)}</div>
+        <div className="brand"><span><Icon path="icons/logo.svg" size={23} color="#fff"/></span>Reflex<small>{previewOnly ? "网页预览" : "网页版"}</small></div>
+        {navigation}
+        {wheel && <><div className="rail-heading"><span>草稿场景</span>{iconButton("plus", "新建应用场景", () => {menu(false);open("new");}, scenes.length >= 33)}</div>
         <nav className="rail-group scene-nav" aria-label="应用场景">
           {scenes.map(app => <button key={app.id} aria-current={wheel && app.id === scene.id} onClick={() => go("wheel",app.id)}>
             <SceneIcon scene={app} size={18}/><span className="truncate">{app.name}</span>
             {wheel && app.id === scene.id && <i/>}
           </button>)}
-        </nav>
+        </nav></>}
         <div className="rail-footer rail-group">
           <button onClick={() => { menu(false);open("look"); }} aria-pressed={panel === "look"}><Glyph name="sliders"/>界面调节</button>
           <button onClick={() => update({ ...data, look: {...look, dark: !look.dark} })}>
@@ -273,10 +308,32 @@ export function Workbench({ initial }: { initial: Preview }) {
               <label className="outline control"><Glyph name="upload" size={16}/><span>打开导出文件</span><input aria-label="打开导出文件" hidden type="file" accept=".json" onChange={e => {void importFile(e.target.files?.[0],"triggers"); e.target.value = "";}}/></label>
               </>}
             </>}
-            {page === "blacklist" && <span className="save-status">示例进程，刷新后重置</span>}
+            {page === "blacklist" && <>
+              {sampleList && <span className="save-status">示例进程，刷新后重置</span>}
+              <div className="binding-source" role="group" aria-label="黑名单数据源">
+                <button aria-pressed={!sampleList} onClick={() => { if (sampleList && canLeave()) setSampleList(false); }}>本机</button>
+                <button aria-pressed={sampleList} onClick={() => { if (!sampleList && canLeave()) setSampleList(true); }}>预览</button>
+              </div>
+            </>}
           </div>
         </header>
         <div className="studio-body">
+          {(page === "start" || page === "wheels") && <section className="binding-empty">
+            <Glyph name="wheel" size={40}/>
+            {page === "start" || !account || (account.state === "enabled" && !wheelError)
+              ? <h2 role="status">正在读取本机轮盘…</h2>
+              : account.state === "enabled" ? <>
+                <h2>无法打开本机轮盘</h2><p role="alert">{wheelError}</p>
+                <button className="primary control" onClick={() => setWheelError("")}>重新读取</button>
+              </> : <>
+                <h2>编辑本机轮盘</h2>
+                <p>{account.state === "unavailable" ? account.error : account.state === "paused"
+                  ? "账号同步已暂停。请在桌面端开启同步后再编辑本机轮盘。"
+                  : "在本机 Reflex 登录并开启同步，即可直接调整 Chrome 等应用的日常轮盘。"}</p>
+                <button className="primary control" onClick={() => go("account")}>前往账号与同步<Glyph name="next" size={16}/></button>
+              </>}
+            {account && page === "wheels" && <button className="outline control" onClick={() => go("wheel")}>打开浏览器草稿</button>}
+          </section>}
           {wheel && <WheelStudio divider={columns.divider(columns.panel)} scene={scene} key={scene.id} look={display} edit={changeScene} trial={trial} onTrial={test}
             shortcuts={shortcuts} openShortcut={open} notify={notify} openScene={() => open("edit")}/>}
           {page === "gesture" && <GestureLab/>}
@@ -284,12 +341,11 @@ export function Workbench({ initial }: { initial: Preview }) {
             : <PreviewContext.Provider value={initial}>
               <DesktopBindings account={account} openAccount={() => go("account")}/>
             </PreviewContext.Provider>)}
-          {page === "blacklist" && <ExcludedApplications/>}
+          {page === "blacklist" && <ExcludedApplications account={account} openAccount={() => go("account")} preview={sampleList}/>}
           {page === "account" && <AccountWorkspace
             key={account?.state === "enabled" ? account.accountKey : account?.state}
-            account={account} request={accountRequest} refresh={()=>refreshAccount(t=>t+1)} openWheels={()=>void openConnected()}
-            openBindings={()=>{showExamples(false);go("triggers");}}/>}
-          {loading && <div className="toast" role="status">正在读取本机轮盘…</div>}
+            account={account} request={accountRequest} refresh={()=>refreshAccount(t=>t+1)} openWheels={()=>go("wheels")}
+            openBindings={()=>go("triggers")} openBlacklist={()=>go("blacklist")}/>}
         </div>
       </main>
       {panel === "look" && <AppearancePanel look={look} looks={data.looks} comparing={comparing} compare={compare}

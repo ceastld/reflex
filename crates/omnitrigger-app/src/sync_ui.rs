@@ -777,6 +777,21 @@ mod tests {
                         );
                         assert_eq!(v.wheel_cell, Some((0, 0)));
                         assert_eq!(v.wheel_slot_label.read(cx).text_ref(), "网页保存");
+                        // 只有名单变更时，网页通知也要刷新主窗口和当前生效的排除范围。
+                        let names =
+                            omnitrigger_core::ExcludedApplications::new(vec!["Chrome.exe".into()])
+                                .unwrap();
+                        settings::save_excluded_applications(
+                            &config,
+                            v.excluded_applications.saved(),
+                            &names,
+                        )
+                        .unwrap();
+                        assert!(WorkspaceInstance::notify_wheels_changed(&key).unwrap());
+                        v.poll_account_sync(cx);
+                        assert_eq!(v.excluded_applications.names(), ["chrome"]);
+                        assert_eq!(v.excluded_applications.saved(), &names);
+                        assert_eq!(v.wheel_cell, Some((0, 0)));
                         v.open_account_settings(cx);
                         assert_eq!(v.page, Page::Settings);
                         assert_eq!(v.settings_section, Some(SettingsSection::AccountSync));

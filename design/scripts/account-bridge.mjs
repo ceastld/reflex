@@ -52,6 +52,25 @@ function bindingId(id) {
   return typeof id === "string" && /^(0|[1-9][0-9]{0,19})$/.test(id) && BigInt(id) <= 0xffffffffffffffffn;
 }
 
+// 按 ExcludedApplications 校验进程名和重复项，保留原文交桌面端规范化。
+// 本机允许 260 个 UTF-8 字节，基础云端协议最多 256 个字节。
+function validExclusions(names, maxBytes) {
+  if (!Array.isArray(names) || names.length > 64) return false;
+  const seen = new Set();
+  return names.every(name => {
+    if (typeof name !== "string" || Buffer.byteLength(name) > maxBytes
+      || /^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}\/\\:*?;"<>|]/u.test(name)) return false;
+    const key = name.toLowerCase().replace(/\.exe$/, "");
+    if (!key || key === "." || key === ".." || key.endsWith(".exe") || key.trim() !== key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function exclusionOp(op) {
+  return op === "exclusions" || op === "saveExclusions";
+}
+
 function projectedRow(row) {
   const strings = v => Array.isArray(v) && v.every(s => typeof s === "string");
   return record(row) && only(row, ["id", "name", "enabled", "editable", "gesture", "portableGesture", "icon", "tint",
@@ -80,9 +99,12 @@ function valid(body) {
   if (body.op === "settings" || body.op === "status") return only(body, ["op"]);
   if (typeof body.accountKey !== "string" || !hex.test(body.accountKey)) return false;
   const common = ["op", "accountKey"];
-  if (["read", "wheels", "bindings", "progress"].includes(body.op)) return only(body, common);
+  if (["read", "wheels", "bindings", "progress", "exclusions"].includes(body.op)) return only(body, common);
   const { revision, file, theme, excluded, enabled } = body;
   if (typeof revision !== "string") return false;
+  if (body.op === "saveExclusions") {
+    return only(body, [...common, "revision", "excluded"]) && hex.test(revision) && validExclusions(excluded, 260);
+  }
   if (body.op === "saveBindings") {
     return only(body, [...common, "revision", "enabled"]) && hex.test(revision) && record(enabled)
       && Object.keys(enabled).length > 0 && Object.keys(enabled).length <= 512
@@ -94,9 +116,7 @@ function valid(body) {
   if (body.op !== "save" || !/^(0|[1-9][0-9]{0,19})$/.test(revision) || BigInt(revision) > 0xffffffffffffffffn
     || !only(body, [...common, "revision", "theme", "excluded", "enabled"])) return false;
   if (![null, "system", "light", "dark"].includes(theme)) return false;
-  if (!Array.isArray(excluded) || excluded.length > 64
-    || !excluded.every(name => typeof name === "string" && name.length && Buffer.byteLength(name) <= 256
-      && !/[\p{Cc}\p{Cs}\/\\:*?;"<>|]/u.test(name))) return false;
+  if (!validExclusions(excluded, 256)) return false;
   return record(enabled) && Object.keys(enabled).length <= 512
     && Object.entries(enabled).every(([id, value]) => uuid.test(id) && typeof value === "boolean");
 }
@@ -110,6 +130,10 @@ function publicResult(body, result) {
     return only(result, status) && ["paused", "enabled"].includes(result.state) && hex.test(result.accountKey);
   }
   if (body.accountKey !== result.accountKey) return false;
+  if (exclusionOp(body.op)) {
+    return only(result, ["accountKey", "revision", "excluded"]) && typeof result.revision === "string"
+      && hex.test(result.revision) && validExclusions(result.excluded, 260);
+  }
   if (body.op === "progress") {
     return only(result, ["accountKey", "basic", "gestures", "wheels"])
       && [result.basic, result.gestures, result.wheels].every(state => syncStates.has(state));
@@ -254,13 +278,14 @@ export function accountBridge({ invoke = installed, timeout = 30000 } = {}) {
         const result = JSON.parse(output);
         if (!record(result)) return send(502, unavailable);
         if (Object.hasOwn(result, "error")) {
-          if (request.body.op === "progress" && result.error === "账号请求格式无效，请刷新后重试。") {
-            return send(503, "请更新本机 Reflex 后再查看同步进度。");
+          if (result.error === "账号请求格式无效，请刷新后重试。") {
+            if (request.body.op === "progress") return send(503, "请更新本机 Reflex 后再查看同步进度。");
+            if (exclusionOp(request.body.op)) return send(503, "请更新本机 Reflex 后再编辑本机黑名单。");
           }
           return send(400, safeError(result.error));
         }
         if (!publicResult(request.body, result)) return send(502, unavailable);
-        if (request.body.op === "progress") return send(200, JSON.stringify(result));
+        if (request.body.op === "progress" || exclusionOp(request.body.op)) return send(200, JSON.stringify(result));
         // 不经过 JSON.stringify，防止把轮盘参数中的大整数舍入。
         send(200, output);
       } catch (error) {
