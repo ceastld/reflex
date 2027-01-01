@@ -406,6 +406,7 @@ fn isolated_gesture_review() {
                     v.toggle_practice(cx);
                     let paste_id = preview.ids[1];
                     focused::check(v, paste_id, cx);
+                    check_middle_strokes(v, paste_id, cx);
                     // 尖点稍偏的 V 应直接计为命中，重复练习也不建议新增画法。
                     v.set_practice_target(Some(paste_id), cx);
                     for x in [10, 90] {
@@ -959,6 +960,46 @@ fn draw_review_stroke(v: &mut Workspace, route: &[[i32; 2]], cx: &mut Context<Wo
         v.review_gesture_input(PadInput::Move(at(p), 1.), cx);
     }
     v.review_gesture_input(PadInput::End(Some((at(end), 1.))), cx);
+}
+
+fn check_middle_strokes(v: &mut Workspace, paste: u64, cx: &mut Context<Workspace>) {
+    let trace = |points: &[(i32, i32)]| {
+        let mut trace = omnitrigger_core::GestureTrace::new(points[0]);
+        for &p in &points[1..] {
+            trace.push(p);
+        }
+        trace
+    };
+    let good = || trace(&[(0, 0), (10, 20), (20, 0)]);
+    v.set_practice_target(Some(paste), cx);
+    // 隐藏窗口没有监听和登记，外部传来的旧回调无效。
+    v.finish_middle_practice(0, Instant::now(), good(), false);
+    check_round(v, paste, 0, 0);
+    v.apply_middle_stroke(Instant::now(), good(), false);
+    check_round(v, paste, 1, 1);
+    check_round_feedback(v, "命中");
+    v.apply_middle_stroke(Instant::now(), good(), true);
+    check_round_feedback(v, "起笔太慢");
+    v.apply_middle_stroke(Instant::now(), trace(&[(0, 0), (1, 1)]), false);
+    check_round_feedback(v, "太短");
+    v.apply_middle_stroke(
+        Instant::now(),
+        trace(&[(0, 0), (10, 20), (20, 0), (20, 2), (22, 2), (22, 4)]),
+        false,
+    );
+    check_round(v, paste, 1, 4);
+    check_round_feedback(v, "收笔多了回钩");
+    let previous = Instant::now();
+    draw_review_stroke(v, &[[0, 0], [10, 20], [20, 0]], cx);
+    v.apply_middle_stroke(previous, good(), true);
+    check_round(v, paste, 2, 5);
+    check_round_feedback(v, "命中");
+    v.set_practice_target(None, cx);
+    v.apply_middle_stroke(Instant::now(), good(), true);
+    assert_eq!(
+        v.home.practice.as_ref().unwrap().pad.start,
+        StrokeStart::Normal
+    );
 }
 
 fn check_paste_hook(v: &mut Workspace, paste: u64, cx: &mut Context<Workspace>) {

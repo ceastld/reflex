@@ -180,3 +180,175 @@ fn pending_cancellation_is_invisible_and_a_started_miss_still_ends_unmatched() {
         })
     );
 }
+
+const PRACTICE_WINDOW: isize = 0x7755;
+const PRACTICE_BOUNDS: [i32; 4] = [40, 30, 110, 100];
+const V: [(i32, i32); 3] = [(40, 40), (60, 80), (80, 40)];
+
+fn practice_pad() -> (
+    ThreadState,
+    Receiver<BackendEvent>,
+    crate::GesturePracticePad,
+) {
+    let (mut state, events) = setup_gesture(MIDDLE, GestureShape::from_polyline(&V).unwrap());
+    state.test_foreground = Some(foreground_context::Identity {
+        hwnd: PRACTICE_WINDOW as usize,
+        pid: 10,
+    });
+    let pad = state.pointer.practice.bind(PRACTICE_WINDOW);
+    pad.set_bounds(PRACTICE_BOUNDS);
+    (state, events, pad)
+}
+
+fn middle_packet(state: &mut ThreadState, kind: Option<InputKind>, point: (i32, i32), at: u64) {
+    let outcome = state.input_at(kind, None, Some(point), at);
+    assert_eq!(outcome.consume, kind.is_some());
+    assert!(outcome.replay_kinds.is_empty());
+    if kind == Some(InputKind::Up(MIDDLE)) {
+        assert!(!state.owned_press.contains(&MIDDLE));
+        assert!(!state.physical_held.contains(&MIDDLE));
+        assert_eq!(state.engine.gesture_session(), None);
+    }
+}
+
+#[test]
+fn practice_middle_reports_only_the_finished_trace_and_original_start_deadline() {
+    let deadline = u64::from(omnitrigger_core::GESTURE_START_MS);
+    for (bend_at, expected_late) in [(deadline - 1, false), (deadline, true)] {
+        let (mut state, events, pad) = practice_pad();
+        middle_packet(&mut state, Some(InputKind::Down(MIDDLE)), V[0], 0);
+        state.apply_process_context(
+            state.test_foreground.unwrap(),
+            state.foreground_epoch,
+            Some("omnitrigger.exe"),
+            omnitrigger_core::WindowRole::Unknown,
+        );
+        assert_eq!(state.engine.gesture_session(), None);
+        pad.set_bounds(PRACTICE_BOUNDS);
+        middle_packet(&mut state, None, V[1], bend_at);
+        assert_eq!(state.engine.gesture_session(), None);
+        assert!(events
+            .try_iter()
+            .all(|e| matches!(e, BackendEvent::PointerPressed { .. })));
+        // 重绘后松手点仍在画板内。最后一段只有 Up 包，按下后已超过起步时限。
+        pad.set_bounds([35, 30, 105, 100]);
+        middle_packet(
+            &mut state,
+            Some(InputKind::Up(MIDDLE)),
+            V[2],
+            deadline + 100,
+        );
+        let BackendEvent::GesturePractice {
+            token, trace, late, ..
+        } = events.try_recv().unwrap()
+        else {
+            panic!("松手应只返回本次练习轨迹");
+        };
+        assert!(pad.accepts(token));
+        assert_eq!(late, expected_late);
+        assert_eq!(trace.origin(), V[0]);
+        assert_eq!(trace.shape(), GestureShape::from_polyline(&V));
+        assert!(events.try_recv().is_err());
+    }
+}
+
+#[test]
+fn practice_middle_cancellation_drains_release_and_leaves_the_next_gesture_alone() {
+    enum Cancel {
+        Outside,
+        Focus,
+        Replace,
+        Pause,
+        Record,
+        ReplayFailure,
+    }
+    use Cancel::*;
+    for reason in [Outside, Focus, Replace, Pause, Record, ReplayFailure] {
+        let (mut state, events, mut pad) = practice_pad();
+        let foreground = state.test_foreground;
+        middle_packet(&mut state, Some(InputKind::Down(MIDDLE)), V[0], 1);
+        middle_packet(&mut state, None, V[1], 10);
+        let mut end = V[2];
+        match reason {
+            Outside => end.0 = PRACTICE_BOUNDS[2],
+            Focus => {
+                state.test_foreground.as_mut().unwrap().hwnd += 1;
+                state.check_foreground();
+                state.test_foreground = foreground;
+            }
+            Replace => {
+                pad = state.pointer.practice.bind(PRACTICE_WINDOW);
+                pad.set_bounds(PRACTICE_BOUNDS);
+            }
+            Pause => state.command(BackendCommand::SetEnabled(false)),
+            Record => state.command(BackendCommand::StartRecording),
+            ReplayFailure => state.replay_failed(&[InputKind::Down(MIDDLE)]),
+        }
+        middle_packet(&mut state, Some(InputKind::Up(MIDDLE)), end, 20);
+        assert!(events
+            .try_iter()
+            .all(|e| matches!(e, BackendEvent::PointerPressed { .. })));
+        if let Some(session) = &state.recording {
+            assert!(!session.preexisting.contains(&MIDDLE));
+            state.command(BackendCommand::CancelRecording);
+        }
+        if !state.enabled {
+            state.command(BackendCommand::SetEnabled(true));
+        }
+
+        // 日常手势从画板外按下、画板内松手，仍由原引擎识别。
+        assert!(pad.accepts(pad.token()));
+        middle_packet(&mut state, Some(InputKind::Down(MIDDLE)), (10, 40), 30);
+        assert_eq!(state.engine.gesture_session(), Some((MIDDLE, false)));
+        middle_packet(&mut state, None, (30, 80), 40);
+        middle_packet(&mut state, Some(InputKind::Up(MIDDLE)), (50, 40), 50);
+        assert_eq!(triggered(&events), [7]);
+    }
+}
+
+#[test]
+fn practice_middle_preserves_a_small_wheel_nudge_and_suppresses_repeated_scrolling() {
+    for (deltas, completed) in [([4, -5], true), ([4, -6], false), ([120, 120], false)] {
+        let (mut state, events, _pad) = practice_pad();
+        middle_packet(&mut state, Some(InputKind::Down(MIDDLE)), V[0], 0);
+        middle_packet(&mut state, None, V[1], 10);
+        for delta in deltas {
+            let wheel = InputKind::Wheel {
+                axis: Axis::Vertical,
+                delta,
+            };
+            middle_packet(&mut state, Some(wheel), V[1], 20);
+        }
+        middle_packet(&mut state, Some(InputKind::Up(MIDDLE)), V[2], 30);
+        let strokes = events
+            .try_iter()
+            .filter(|e| !matches!(e, BackendEvent::PointerPressed { .. }))
+            .collect::<Vec<_>>();
+        assert_eq!(strokes.len(), usize::from(completed));
+        assert!(strokes
+            .iter()
+            .all(|e| matches!(e, BackendEvent::GesturePractice { .. })));
+    }
+}
+
+#[test]
+fn practice_middle_does_not_hide_an_interrupt_from_a_held_button() {
+    let (mut state, events) = setup_gesture(RIGHT, GestureShape::from_polyline(&V).unwrap());
+    state.test_foreground = Some(foreground_context::Identity {
+        hwnd: PRACTICE_WINDOW as usize,
+        pid: 10,
+    });
+    let pad = state.pointer.practice.bind(PRACTICE_WINDOW);
+    pad.set_bounds(PRACTICE_BOUNDS);
+    state.input_at(Some(InputKind::Down(RIGHT)), None, Some(V[0]), 0);
+    state.input_at(None, None, Some(V[1]), 10);
+    assert_eq!(state.engine.gesture_session(), Some((RIGHT, true)));
+    state.input_at(Some(InputKind::Down(MIDDLE)), None, Some(V[1]), 20);
+    assert!(state.practice.origin().is_none());
+    assert_eq!(state.engine.gesture_session(), None);
+    state.input_at(Some(InputKind::Up(MIDDLE)), None, Some(V[2]), 30);
+    state.input_at(Some(InputKind::Up(RIGHT)), None, Some(V[2]), 40);
+    assert!(events
+        .try_iter()
+        .all(|e| matches!(e, BackendEvent::PointerPressed { .. })));
+}

@@ -252,6 +252,7 @@ fn should_refresh_workspace_for_backend_event(event: &BackendEvent, page: Page) 
         BackendEvent::Ready
         | BackendEvent::RecordingProgress(_)
         | BackendEvent::Recorded(_)
+        | BackendEvent::GesturePractice { .. }
         | BackendEvent::Triggered { .. }
         | BackendEvent::GestureChoice { .. }
         | BackendEvent::Error(_)
@@ -1623,6 +1624,7 @@ impl Workspace {
             self.diagnostic_section = None;
         }
         if page != Page::Home {
+            self.clear_middle_practice();
             self.stop_wheel_trial(cx);
             self.finish_trial();
         }
@@ -2412,6 +2414,14 @@ impl Workspace {
                     pointer,
                     foreground,
                 } => self.offer_gesture_choice(candidates, pointer, foreground, cx),
+                BackendEvent::GesturePractice {
+                    token,
+                    released_at,
+                    trace,
+                    late,
+                } => {
+                    self.finish_middle_practice(token, released_at, *trace, late);
+                }
                 BackendEvent::PointerPressed { x, y, press } => {
                     let trial = self
                         .active_wheel
@@ -6292,6 +6302,7 @@ impl Render for Workspace {
         } else {
             self.page
         };
+        self.sync_middle_practice(window, visible_page == Page::Home);
         let page = match visible_page {
             Page::Home => self.render_home(window, cx).into_any_element(),
             Page::Actions => self.render_actions(window, cx).into_any_element(),
@@ -7310,10 +7321,9 @@ fn main() {
                     let appearance_view = view.downgrade();
                     view.update(cx, |_, cx| {
                         cx.observe_window_activation(window, |view, window, cx| {
-                            if view.page == Page::CloudPlugins
-                                && window.is_window_active()
-                                && view.cloud.connected()
-                            {
+                            if !window.is_window_active() {
+                                view.clear_middle_practice();
+                            } else if view.page == Page::CloudPlugins && view.cloud.connected() {
                                 view.refresh_cloud(cx);
                             }
                         })
@@ -7357,6 +7367,7 @@ fn main() {
                             if !view.legacy_close_requested
                                 && tray_window.is_some_and(omnitrigger_windows::hide_to_tray)
                             {
+                                view.clear_middle_practice();
                                 view.stop_wheel_trial(cx);
                                 if view.recording {
                                     view.send(BackendCommand::CancelRecording);

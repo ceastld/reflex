@@ -94,6 +94,8 @@ pub fn pointer_scene_context(point: (i32, i32)) -> (Option<String>, omnitrigger_
 #[path = "gesture_trail.rs"]
 mod gesture_trail;
 use gesture_trail::GestureTrail;
+#[path = "gesture_practice.rs"]
+mod gesture_practice;
 
 #[cfg(test)]
 #[path = "pointer_platform_tests.rs"]
@@ -173,6 +175,7 @@ pub struct Backend {
 struct PointerSnapshot {
     packed: AtomicU64,
     known: AtomicBool,
+    practice: Arc<crate::practice_area::PracticeArea>,
 }
 
 impl PointerSnapshot {
@@ -194,6 +197,15 @@ impl PointerSnapshot {
 }
 
 impl Backend {
+    /// 仅在前台主窗口的练习画板内接管中键。句柄释放后撤销登记。
+    pub fn gesture_practice_pad(&self, hwnd: isize) -> crate::GesturePracticePad {
+        self.pointer.practice.bind(hwnd)
+    }
+
+    pub fn owns_practice_pad(&self, pad: &crate::GesturePracticePad) -> bool {
+        pad.belongs_to(&self.pointer.practice)
+    }
+
     pub fn start() -> Result<(Self, Receiver<BackendEvent>), String> {
         Self::start_with_wheel_input_policy(WheelInputPolicy::Unfiltered)
     }
@@ -780,6 +792,7 @@ struct ThreadState {
     screen_context_ready: bool,
     /// 首次加载手势绑定时创建；测试不创建窗口线程。
     gesture_trail: Option<GestureTrail>,
+    practice: gesture_practice::Capture,
 }
 
 impl ThreadState {
@@ -883,6 +896,7 @@ impl ThreadState {
             screens: Vec::new(),
             screen_context_ready: false,
             gesture_trail: None,
+            practice: Default::default(),
         }
     }
 
@@ -1274,6 +1288,11 @@ impl ThreadState {
     }
 
     fn cancel_queued_replay(&mut self) {
+        self.practice.cancel();
+        self.clear_replay_queue();
+    }
+
+    fn clear_replay_queue(&mut self) {
         if self.replay.busy() || self.replay.owned_left_active() {
             let affected = self.replay.abandon(&[]);
             for button in affected {
@@ -1613,7 +1632,8 @@ impl ThreadState {
             {
                 return;
             }
-            self.cancel_queued_replay();
+            // 同一前台窗口的进程名可能在起笔后才解析完成，不中断画板内的练习。
+            self.clear_replay_queue();
             self.forward_cancelled_drags(cancelled);
             self.observe_hold(
                 self.now_ms(),
@@ -1815,6 +1835,7 @@ impl ThreadState {
         // 同一个包里的 Up 可能刚好越过阈值，随后又结束拖拽。在处理按键前取原按压。
         let drag_press = self.drag_press();
         self.observe_hold(now_ms, &movement, HoldOutcome::Movement);
+        let practice_input = self.practice_input(kind, pointer, now_ms);
         let Some(kind) = kind else {
             return self.finish_decision(movement, None, drag_press);
         };
@@ -1850,7 +1871,11 @@ impl ThreadState {
             }
             _ => {}
         }
-        let start_rejection = self.note_hold_edge(kind);
+        let start_rejection = if practice_input {
+            None
+        } else {
+            self.note_hold_edge(kind)
+        };
         match kind {
             InputKind::Down(button) => {
                 if !self.physical_held.contains(&button) {
@@ -1878,7 +1903,12 @@ impl ThreadState {
             }
             _ => None,
         };
-        let mut decision = if let Some(button) = failed_button {
+        let mut decision = if practice_input {
+            Decision {
+                consume: true,
+                ..Decision::default()
+            }
+        } else if let Some(button) = failed_button {
             if matches!(kind, InputKind::Up(_)) {
                 self.failure_draining.remove(&button);
                 self.with_engine(|engine| engine.process_at(event, now_ms));
@@ -1950,7 +1980,11 @@ impl ThreadState {
         let Some(trail) = self.gesture_trail.as_mut() else {
             return;
         };
-        if let Some((button, started)) = self.engine.gesture_session() {
+        if let Some(origin) = self.practice.origin() {
+            if let Some(point) = self.pointer.load() {
+                trail.observe(gesture_practice::MIDDLE, origin, point, true);
+            }
+        } else if let Some((button, started)) = self.engine.gesture_session() {
             if let (Some(origin), Some(point)) = (self.engine.gesture_origin(), self.pointer.load())
             {
                 trail.observe(button, origin, point, started);
@@ -2146,6 +2180,7 @@ impl ThreadState {
     }
 
     fn replay_failed(&mut self, kinds: &[InputKind]) {
+        self.practice.cancel();
         self.counters.replay_failures = self.counters.replay_failures.saturating_add(1);
         let cancelled = self.with_engine(|engine| engine.set_enabled(false));
         self.enabled = false;

@@ -2,17 +2,18 @@
 
 use std::{
     cell::Cell,
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
 use gpui::{
     canvas, div, fill, point, prelude::*, px, size, Bounds, Context, Div, Hsla, PathBuilder,
-    Pixels, Point, Window,
+    Pixels, Point, Size, Window,
 };
 use omnitrigger_core::{
     GestureCorrection, GestureEnding, GestureShape, GestureTrace, GESTURE_START_MS,
 };
+use omnitrigger_windows::GesturePracticePad;
 
 use crate::theme::{self, hsla, rgb};
 use crate::{caption, TriggerMode, Workspace};
@@ -153,17 +154,57 @@ impl GestureDraft {
         true
     }
 
+    fn clear_stroke(&mut self) {
+        self.ending = GestureEnding::Normal;
+        self.correction = None;
+        self.trail.clear();
+        self.too_short = false;
+    }
+
+    /// 中键轨迹由监听端按物理坐标采集，起笔是否超时也以当时的事件为准。
+    pub(crate) fn finish_middle(&mut self, trace: GestureTrace, late: bool) {
+        self.clear_stroke();
+        self.trace = None;
+        self.review_deadline = None;
+        self.shape = None;
+        self.start = if late {
+            StrokeStart::Late
+        } else {
+            StrokeStart::Normal
+        };
+        self.finish_trace(trace, true);
+    }
+
+    fn finish_trace(&mut self, trace: GestureTrace, review: bool) {
+        let result = if self.start == StrokeStart::Late {
+            trace.shape().map(|shape| (shape, None))
+        } else if !review || trace.started() {
+            trace.shape_with_correction()
+        } else if let Some(shape) = trace.compact_candidate() {
+            self.start = StrokeStart::CompactArc;
+            Ok((shape, None))
+        } else {
+            self.start = StrokeStart::TooSmall;
+            trace.shape().map(|shape| (shape, None))
+        };
+        match result {
+            Ok((shape, correction)) => {
+                self.shape = Some(shape);
+                self.ending = trace.ending();
+                self.correction = correction;
+            }
+            Err(_) => self.too_short = true,
+        }
+    }
+
     /// 采样全部交给核心。只有画板可见状态变化时才请求重绘。
     fn draw(&mut self, input: PadInput) -> bool {
         match input {
             PadInput::Start(position, scale) => {
-                self.ending = GestureEnding::Normal;
-                self.correction = None;
+                self.clear_stroke();
                 let local = self.local(position);
                 self.trace = Some(GestureTrace::new(physical(position, scale)));
-                self.trail.clear();
                 self.trail.push(local);
-                self.too_short = false;
             }
             PadInput::Move(position, scale) => return self.sample(position, scale, false),
             PadInput::End(release) => {
@@ -173,25 +214,7 @@ impl GestureDraft {
                 let Some(trace) = self.trace.take() else {
                     return false;
                 };
-                let result = if self.start == StrokeStart::Late {
-                    trace.shape().map(|shape| (shape, None))
-                } else if self.review_deadline.is_none() || trace.started() {
-                    trace.shape_with_correction()
-                } else if let Some(shape) = trace.compact_candidate() {
-                    self.start = StrokeStart::CompactArc;
-                    Ok((shape, None))
-                } else {
-                    self.start = StrokeStart::TooSmall;
-                    trace.shape().map(|shape| (shape, None))
-                };
-                match result {
-                    Ok((shape, correction)) => {
-                        self.shape = Some(shape);
-                        self.ending = trace.ending();
-                        self.correction = correction;
-                    }
-                    Err(_) => self.too_short = true,
-                }
+                self.finish_trace(trace, self.review_deadline.is_some());
             }
             PadInput::Cancel => {
                 if self.trace.take().is_none() {
@@ -210,6 +233,30 @@ fn physical(position: Point<Pixels>, scale: f32) -> (i32, i32) {
         (f32::from(position.x) * scale).round() as i32,
         (f32::from(position.y) * scale).round() as i32,
     )
+}
+
+fn practice_bounds(
+    bounds: Bounds<Pixels>,
+    mask: Bounds<Pixels>,
+    viewport: Size<Pixels>,
+    scale: f32,
+) -> [i32; 4] {
+    let visible = bounds
+        .intersect(&mask)
+        .intersect(&Bounds::new(Point::default(), viewport));
+    // 物理坐标取整数，左上包含、右下不包含。小于一个像素的交集可能没有可用落点。
+    let rect = [
+        visible.left(),
+        visible.top(),
+        visible.right(),
+        visible.bottom(),
+    ]
+    .map(|p| (f32::from(p) * scale).ceil() as i32);
+    if rect[0] < rect[2] && rect[1] < rect[3] {
+        rect
+    } else {
+        [0; 4]
+    }
 }
 
 fn stroke(points: &[Point<Pixels>], width: f32, color: Hsla, window: &mut Window) {
@@ -372,7 +419,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(self.gesture_draft.pad(Pad::Editor, cx))
+            .child(self.gesture_draft.pad(Pad::Editor, None, cx))
             .child(caption(
                 "按住鼠标键画出相似轨迹后松开触发，不移动仍是原点击",
             ))
@@ -381,13 +428,28 @@ impl Workspace {
 }
 
 impl GestureDraft {
-    pub(crate) fn review_pad(&self, cx: &mut Context<Workspace>) -> Div {
-        div().w_full().flex_none().child(self.pad(Pad::Review, cx))
+    pub(crate) fn review_pad(
+        &self,
+        middle: Option<Weak<GesturePracticePad>>,
+        cx: &mut Context<Workspace>,
+    ) -> Div {
+        div()
+            .w_full()
+            .flex_none()
+            .child(self.pad(Pad::Review, middle, cx))
     }
 
-    fn pad(&self, pad: Pad, cx: &mut Context<Workspace>) -> gpui::Stateful<Div> {
+    fn pad(
+        &self,
+        pad: Pad,
+        middle: Option<Weak<GesturePracticePad>>,
+        cx: &mut Context<Workspace>,
+    ) -> gpui::Stateful<Div> {
         let (id, initial, repeat) = match pad {
             Pad::Editor => ("gesture-pad", "按住左键在此绘制手势", "重新绘制可替换"),
+            Pad::Review if middle.is_some() => {
+                ("review-gesture-pad", "按住中键或左键试画", "可重复试画")
+            }
             Pad::Review => ("review-gesture-pad", "按住左键试画", "可重复试画"),
         };
         let drawing = self.is_drawing();
@@ -449,6 +511,14 @@ impl GestureDraft {
                 canvas(
                     move |bounds, _, _| origin.set(bounds.origin),
                     move |bounds, _, window, _| {
+                        if let Some(handle) = middle.and_then(|pad| pad.upgrade()) {
+                            handle.set_bounds(practice_bounds(
+                                bounds,
+                                window.content_mask().bounds,
+                                window.viewport_size(),
+                                window.scale_factor(),
+                            ));
+                        }
                         if !trail.is_empty() {
                             let points: Vec<_> = trail
                                 .iter()
@@ -515,6 +585,80 @@ impl GestureDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn middle_and_left_reviews_keep_the_same_stroke_and_recognition_state() {
+        let release = &[(0, 0), (8, 14), (16, 0), (16, 4)][..];
+        let hook = &[(0, 0), (10, 20), (20, 0), (20, 2), (22, 2), (22, 4)];
+        let compact = &[
+            (10, 4),
+            (7, 0),
+            (3, 0),
+            (0, 4),
+            (0, 9),
+            (4, 13),
+            (9, 13),
+            (12, 12),
+        ];
+        let small = &[(10, 3), (7, 0), (0, 0), (0, 9), (3, 11), (8, 11), (11, 9)];
+        let down = Instant::now();
+        let at = |(x, y): (i32, i32)| point(px(x as f32), px(y as f32));
+        let mut middle = GestureDraft::default();
+        // 收到实键轨迹时，先前的左键绘制不能继续接收移动或遮住新结果。
+        middle.input_at(PadInput::Start(at((10, 20)), 1.), down);
+        for (points, expected) in [
+            (release, StrokeStart::Normal),
+            (hook, StrokeStart::Normal),
+            (&[(0, 0), (16, 0)], StrokeStart::Normal),
+            (compact, StrokeStart::CompactArc),
+            (small, StrokeStart::TooSmall),
+            (release, StrokeStart::Late),
+        ] {
+            let late = expected == StrokeStart::Late;
+            let now = if late {
+                down + Duration::from_millis(u64::from(GESTURE_START_MS))
+            } else {
+                down
+            };
+            let mut left = GestureDraft::default();
+            let mut trace = GestureTrace::new(points[0]);
+            left.input_at(PadInput::Start(at(points[0]), 1.), down);
+            let (&end, moves) = points[1..].split_last().unwrap();
+            for &p in moves {
+                trace.push(p);
+                left.input_at(PadInput::Move(at(p), 1.), now);
+            }
+            trace.push(end);
+            left.input_at(PadInput::End(Some((at(end), 1.))), now);
+            let full = trace.shape().ok();
+            middle.finish_middle(trace, late);
+            assert_eq!(middle.start, expected);
+            assert_eq!(middle.shape, full);
+            assert_eq!(middle.too_short(), full.is_none());
+            assert_eq!(middle.shape, left.shape);
+            assert_eq!(middle.start, left.start);
+            assert_eq!(middle.ending, left.ending);
+            assert_eq!(middle.correction, left.correction);
+            assert!(
+                middle.trail.is_empty() && !middle.is_drawing() && middle.review_deadline.is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn middle_pad_uses_only_visible_physical_client_pixels() {
+        let viewport = size(px(100.), px(80.));
+        let pad = Bounds::new(point(px(-10.), px(8.25)), size(px(100.), px(100.)));
+        let mask = Bounds::new(point(px(10.5), px(-20.)), size(px(120.), px(110.)));
+        assert_eq!(
+            practice_bounds(pad, mask, viewport, 1.5),
+            [16, 13, 135, 120]
+        );
+        let below = Bounds::new(point(px(0.), px(80.)), viewport);
+        assert_eq!(practice_bounds(below, mask, viewport, 1.5), [0; 4]);
+        let hidden = Bounds::new(point(px(95.), px(0.)), viewport);
+        assert_eq!(practice_bounds(pad, hidden, viewport, 1.), [0; 4]);
+    }
 
     #[test]
     fn review_records_physical_motion_but_draws_relative_to_the_pad() {

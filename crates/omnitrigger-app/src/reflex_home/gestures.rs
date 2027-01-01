@@ -19,6 +19,8 @@ mod tests;
 #[derive(Default)]
 pub(super) struct Practice {
     pad: GestureDraft,
+    middle: Option<std::rc::Rc<omnitrigger_windows::GesturePracticePad>>,
+    left_started_at: Option<Instant>,
     round: Option<practice::Round>,
     pub(super) issue: Option<String>,
     keep_original: bool,
@@ -512,6 +514,7 @@ impl Workspace {
         };
         if matches!(input, PadInput::Start(..)) {
             practice.issue = None;
+            practice.left_started_at = Some(Instant::now());
         }
         if practice.pad.input(input) {
             if matches!(input, PadInput::End(Some(_))) && practice.round.is_some() {
@@ -562,7 +565,9 @@ impl Workspace {
             ));
         }
         let editable = self.replacement_stroke();
-        let hint = if practice.round.is_some() {
+        let hint = if practice.middle.is_some() {
+            "在画板内单独按住中键或左键画，画板内松开只看结果。画板外起笔和组合键照常使用。"
+        } else if practice.round.is_some() {
             if self.home.draft.is_some() {
                 "按住左键练习。只比较方案中按键相同、范围可能重叠的手势，不执行动作。"
             } else {
@@ -591,7 +596,7 @@ impl Workspace {
                     el.child(self.round_header(round, cx))
                 })
                 .child(detail_line(hint, theme::TEXT_SOFT))
-                .child(pad.review_pad(cx))
+                .child(pad.review_pad(practice.middle.as_ref().map(std::rc::Rc::downgrade), cx))
                 .when_some(editable, |el, drawn| {
                     let mut options = theme::segments();
                     for (keep, text) in [(false, "替换原画法"), (true, "保留两种")] {

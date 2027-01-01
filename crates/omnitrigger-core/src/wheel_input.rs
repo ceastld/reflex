@@ -2,7 +2,7 @@
 use crate::{Axis, Decision, Engine, InputEvent, InputKind};
 
 /// 垂直滚轮小增量的上界（不含）。监听流按单包判断，中键手势按整笔累计。
-pub(crate) const SMALL_VERTICAL_LIMIT: u32 = 10;
+pub const SMALL_VERTICAL_LIMIT: u32 = 10;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum WheelInputPolicy {

@@ -1,4 +1,4 @@
-//! 对照指定操作连续试画。计数只发生在画板内松开左键时。
+//! 对照指定操作连续试画。画板内完成的一笔只计一次。
 use super::*;
 
 pub(super) struct Round {
@@ -107,6 +107,102 @@ impl Round {
 }
 
 impl Workspace {
+    // 只在选中无前缀的中键手势后启用。自由试画和编辑页仍使用左键。
+    fn middle_target(&self) -> bool {
+        let Some(round) = self.home.practice.as_ref().and_then(|p| p.round.as_ref()) else {
+            return false;
+        };
+        let target = &round.target;
+        target.spec.held.is_empty()
+            && matches!(
+                target.spec.activation,
+                Activation::Gesture {
+                    button: Button::Mouse(MouseButton::Middle),
+                    ..
+                }
+            )
+            && self.practice_target(target.spec.id) == Some(target)
+    }
+
+    pub(crate) fn clear_middle_practice(&mut self) {
+        if let Some(practice) = self.home.practice.as_mut() {
+            practice.middle = None;
+        }
+    }
+
+    pub(crate) fn sync_middle_practice(&mut self, window: &Window, home: bool) {
+        if self.home.practice.is_none() {
+            return;
+        }
+        let enabled = home
+            && self.listener() == Listener::Listening
+            && self.can_pick_practice()
+            && (self.home_idle() || self.home.draft.is_some())
+            && self.middle_target()
+            && window.is_window_active();
+        let Some(practice) = self.home.practice.as_mut() else {
+            return;
+        };
+        if !enabled {
+            practice.middle = None;
+            return;
+        }
+        let Some(backend) = self.backend.as_ref() else {
+            return;
+        };
+        if practice
+            .middle
+            .as_ref()
+            .is_some_and(|pad| backend.owns_practice_pad(pad))
+        {
+            return;
+        }
+        practice.middle = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(handle)) => Some(std::rc::Rc::new(
+                backend.gesture_practice_pad(handle.hwnd.get()),
+            )),
+            _ => None,
+        };
+    }
+
+    pub(crate) fn finish_middle_practice(
+        &mut self,
+        token: u64,
+        released_at: Instant,
+        trace: omnitrigger_core::GestureTrace,
+        late: bool,
+    ) {
+        let active = self.home.practice.as_ref().and_then(|p| p.middle.as_ref());
+        if self.listener() == Listener::Listening && active.is_some_and(|p| p.accepts(token)) {
+            self.apply_middle_stroke(released_at, trace, late);
+        }
+    }
+
+    pub(super) fn apply_middle_stroke(
+        &mut self,
+        released_at: Instant,
+        trace: omnitrigger_core::GestureTrace,
+        late: bool,
+    ) {
+        if self.page != Page::Home || !self.can_pick_practice() || !self.middle_target() {
+            return;
+        }
+        let Some(practice) = self.home.practice.as_mut() else {
+            return;
+        };
+        // 中键经过后端队列。晚到的旧笔迹不能覆盖后来直接在界面上画的左键笔迹。
+        if practice.pad.is_drawing()
+            || practice
+                .left_started_at
+                .is_some_and(|start| released_at <= start)
+        {
+            return;
+        }
+        practice.issue = None;
+        practice.pad.finish_middle(trace, late);
+        self.finish_practice_stroke();
+    }
+
     pub(super) fn practice_binding(&self, id: u64) -> Option<&Binding> {
         match &self.home.draft {
             Some(preview) => preview.after(id),
@@ -136,6 +232,7 @@ impl Workspace {
             }));
         } else if let Some(practice) = &mut self.home.practice {
             // 可沿用最后一笔手动提出修改，练习本身不生成方案。
+            practice.middle = None;
             practice.round = None;
         }
         self.home.scroll.set_offset(point(px(0.), px(0.)));

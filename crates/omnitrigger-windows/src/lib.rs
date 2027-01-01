@@ -387,6 +387,13 @@ pub enum BackendEvent {
     RecordingProgress(Vec<Button>),
     /// 完整配置只在录制完成时分配，避免放大每条输入通知。
     Recorded(Box<TriggerSpec>),
+    /// 目标练习区内的一笔，按下至松开都未参与动作匹配。
+    GesturePractice {
+        token: u64,
+        released_at: std::time::Instant,
+        trace: Box<omnitrigger_core::GestureTrace>,
+        late: bool,
+    },
     /// 物理鼠标按下的位置，供界面判断窗外点击，不改变输入决策。
     PointerPressed {
         x: i32,
@@ -434,6 +441,10 @@ pub enum BackendEvent {
 
 #[cfg(windows)]
 mod platform;
+#[cfg(windows)]
+mod practice_area;
+#[cfg(windows)]
+pub use practice_area::GesturePracticePad;
 #[cfg(windows)]
 mod title_bar;
 #[cfg(windows)]

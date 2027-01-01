@@ -85,7 +85,8 @@ pub use regions::{
 pub use registration::{MAX_BINDINGS, RegistrationError};
 pub use scene::{Scene, SceneConflict, SceneDimension};
 pub use wheel_input::{
-    WheelInputAdmission, WheelInputNormalizer, WheelInputPolicy, WheelSessionSnapshot,
+    SMALL_VERTICAL_LIMIT, WheelInputAdmission, WheelInputNormalizer, WheelInputPolicy,
+    WheelSessionSnapshot,
 };
 
 #[cfg(test)]
