@@ -223,3 +223,23 @@ test("账号页只展示桌面手势开关，网页不能自行开启上传", as
   assert.equal((await (await post({ op: "read", accountKey })).json()).gestureSync, false);
   assert.equal((await post({ op: "status" })).status, 502);
 });
+
+test("不允许网页开启轮盘同步或伪造逐槽同步范围，拒绝数量错位和场景标记", async t => {
+  const slot = { label: "复制", action: {kind:"send_shortcut",keys:[162,67]} };
+  const file = {version:8,wheels:[{id:"main",name:"主轮盘",slots:[slot],
+    app_overrides:[{process:"chrome.exe",slots:[slot,{...slot,scene:"web"}]}]}]};
+  const flags = [true,true,false];
+  const replies = [
+    {...profile,wheelSync:true},{...profile,wheelSync:"enabled"},
+    ...[flags,[true,true],[true,true,true],[true,0,false]].map(portable=>({...wheel,file,portable})),
+  ];
+  const {post,calls} = await setup(t,{reply:()=>JSON.stringify(replies.shift())});
+  assert.equal((await post({op:"status",wheelSync:true})).status,400);
+  assert.equal((await post({...wheel,op:"saveWheels",file,portable:flags})).status,400);
+  assert.deepEqual(calls,[]);
+  assert.equal((await (await post({op:"status"})).json()).wheelSync,true);
+  assert.equal((await post({op:"status"})).status,502);
+  const get = ()=>post({op:"wheels",accountKey});
+  assert.deepEqual((await (await get()).json()).portable,flags);
+  for(let i=0;i<3;i++) assert.equal((await get()).status,502);
+});

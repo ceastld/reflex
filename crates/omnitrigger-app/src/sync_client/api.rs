@@ -1,5 +1,6 @@
 use super::{loopback::Loopback, Pairing};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use omnitrigger_sync::wheels;
 use omnitrigger_sync::{
     Account, Collection, Commit, DesktopGrant, DesktopLogin, DesktopTicket, PairRequest,
     PairTicket, Snapshot, ALINKO_ENDPOINT, MAX_BODY_BYTES, PAIR_SECONDS,
@@ -19,9 +20,9 @@ pub(super) struct Api {
     client: ureq::Agent,
 }
 
-pub(super) enum Save {
-    Applied(Snapshot),
-    Stale(Snapshot),
+pub(super) enum Save<T = Snapshot> {
+    Applied(T),
+    Stale(T),
 }
 
 #[derive(Debug)]
@@ -35,6 +36,7 @@ pub(super) enum Error {
     LocalCallback,
     LoginExpired,
     GesturesUnsupported,
+    WheelsUnsupported,
 }
 
 impl Error {
@@ -45,11 +47,14 @@ impl Error {
             Self::Unauthorized => "账号会话已到期，请重新连接。",
             Self::Unavailable => "暂时无法连接同步服务，将保留本机修改。",
             Self::Busy => "同步服务暂时繁忙，请稍后重试。",
-            Self::TooLarge => "同步内容超出服务端大小限制，请减少触发器数量或备注长度。",
+            Self::TooLarge => "同步内容超出服务端大小限制，请减少条目或说明文字。",
             Self::LocalCallback => "无法在本机接收浏览器登录结果，请重试。",
             Self::LoginExpired => "登录请求已失效，请重新登录。",
             Self::GesturesUnsupported => {
                 "当前服务尚未支持手势同步。基础同步可继续使用。请更新同步服务后重试。"
+            }
+            Self::WheelsUnsupported => {
+                "当前服务尚未支持轮盘同步。基础同步可继续使用。请更新同步服务后重试。"
             }
         }
         .into()
@@ -171,6 +176,45 @@ impl Api {
         workspace_response(response, collection, false)
     }
 
+    pub(super) fn wheels(&self, token: &str) -> Result<wheels::Snapshot, Error> {
+        let response = self
+            .client
+            .get(self.endpoint("v1/wheels").as_str())
+            .header("Authorization", format!("Bearer {token}"))
+            .call()
+            .map_err(|_| Error::Unavailable)?;
+        wheels_response(response, false)
+    }
+
+    pub(super) fn commit_wheels(
+        &self,
+        token: &str,
+        commit: wheels::Commit,
+    ) -> Result<Save<wheels::Snapshot>, Error> {
+        commit.data.validate().map_err(|_| Error::InvalidResponse)?;
+        let bytes = serde_json::to_vec(&commit).map_err(|_| Error::InvalidResponse)?;
+        if bytes.len() > MAX_BODY_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let response = self
+            .client
+            .put(self.endpoint("v1/wheels").as_str())
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .send(bytes.as_slice())
+            .map_err(|_| Error::Unavailable)?;
+        if response.status().as_u16() == 413 {
+            return Err(Error::TooLarge);
+        }
+        let stale = response.status().as_u16() == 409;
+        let snapshot = wheels_response(response, stale)?;
+        Ok(if stale {
+            Save::Stale(snapshot)
+        } else {
+            Save::Applied(snapshot)
+        })
+    }
+
     fn get<T: DeserializeOwned>(&self, path: &str, token: &str) -> Result<T, Error> {
         let response = self
             .client
@@ -230,6 +274,40 @@ fn collection_path(collection: Collection) -> &'static str {
     }
 }
 
+fn require_collection(
+    response: &Response<Body>,
+    stale: bool,
+    expected: &str,
+    error: Error,
+) -> Result<(), Error> {
+    let code = response.status().as_u16();
+    if matches!(code, 404 | 405 | 501)
+        || ((code == 200 || stale)
+            && response
+                .headers()
+                .get("x-reflex-collection")
+                .and_then(|value| value.to_str().ok())
+                != Some(expected))
+    {
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn wheels_response(response: Response<Body>, stale: bool) -> Result<wheels::Snapshot, Error> {
+    require_collection(&response, stale, "wheels", Error::WheelsUnsupported)?;
+    let snapshot: wheels::Snapshot = if stale {
+        decode(response)?
+    } else {
+        read(response)?
+    };
+    snapshot
+        .data
+        .validate()
+        .map_err(|_| Error::InvalidResponse)?;
+    Ok(snapshot)
+}
+
 fn workspace_response(
     response: Response<Body>,
     collection: Collection,
@@ -237,17 +315,7 @@ fn workspace_response(
 ) -> Result<Snapshot, Error> {
     // 空的基础工作区与空的手势工作区形状相同，不能把旧服务的兜底响应当成已支持。
     if collection == Collection::Gestures {
-        let code = response.status().as_u16();
-        if matches!(code, 404 | 405 | 501)
-            || ((code == 200 || stale)
-                && response
-                    .headers()
-                    .get("x-reflex-collection")
-                    .and_then(|value| value.to_str().ok())
-                    != Some("gestures"))
-        {
-            return Err(Error::GesturesUnsupported);
-        }
+        require_collection(&response, stale, "gestures", Error::GesturesUnsupported)?;
     }
     let snapshot: Snapshot = if stale {
         decode(response)?

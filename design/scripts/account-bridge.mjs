@@ -102,8 +102,8 @@ function valid(body) {
 
 function publicResult(body, result) {
   if (body.op === "settings") return result.ok === true && only(result, ["ok"]);
-  const status = ["state", "accountKey", "name", "service", "gestureSync"];
-  if (result.gestureSync !== undefined && typeof result.gestureSync !== "boolean") return false;
+  const status = ["state", "accountKey", "name", "service", "gestureSync", "wheelSync"];
+  if ([result.gestureSync, result.wheelSync].some(flag => flag !== undefined && typeof flag !== "boolean")) return false;
   if (body.op === "status") {
     if (result.state === "signed_out") return only(result, ["state"]);
     return only(result, status) && ["paused", "enabled"].includes(result.state) && hex.test(result.accountKey);
@@ -115,8 +115,12 @@ function publicResult(body, result) {
       && result.rows.every(projectedRow);
   }
   if (body.op === "wheels" || body.op === "saveWheels") {
-    return only(result, ["accountKey", "revision", "file"]) && hex.test(result.revision)
-      && projectedFile(result.file);
+    if (!only(result, ["accountKey", "revision", "file", "portable"]) || !hex.test(result.revision)
+      || !projectedFile(result.file)) return false;
+    if (result.portable === undefined) return true;
+    const slots = result.file.wheels.flatMap(w => [w, ...(w.app_overrides ?? [])].flatMap(layout => layout.slots));
+    return Array.isArray(result.portable) && result.portable.length === slots.length
+      && result.portable.every((value, i) => typeof value === "boolean" && (!value || !slots[i].scene));
   }
   return result.state === "enabled" && only(result, [...status, "revision", "theme", "excluded", "triggers"])
     && Array.isArray(result.triggers) && result.triggers.every(item =>

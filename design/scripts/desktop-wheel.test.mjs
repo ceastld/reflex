@@ -13,7 +13,7 @@ const server = await createServer({
 });
 after(() => server.close());
 const { parseDesktopFile, printDesktopFile } = await server.ssrLoadModule("/src/desktopFile.ts");
-const { openLayout, slotsOf, inspectPosition, desktopRings, labelDesktop, clearDesktop,
+const { openLayout, reopenLayout, portableSlots, slotsOf, inspectPosition, desktopRings, labelDesktop, clearDesktop,
   swapDesktop, assignDesktop, copyDesktopLayout } = await server.ssrLoadModule("/src/desktopWheel.ts");
 const { findAction } = await server.ssrLoadModule("/src/wheelModel.ts");
 
@@ -181,4 +181,33 @@ test("场景动作不计入通用槽位，保留最后一个通用动作", () =>
   assert.deepEqual(state.file, data);
   layout.slots.shift();
   assert.throws(() => parseDesktopFile(JSON.stringify(data)), /通用槽位/);
+});
+
+test("同步标记按文件顺序匹配轮盘、应用与场景，不使用扇区号作为序号", () => {
+  const state = open();
+  const flags = [true,true,true,true,true,true,false,false,true,false];
+  const scope = portableSlots(state.file, flags);
+  assert.equal(scope.get(inspectPosition(state, inner).slot), true);
+  assert.equal(scope.get(inspectPosition(state, outer).slot), false);
+  assert.equal(scope.get(inspectPosition({...state,layer:"web"},inner).slot), false);
+  assert.equal(portableSlots(state.file, undefined), undefined);
+  for (const invalid of [flags.slice(1), [...flags, false], flags.map((v,i)=>i===6||v), flags.map(Number)]) {
+    assert.throws(()=>portableSlots(state.file, invalid));
+  }
+});
+
+test("自动重载按轮盘标识和应用选回当前位置，删除应用后回到通用布局", () => {
+  const state = open("web");
+  const file = fixture();
+  file.wheels.reverse();
+  file.wheels[0].app_overrides.reverse();
+  file.wheels[0].app_overrides[0].process = "chrome.exe";
+  const next = reopenLayout(state,file);
+  assert.deepEqual([next.wheel,next.app,next.layer,next.selected], [0,0,"web",inner]);
+  file.wheels[0].app_overrides.shift();
+  const shared = reopenLayout(state,file);
+  assert.deepEqual([shared.wheel,shared.app,shared.layer],[0,-1,""]);
+  file.wheels.shift();
+  const fallback = reopenLayout(state,file);
+  assert.deepEqual([fallback.wheel,fallback.app,fallback.layer],[0,-1,""]);
 });

@@ -293,6 +293,7 @@ fn read(config: &Path) -> Result<(String, Wheels, settings::TriggerConfiguration
 fn workspace(config: &Path, account: &str, edit: Option<(String, Value)>) -> Result<Value, String> {
     let (mut rev, wheels, current) = read(config)?;
     let (mut view, references) = project(&wheels)?;
+    let mut portable = sync_client::portable_slots(&wheels);
     if let Some((base, file)) = edit {
         let _proposal = settings::reflex::wheel_routes::lock_without_proposal(config)
             .map_err(|_| "请先在本机处理待确认方案，或稍后重试。")?;
@@ -316,9 +317,10 @@ fn workspace(config: &Path, account: &str, edit: Option<(String, Value)>) -> Res
             let (fresh, stored, _) = read(config)?;
             rev = fresh;
             view = project(&stored)?.0;
+            portable = sync_client::portable_slots(&stored);
         }
     }
-    Ok(json!({"accountKey":account,"revision":rev,"file":view}))
+    Ok(json!({"accountKey":account,"revision":rev,"file":view,"portable":portable}))
 }
 
 #[cfg(test)]

@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+pub mod wheels;
+
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const MAX_TRIGGERS: usize = 512;
 pub const MAX_EXCLUSIONS: usize = 256;

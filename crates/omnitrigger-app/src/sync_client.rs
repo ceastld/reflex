@@ -6,6 +6,8 @@ mod projection;
 #[cfg(all(test, windows))]
 mod tests;
 pub(super) mod web;
+mod wheel_projection;
+mod wheel_sync;
 
 use self::api::{Api, Error as ApiError, Save};
 use crate::{appearance, settings};
@@ -28,6 +30,15 @@ pub(super) struct Link {
     pub enabled: bool,
     #[serde(default)]
     pub gestures: bool,
+    #[serde(default)]
+    pub wheels: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SyncScope {
+    Basic,
+    Gestures,
+    Wheels,
 }
 
 pub(super) struct Pairing {
@@ -67,15 +78,37 @@ struct Device {
 }
 
 #[derive(Clone)]
-pub(super) struct Review {
-    pub conflicts: Vec<Conflict>,
+pub(super) enum Review {
+    Triggers(TriggerReview),
+    Wheels(wheel_sync::WheelReview),
+}
+
+impl Review {
+    pub fn count(&self) -> usize {
+        match self {
+            Self::Triggers(review) => review.conflicts.len(),
+            Self::Wheels(review) => review.conflicts.len(),
+        }
+    }
+
+    pub fn details(&self) -> Vec<String> {
+        match self {
+            Self::Triggers(review) => review.details().collect(),
+            Self::Wheels(review) => review.conflicts.iter().take(6).cloned().collect(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct TriggerReview {
+    conflicts: Vec<Conflict>,
     collection: Collection,
     local: WorkspaceData,
     remote: Snapshot,
 }
 
-impl Review {
-    pub fn details(&self) -> impl Iterator<Item = String> + '_ {
+impl TriggerReview {
+    fn details(&self) -> impl Iterator<Item = String> + '_ {
         self.conflicts
             .iter()
             .take(6)
@@ -276,12 +309,14 @@ fn save_session(config: &Path, pairing: &Pairing, account: Account) -> Result<Li
         account,
         enabled: false,
         gestures: false,
+        wheels: false,
     };
     // 重新配对同一账号时沿用它先前明确开启的同步状态。
     if let Some(previous) = &journal.active {
         if account_key(previous) == account_key(&link) {
             link.enabled = previous.enabled;
             link.gestures = previous.gestures;
+            link.wheels = previous.wheels;
         }
     }
     let key = credential_key(config, &link)?;
@@ -327,10 +362,14 @@ pub(super) fn is_portable_gesture(binding: &settings::Binding) -> bool {
     projection::is_portable_gesture(binding)
 }
 
+pub(super) fn portable_slots(wheels: &crate::wheels::Wheels) -> Vec<bool> {
+    wheel_projection::portable_slots(wheels)
+}
+
 pub(super) fn set_collection(
     config: &Path,
     link: &Link,
-    collection: Collection,
+    scope: SyncScope,
     enabled: bool,
 ) -> Result<Link, Error> {
     let path = journal_path(config);
@@ -340,24 +379,26 @@ pub(super) fn set_collection(
         return Err(Error::SignedOut);
     }
     let mut updated = link.clone();
-    match collection {
-        Collection::Basic => updated.enabled = enabled,
-        Collection::Gestures => {
-            if enabled {
-                if !link.enabled {
-                    return Err("请先开启账号同步。".to_owned().into());
-                }
-                // 只读取能力和账号，不把本机轨迹提交给不支持手势的旧服务。
-                let token =
-                    credentials::read(&credential_key(config, link)?)?.ok_or(Error::SignedOut)?;
-                let api = Api::new(&link.endpoint)?;
-                if api.account(&token)?.id != link.account.id {
-                    return Err(Error::SignedOut);
-                }
-                api.workspace(&token, Collection::Gestures)?;
-            }
-            updated.gestures = enabled;
+    if enabled && scope != SyncScope::Basic {
+        if !link.enabled {
+            return Err("请先开启账号同步。".to_owned().into());
         }
+        // 先核对账号和服务能力，未确认支持的接口不接收本机数据。
+        let token = credentials::read(&credential_key(config, link)?)?.ok_or(Error::SignedOut)?;
+        let api = Api::new(&link.endpoint)?;
+        if api.account(&token)?.id != link.account.id {
+            return Err(Error::SignedOut);
+        }
+        if scope == SyncScope::Wheels {
+            api.wheels(&token)?;
+        } else {
+            api.workspace(&token, Collection::Gestures)?;
+        }
+    }
+    match scope {
+        SyncScope::Basic => updated.enabled = enabled,
+        SyncScope::Gestures => updated.gestures = enabled,
+        SyncScope::Wheels => updated.wheels = enabled,
     }
     journal.active = Some(updated.clone());
     journal.save(&path)?;
@@ -388,20 +429,30 @@ fn synchronize(
     }
     let token = credentials::read(&credential_key(config, link)?)?.ok_or(Error::SignedOut)?;
     let api = Api::new(&link.endpoint)?;
-    if link.gestures && api.account(&token)?.id != link.account.id {
+    if (link.gestures || link.wheels) && api.account(&token)?.id != link.account.id {
         return Err(Error::SignedOut);
     }
     for collection in [Collection::Basic, Collection::Gestures] {
         if collection == Collection::Gestures && !link.gestures {
             break;
         }
-        let selected = choice
-            .as_ref()
-            .filter(|(review, _)| review.collection == collection);
+        let selected = match &choice {
+            Some((Review::Triggers(review), selected)) if review.collection == collection => {
+                Some((review, *selected))
+            }
+            _ => None,
+        };
         let result = sync_collection(config, link, &api, &token, collection, selected, changes)?;
         if matches!(result, SyncResult::Conflict(_)) {
             return Ok(result);
         }
+    }
+    if link.wheels {
+        let selected = match &choice {
+            Some((Review::Wheels(review), selected)) => Some((review, *selected)),
+            _ => None,
+        };
+        return wheel_sync::sync(config, link, &api, &token, selected, changes);
     }
     Ok(SyncResult::Updated)
 }
@@ -412,7 +463,7 @@ fn sync_collection(
     api: &Api,
     token: &str,
     collection: Collection,
-    choice: Option<&(Review, ConflictChoice)>,
+    choice: Option<(&TriggerReview, ConflictChoice)>,
     changes: &mut Changes,
 ) -> Result<SyncResult, Error> {
     // 始终持有账号锁。分开修订和编号表，旧版读取基础同步记录时不会碰到新动作。
@@ -460,7 +511,7 @@ fn sync_collection(
         }
     }
     let selected = choice.and_then(|(review, selected)| {
-        (review.remote == remote && review.local == local).then_some(*selected)
+        (review.remote == remote && review.local == local).then_some(selected)
     });
     let merge = reconcile(base, &local, &remote.data, selected);
     // 多条轨迹都近似同一个模板时不能选定关联。修正轨迹后应能重新按内容匹配。
@@ -474,12 +525,12 @@ fn sync_collection(
         journal.save(&path)?;
     }
     if review_needed {
-        return Ok(SyncResult::Conflict(Review {
+        return Ok(SyncResult::Conflict(Review::Triggers(TriggerReview {
             collection,
             conflicts: merge.conflicts,
             local,
             remote,
-        }));
+        })));
     }
     let plan = projection::plan(&configuration, theme, &ids, &merge.data, collection)?;
     // 通过修订比较才接受上传；设备在查看冲突期间不能覆盖另一端的新修改。
@@ -509,12 +560,12 @@ fn sync_collection(
                 if pending.conflicts.is_empty() {
                     return Err("云端有新的修改，将在下次同步时合并。".to_owned().into());
                 }
-                return Ok(SyncResult::Conflict(Review {
+                return Ok(SyncResult::Conflict(Review::Triggers(TriggerReview {
                     collection,
                     conflicts: pending.conflicts,
                     local,
                     remote: newer,
-                }));
+                })));
             }
         }
     };

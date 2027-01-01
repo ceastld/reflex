@@ -51,7 +51,7 @@
 
 点击生成会将需求和待修改的单条操作定义交给 Codex CLI，可能联网。外部助手可以通过[命令行](docs/COMMAND_LINE.md#提交定制方案)提交待确认的方案。仓库提供 [Codex 技能](skills/reflex/SKILL.md)。
 
-输入在本机匹配，触发记录和输入诊断只保留在内存中。配置默认保存在本机，开启[账号同步](docs/ACCOUNT_WORKSPACE.md)后可同步支持的设置和基础触发器。支持手势同步的服务还可单独开启全局手势同步。应用会联网检查更新。[配置与隐私](docs/CONFIGURATION.md#隐私)
+输入在本机匹配，触发记录和输入诊断只保留在内存中。配置默认保存在本机，开启[账号同步](docs/ACCOUNT_WORKSPACE.md)后可同步支持的设置和基础触发器。服务支持时，还可分别开启全局手势和轮盘布局同步。应用会联网检查更新。[配置与隐私](docs/CONFIGURATION.md#隐私)
 
 部分组合会暂存第一个按键，未命中时再补发，输入时序可能改变。向更高权限的窗口补发可能失败。[输入限制](docs/INPUT_SEMANTICS.md) · [排查漏触发](docs/TROUBLESHOOTING.md)
 

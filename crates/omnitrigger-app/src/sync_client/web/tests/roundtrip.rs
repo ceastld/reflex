@@ -3,9 +3,9 @@
 use super::{snapshot, Account, ID};
 use crate::{
     appearance, settings,
-    sync_client::{self, credentials, web, Api, Link, Pairing, SyncResult},
+    sync_client::{self, credentials, web, Api, Link, Pairing, SyncResult, SyncScope},
 };
-use omnitrigger_sync::{Collection, Commit, Snapshot};
+use omnitrigger_sync::{Commit, Snapshot};
 use serde_json::json;
 use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
@@ -52,6 +52,7 @@ fn respond(mut socket: TcpStream, account: &Mutex<Option<Account>>, cloud: &mut 
             None => ("401 Unauthorized", json!({})),
         },
         "GET /v1/workspace HTTP/1.1" => ("200 OK", json!(cloud)),
+        "GET /v1/wheels HTTP/1.1" => ("404 Not Found", json!({})),
         // 模拟旧服务由通用路径兜底，缺少手势能力标识时客户端必须拒绝。
         "GET /v1/gestures HTTP/1.1" => (
             "200 OK",
@@ -85,10 +86,13 @@ fn round_trip(config: &Path, endpoint: &str, account: &Mutex<Option<Account>>) {
     let link = sync_client::finish(config, &pairing).unwrap().unwrap();
     let status = || web::handle(config, json!({"op":"status"})).unwrap();
     assert_eq!(status()["state"], "paused");
-    let link = sync_client::set_collection(config, &link, Collection::Basic, true).unwrap();
-    let error = sync_client::set_collection(config, &link, Collection::Gestures, true).unwrap_err();
+    let link = sync_client::set_collection(config, &link, SyncScope::Basic, true).unwrap();
+    let error = sync_client::set_collection(config, &link, SyncScope::Gestures, true).unwrap_err();
     assert!(error.message().contains("尚未支持手势同步"));
     assert_eq!(status()["gestureSync"], false);
+    let error = sync_client::set_collection(config, &link, SyncScope::Wheels, true).unwrap_err();
+    assert!(error.message().contains("尚未支持轮盘同步"));
+    assert_eq!(status()["wheelSync"], false);
     let sync = || {
         let report = sync_client::sync(config, &link, None);
         assert!(matches!(report.result.unwrap(), SyncResult::Updated));
@@ -182,6 +186,7 @@ fn web_account_roundtrip() {
         },
         enabled: false,
         gestures: false,
+        wheels: false,
     };
     let key = sync_client::credential_key(&config, &link).unwrap();
     assert!(credentials::read(&key).unwrap().is_none());

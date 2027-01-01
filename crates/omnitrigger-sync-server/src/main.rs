@@ -2,6 +2,8 @@ mod alinko;
 #[cfg(test)]
 mod gesture_tests;
 mod store;
+#[cfg(test)]
+mod wheel_tests;
 
 use axum::{
     extract::{DefaultBodyLimit, Path, State},
@@ -10,7 +12,7 @@ use axum::{
     routing::{get, post},
     Extension, Form, Json, Router,
 };
-use omnitrigger_sync::{Collection, Commit, PairRequest, Snapshot, MAX_BODY_BYTES};
+use omnitrigger_sync::{wheels, Collection, Commit, PairRequest, Snapshot, MAX_BODY_BYTES};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use store::{Error, Store};
@@ -29,6 +31,7 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let (status, text) = match self {
             Self::Invalid => (StatusCode::BAD_REQUEST, "请求内容无效。"),
+            Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "同步内容超出大小限制。"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "登录信息无效或会话已到期。"),
             Self::WrongPin => (StatusCode::BAD_REQUEST, "配对码不正确。"),
             Self::Expired => (StatusCode::GONE, "配对请求已到期或已使用。"),
@@ -62,6 +65,7 @@ fn router(service: Service) -> Router {
         .route("/v1/session", get(current_account).delete(sign_out))
         .route("/v1/workspace", workspace_routes(Collection::Basic))
         .route("/v1/gestures", workspace_routes(Collection::Gestures))
+        .route("/v1/wheels", get(wheel_workspace).put(commit_wheels))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(service)
 }
@@ -131,23 +135,64 @@ async fn commit_workspace(
     let hash = credentials(&headers)?;
     let (applied, snapshot) =
         database(service, move |store| store.commit(&hash, collection, input)).await?;
-    let status = if applied {
-        StatusCode::OK
-    } else {
-        StatusCode::CONFLICT
-    };
-    Ok(workspace_response(collection, status, snapshot))
+    Ok(workspace_response(
+        collection,
+        commit_status(applied),
+        snapshot,
+    ))
 }
 
 fn workspace_response(collection: Collection, status: StatusCode, snapshot: Snapshot) -> Response {
-    let mut response = (status, Json(snapshot)).into_response();
     // 空手势列表和空基础工作区的 JSON 相同，客户端还需确认服务支持这条独立路由。
-    if collection == Collection::Gestures {
-        response
-            .headers_mut()
-            .insert("x-reflex-collection", HeaderValue::from_static("gestures"));
+    match collection {
+        Collection::Basic => (status, Json(snapshot)).into_response(),
+        Collection::Gestures => collection_response("gestures", status, snapshot),
     }
-    response
+}
+
+async fn wheel_workspace(
+    State(service): State<Service>,
+    headers: HeaderMap,
+) -> Result<Response, Error> {
+    let hash = credentials(&headers)?;
+    let snapshot = database(service, move |store| store.wheels(&hash)).await?;
+    Ok(collection_response("wheels", StatusCode::OK, snapshot))
+}
+
+async fn commit_wheels(
+    State(service): State<Service>,
+    headers: HeaderMap,
+    Json(input): Json<wheels::Commit>,
+) -> Result<Response, Error> {
+    let hash = credentials(&headers)?;
+    let (applied, snapshot) =
+        database(service, move |store| store.commit_wheels(&hash, input)).await?;
+    Ok(collection_response(
+        "wheels",
+        commit_status(applied),
+        snapshot,
+    ))
+}
+
+fn commit_status(applied: bool) -> StatusCode {
+    if applied {
+        StatusCode::OK
+    } else {
+        StatusCode::CONFLICT
+    }
+}
+
+fn collection_response(
+    name: &'static str,
+    status: StatusCode,
+    snapshot: impl serde::Serialize,
+) -> Response {
+    (
+        status,
+        [("x-reflex-collection", HeaderValue::from_static(name))],
+        Json(snapshot),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]

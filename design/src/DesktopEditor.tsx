@@ -9,25 +9,25 @@ import { findAction, type Studio } from "./wheelModel";
 import { accountRequest } from "./account";
 import { parseDesktopFile, printDesktopFile, type DesktopFile } from "./desktopFile";
 import { assignDesktop, clearDesktop, copyDesktopLayout, describeAction, desktopRings, inspectPosition,
-  labelDesktop, openLayout, slotsOf, swapDesktop, type WheelEdit } from "./desktopWheel";
+  labelDesktop, openLayout, portableSlots, reopenLayout, slotsOf, swapDesktop, type WheelEdit } from "./desktopWheel";
 import "./desktopEditor.css";
 
-export type Document = { name: string; file: DesktopFile; accountKey?: string; revision?: string };
+export type Document = { name: string; file: DesktopFile; accountKey?: string; revision?: string; portable?: ReturnType<typeof portableSlots> };
 
 export async function connectedDocument(name:string, accountKey:string, changes?:{revision:string; file:DesktopFile}): Promise<Document> {
   const response = await accountRequest(changes
     ? {op:"saveWheels", accountKey, ...changes}
-    : {op:"wheels", accountKey}) as {accountKey:string; revision:string; file:DesktopFile};
+    : {op:"wheels", accountKey}) as {accountKey:string; revision:string; file:DesktopFile; portable?:unknown};
   if (response?.accountKey !== accountKey || !/^[a-f0-9]{64}$/.test(response.revision)) throw new Error("账号连接已改变，请重新打开。");
   const file = parseDesktopFile(JSON.stringify(response.file));
   if (!file.wheels.length) throw new Error("本机暂时没有可编辑的轮盘。");
-  return {name,accountKey,revision:response.revision,file};
+  return {name,accountKey,revision:response.revision,file,portable:portableSlots(file, response.portable)};
 }
 
-type Props = { source:Document; studio:Studio; close:()=>void; download:(name:string, text:string)=>void };
+type Props = { source:Document; wheelSync?:boolean; studio:Studio; close:()=>void; download:(name:string, text:string)=>void };
 const ringName = ["内圈","中圈","外圈"];
 
-export function DesktopEditor({source, studio, close, download}:Props) {
+export function DesktopEditor({source, wheelSync, studio, close, download}:Props) {
   const [doc, replace] = useState(source);
   const [state, set] = useState(() => openLayout(source.file));
   const [past, undo] = useState<WheelEdit[]>([]);
@@ -50,6 +50,9 @@ export function DesktopEditor({source, studio, close, download}:Props) {
   const rings = desktopRings(state);
   const { slot, inherited } = inspectPosition(state);
   const info = slot && describeAction(slot.action);
+  const scope = !dirty && live ? doc.portable : undefined;
+  const synced = scope && places.filter(place => scope.get(place)).length;
+  const included = slot && scope?.get(slot);
   const position = ringName[selected.ring] + " · " + (selected.sector + 1) + " / " + rings[selected.ring].sectors;
 
   function notify(text:string) {
@@ -84,7 +87,7 @@ export function DesktopEditor({source, studio, close, download}:Props) {
     try {
       if (doc.accountKey && doc.revision) {
         const result = await connectedDocument(doc.name, doc.accountKey, reload ? undefined : {file,revision:doc.revision});
-        const next = reload ? openLayout(result.file) : {...state,file:result.file};
+        const next = reopenLayout(state, result.file);
         replace(result); set(next); undo([]); redo([]);
         notify(reload ? "已重新载入本机轮盘" : "已保存到本机，Reflex 将在空闲时载入");
       } else {
@@ -100,6 +103,27 @@ export function DesktopEditor({source, studio, close, download}:Props) {
     return ()=>window.removeEventListener("beforeunload",block);
   },[dirty]);
   useEffect(()=>()=>clearTimeout(timer.current),[]);
+  useEffect(() => {
+    if (!doc.accountKey || busy || dirty || error || creating || shortcut) return;
+    const key = doc.accountKey;
+    let active = true, reading = false;
+    const editing = () => document.hidden || document.activeElement?.matches("input,select,textarea,[contenteditable]")
+      || document.querySelector(".desktop-editor :active");
+    const id = window.setInterval(async () => {
+      if (reading || editing()) return;
+      reading = true;
+      try {
+        const fresh = await connectedDocument(doc.name, key);
+        if (!active || editing() || fresh.revision === doc.revision) return;
+        set(current => reopenLayout(current, fresh.file));
+        replace(fresh); undo([]); redo([]);
+        notify("已载入桌面端的新布局");
+      } catch (reason) {
+        if (active && !editing()) fail(reason);
+      } finally { reading = false; }
+    }, 30000);
+    return () => { active = false; clearInterval(id); };
+  }, [doc, busy, dirty, error, creating, shortcut]);
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{
       if (shortcut || busy) return;
@@ -153,7 +177,8 @@ export function DesktopEditor({source, studio, close, download}:Props) {
       </nav>
       <div className="rail-footer desktop-origin">
         <b>{live ? "本机配置" : "文件副本"}</b><span className="truncate">{doc.name}</span>
-        <small>{live ? "轮盘仅保存到本机，不上传程序和脚本。" : "仅在当前页面编辑，关闭前请下载副本。"}</small>
+        <small>{live ? (wheelSync ? "轮盘同步已开启。程序、脚本和场景仅保存在本机。" : "轮盘同步未开启，可在桌面端的账号设置中开启。")
+          : "仅在当前页面编辑，关闭前请下载副本。"}</small>
       </div>
     </aside>
     <main className="studio-main">
@@ -183,6 +208,9 @@ export function DesktopEditor({source, studio, close, download}:Props) {
           <DesktopDial rings={rings} selected={selected} caption={application.replace(/\.exe$/i,"")}
             onSelect={place=>set(prev=>({...prev,selected:place}))} onSwap={(a,b)=>edit(()=>swapDesktop(state,a,b))}
             onAssign={choose}/>
+          {synced !== undefined && <div className="layout-scope">
+            <Glyph name="cloud" size={15}/>{wheelSync ? "随账号同步" : "可同步"} {synced} / {places.length} 个槽位
+          </div>}
           <div className="desktop-hint">{layer ? "浅色位置继承通用层，放入新动作只覆盖当前场景" : "点击位置选动作，拖动可在不同圈之间交换"}</div>
         </div>
         <aside className="wheel-inspector">
@@ -205,6 +233,9 @@ export function DesktopEditor({source, studio, close, download}:Props) {
               </label>
               <small><span>{inherited ? "继承 · " : ""}{info.title}</span></small></div>
             </div> : <div className="empty-position">从动作库选择动作</div>}
+            {live && slot && (dirty || included !== undefined) && <div className="slot-scope" data-shared={!dirty && included && wheelSync}>
+              {dirty ? "保存后重新核对同步范围" : included ? wheelSync ? "随账号同步" : "可同步 · 本机未开启" : "仅本机 · 此位置不上传"}
+            </div>}
           </div>
           <ActionLibrary shortcuts={studio.shortcuts} destination={position} create={()=>record(true)}
             assign={item=>edit(()=>assignDesktop(state,selected,item))}/>

@@ -4,9 +4,11 @@ use argon2::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use omnitrigger_sync::{
-    Account, Collection, Commit, PairTicket, Snapshot, WorkspaceData, PAIR_SECONDS,
+    wheels, Account, Collection, Commit, PairTicket, Snapshot, WorkspaceData, MAX_BODY_BYTES,
+    PAIR_SECONDS,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{de::DeserializeOwned, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     path::Path,
@@ -23,6 +25,7 @@ const MAX_ACTIVE_PAIRS: u32 = 512;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     Invalid,
+    TooLarge,
     Unauthorized,
     WrongPin,
     Expired,
@@ -70,6 +73,11 @@ impl Store {
                  workspace TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS gesture_workspaces (
+                 account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 revision INTEGER NOT NULL CHECK (revision >= 0),
+                 workspace TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS wheel_workspaces (
                  account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
                  revision INTEGER NOT NULL CHECK (revision >= 0),
                  workspace TEXT NOT NULL
@@ -337,7 +345,8 @@ impl Store {
     pub fn workspace(&self, hash: &str, collection: Collection) -> Result<Snapshot, Error> {
         let connection = self.connection()?;
         let account = account(&connection, hash, now()?)?;
-        snapshot(&connection, account.id, collection)
+        let (revision, data) = trigger_table(collection).read(&connection, account.id)?;
+        Ok(Snapshot { revision, data })
     }
 
     pub fn commit(
@@ -346,45 +355,115 @@ impl Store {
         collection: Collection,
         pending: Commit,
     ) -> Result<(bool, Snapshot), Error> {
-        collection
-            .validate(&pending.data)
-            .map_err(|_| Error::Invalid)?;
-        let mut connection = self.connection()?;
+        let (applied, revision, data) =
+            trigger_table(collection).commit(self, hash, pending.base_revision, pending.data)?;
+        Ok((applied, Snapshot { revision, data }))
+    }
+
+    pub fn wheels(&self, hash: &str) -> Result<wheels::Snapshot, Error> {
+        let connection = self.connection()?;
+        let account = account(&connection, hash, now()?)?;
+        let (revision, data) = WHEELS.read(&connection, account.id)?;
+        Ok(wheels::Snapshot { revision, data })
+    }
+
+    pub fn commit_wheels(
+        &self,
+        hash: &str,
+        pending: wheels::Commit,
+    ) -> Result<(bool, wheels::Snapshot), Error> {
+        let (applied, revision, data) =
+            WHEELS.commit(self, hash, pending.base_revision, pending.data)?;
+        Ok((applied, wheels::Snapshot { revision, data }))
+    }
+}
+
+// 每张表固定其数据类型和校验规则。客户端不能通过请求字段选择表名或账号。
+struct WorkspaceTable<T> {
+    select: &'static str,
+    write: &'static str,
+    validate: fn(&T) -> Result<(), &'static str>,
+    optional: bool,
+}
+
+fn trigger_table(collection: Collection) -> WorkspaceTable<WorkspaceData> {
+    match collection {
+        Collection::Basic => WorkspaceTable {
+            select: "SELECT revision, workspace FROM accounts WHERE id = ?1",
+            write: "UPDATE accounts SET revision = ?1, workspace = ?2 WHERE id = ?3",
+            validate: WorkspaceData::validate,
+            optional: false,
+        },
+        Collection::Gestures => WorkspaceTable {
+            select: "SELECT revision, workspace FROM gesture_workspaces WHERE account_id = ?1",
+            write: "INSERT INTO gesture_workspaces (revision, workspace, account_id) VALUES (?1, ?2, ?3)
+                    ON CONFLICT(account_id) DO UPDATE SET revision = excluded.revision, workspace = excluded.workspace",
+            validate: |data| Collection::Gestures.validate(data),
+            optional: true,
+        },
+    }
+}
+
+const WHEELS: WorkspaceTable<wheels::Data> = WorkspaceTable {
+    select: "SELECT revision, workspace FROM wheel_workspaces WHERE account_id = ?1",
+    write: "INSERT INTO wheel_workspaces (revision, workspace, account_id) VALUES (?1, ?2, ?3)
+            ON CONFLICT(account_id) DO UPDATE SET revision = excluded.revision, workspace = excluded.workspace",
+    validate: wheels::Data::validate,
+    optional: true,
+};
+
+impl<T: Default + DeserializeOwned + Serialize + Eq> WorkspaceTable<T> {
+    fn read(&self, connection: &Connection, id: Uuid) -> Result<(u64, T), Error> {
+        let stored: Option<(u64, String)> = connection
+            .query_row(self.select, [id.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        let Some((revision, payload)) = stored else {
+            // 旧账号首次保存手势或轮盘时才写入对应记录。
+            return if self.optional {
+                Ok((0, T::default()))
+            } else {
+                Err(Error::Unavailable)
+            };
+        };
+        let data = serde_json::from_str(&payload)?;
+        (self.validate)(&data).map_err(|_| Error::Unavailable)?;
+        Ok((revision, data))
+    }
+
+    fn commit(
+        &self,
+        store: &Store,
+        hash: &str,
+        base_revision: u64,
+        data: T,
+    ) -> Result<(bool, u64, T), Error> {
+        (self.validate)(&data).map_err(|_| Error::Invalid)?;
+        let mut connection = store.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let account = account(&tx, hash, now()?)?;
-        let current = snapshot(&tx, account.id, collection)?;
-        if current.data == pending.data {
+        let (revision, current) = self.read(&tx, account.id)?;
+        if current == data {
             // 客户端未收到前一次应答时，可以提交相同内容取得当前修订。
-            return Ok((true, current));
+            return Ok((true, revision, current));
         }
-        if current.revision != pending.base_revision {
-            return Ok((false, current));
+        if revision != base_revision {
+            return Ok((false, revision, current));
         }
-        let revision = current.revision.checked_add(1).ok_or(Error::Unavailable)?;
-        let write = match collection {
-            Collection::Basic => "UPDATE accounts SET revision = ?1, workspace = ?2 WHERE id = ?3",
-            Collection::Gestures => {
-                "INSERT INTO gesture_workspaces (revision, workspace, account_id) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(account_id) DO UPDATE SET
-                     revision = excluded.revision, workspace = excluded.workspace"
-            }
-        };
+        let revision = revision.checked_add(1).ok_or(Error::Unavailable)?;
+        let payload = serde_json::to_string(&data)?;
+        // 缺省字段序列化后可能增大。只写入客户端能完整读取的快照。
+        let envelope = format!(r#"{{"revision":{revision},"data":}}"#);
+        if envelope.len() + payload.len() > MAX_BODY_BYTES {
+            return Err(Error::TooLarge);
+        }
         tx.execute(
-            write,
-            params![
-                revision,
-                serde_json::to_string(&pending.data)?,
-                account.id.to_string()
-            ],
+            self.write,
+            params![revision, payload, account.id.to_string()],
         )?;
         tx.commit()?;
-        Ok((
-            true,
-            Snapshot {
-                revision,
-                data: pending.data,
-            },
-        ))
+        Ok((true, revision, data))
     }
 }
 
@@ -457,31 +536,6 @@ fn account(connection: &Connection, hash: &str, now: u64) -> Result<Account, Err
         id: Uuid::parse_str(&id).map_err(|_| Error::Unavailable)?,
         name,
     })
-}
-
-fn snapshot(connection: &Connection, id: Uuid, collection: Collection) -> Result<Snapshot, Error> {
-    let read = match collection {
-        Collection::Basic => "SELECT revision, workspace FROM accounts WHERE id = ?1",
-        Collection::Gestures => {
-            "SELECT revision, workspace FROM gesture_workspaces WHERE account_id = ?1"
-        }
-    };
-    let stored: Option<(u64, String)> = connection
-        .query_row(read, [id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?;
-    let Some((revision, payload)) = stored else {
-        // 旧数据库只需新建空表。账号首次保存手势之前无需写入占位记录。
-        return match collection {
-            Collection::Gestures => Ok(Snapshot {
-                revision: 0,
-                data: WorkspaceData::default(),
-            }),
-            Collection::Basic => Err(Error::Unavailable),
-        };
-    };
-    let data = serde_json::from_str(&payload)?;
-    collection.validate(&data).map_err(|_| Error::Unavailable)?;
-    Ok(Snapshot { revision, data })
 }
 
 #[cfg(test)]
@@ -618,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    fn existing_accounts_keep_their_workspace_when_gestures_are_added() {
+    fn existing_accounts_keep_their_workspace_when_collections_are_added() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE accounts (
@@ -641,16 +695,11 @@ mod tests {
         .unwrap();
         let store = Store::initialize(db).unwrap();
         let db = store.connection().unwrap();
+        assert_eq!(trigger_table(Basic).read(&db, id).unwrap(), (42, data));
         assert_eq!(
-            snapshot(&db, id, Basic).unwrap(),
-            Snapshot { revision: 42, data }
+            trigger_table(Gestures).read(&db, id).unwrap(),
+            (0, WorkspaceData::default())
         );
-        assert_eq!(
-            snapshot(&db, id, Gestures).unwrap(),
-            Snapshot {
-                revision: 0,
-                data: WorkspaceData::default()
-            },
-        );
+        assert_eq!(WHEELS.read(&db, id).unwrap(), (0, wheels::Data::default()));
     }
 }

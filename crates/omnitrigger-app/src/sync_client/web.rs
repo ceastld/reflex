@@ -52,6 +52,7 @@ fn status(link: &Link) -> Value {
         "state": if link.enabled { "enabled" } else { "paused" },
         "accountKey": public_key(link),
         "gestureSync": link.gestures,
+        "wheelSync": link.wheels,
         "name": link.account.name,
         "service": if link.endpoint == ALINKO_ENDPOINT { "Alinko" } else { "自建服务" },
     })
@@ -344,9 +345,11 @@ mod tests {
             },
             enabled: true,
             gestures: false,
+            wheels: false,
         };
         let value = view(&link, &snapshot());
         assert_eq!(value["gestureSync"], false);
+        assert_eq!(value["wheelSync"], false);
         assert_eq!(value["revision"], (u64::MAX - 1).to_string());
         assert_eq!(value["triggers"][0]["title"], "左 Ctrl + 滚轮上滚");
         assert!(!value.to_string().contains(&link.endpoint));

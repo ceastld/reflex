@@ -1,4 +1,4 @@
-export type DeviceLink = { state: "enabled" | "paused"; accountKey: string; name: string; service: string; gestureSync?: boolean };
+export type DeviceLink = { state: "enabled" | "paused"; accountKey: string; name: string; service: string; gestureSync?: boolean; wheelSync?: boolean };
 export type AccountStatus = { state: "unavailable"; error: string } | { state: "signed_out" } | DeviceLink;
 export type AccountSnapshot = DeviceLink & {
   state: "enabled";

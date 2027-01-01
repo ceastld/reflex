@@ -35,3 +35,9 @@
   .desktop-editor .top-actions .tool {width:28px}
   .desktop-editor .canvas-bar select {height:30px}
 }
+.desktop-editor .layout-scope,.desktop-editor .slot-scope {
+  color:var(--minor);font-size:12px;display:flex;align-items:center;gap:6px
+}
+.desktop-editor .layout-scope {justify-content:center;padding-inline:8px}
+.desktop-editor .slot-scope {margin-top:7px}
+.desktop-editor .slot-scope[data-shared=true] {color:var(--blue)}

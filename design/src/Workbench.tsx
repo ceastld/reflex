@@ -223,7 +223,7 @@ export function Workbench({ initial }: { initial: Preview }) {
   }
   if (desktop) return <PreviewContext.Provider value={preview}>
     <div className={"studio" + (display.dark ? " is-dark" : "")} style={style}>
-      <DesktopEditor source={desktop} studio={data} download={download} close={()=>openDesktop(null)}/>
+      <DesktopEditor source={desktop} wheelSync={account?.state === "enabled" && account.wheelSync} studio={data} download={download} close={()=>openDesktop(null)}/>
     </div>
   </PreviewContext.Provider>;
   return <PreviewContext.Provider value={preview}>

@@ -2,12 +2,12 @@ use crate::{
     appearance, caption, card,
     message_input::MessageInput,
     settings,
-    sync_client::{self, Error, Link, Pairing, Review, SyncResult},
+    sync_client::{self, Error, Link, Pairing, Review, SyncResult, SyncScope},
     theme::{self, Tone},
     Workspace,
 };
 use gpui::{div, prelude::*, px, Context, Div, Entity, FontWeight};
-use omnitrigger_sync::{Collection, ConflictChoice, ALINKO_ENDPOINT};
+use omnitrigger_sync::{ConflictChoice, ALINKO_ENDPOINT};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -173,12 +173,7 @@ impl Workspace {
         );
     }
 
-    fn change_account_sync(
-        &mut self,
-        collection: Collection,
-        enabled: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn change_account_sync(&mut self, scope: SyncScope, enabled: bool, cx: &mut Context<Self>) {
         let Some(link) = self
             .account_sync
             .as_ref()
@@ -188,7 +183,7 @@ impl Workspace {
         };
         self.account_task(
             cx,
-            move || sync_client::set_collection(&settings::path(), &link, collection, enabled),
+            move || sync_client::set_collection(&settings::path(), &link, scope, enabled),
             |this, result, _| {
                 let state = this.account_sync.as_mut().expect("account UI");
                 match result {
@@ -442,14 +437,14 @@ impl Workspace {
                     .child(
                         theme::button("account-sync-pause", "暂停同步", Tone::Secondary, available)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.change_account_sync(Collection::Basic, false, cx)
+                                this.change_account_sync(SyncScope::Basic, false, cx)
                             })),
                     )
             } else {
                 controls.child(
                     theme::button("account-sync-enable", "开启同步", Tone::Primary, available)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.change_account_sync(Collection::Basic, true, cx)
+                            this.change_account_sync(SyncScope::Basic, true, cx)
                         })),
                 )
             };
@@ -479,7 +474,7 @@ impl Workspace {
                             Tone::Secondary,
                             available,
                         ).on_click(cx.listener(move |this, _, _, cx| {
-                            this.change_account_sync(Collection::Gestures, !enabled, cx)
+                            this.change_account_sync(SyncScope::Gestures, !enabled, cx)
                         })))
                         .child(caption(if enabled {
                             "已开启。关闭后保留本机和云端的手势。"
@@ -489,12 +484,31 @@ impl Workspace {
                 )
                 .child(caption("同步全局手势的轨迹、按键、说明和开关。支持复制、粘贴、退格、内置菜单、通知、面板和搜索。已启用的手势也会在其他已开启设备上生效。"))
             })
+            .when(link.enabled, |el| {
+                let enabled = link.wheels;
+                el.child(
+                    div().flex().items_center().flex_wrap().gap(px(10.))
+                        .child(theme::button(
+                            "account-sync-wheels",
+                            if enabled { "关闭轮盘同步" } else { "开启轮盘同步" },
+                            Tone::Secondary, available,
+                        ).on_click(cx.listener(move |this, _, _, cx| {
+                            this.change_account_sync(SyncScope::Wheels, !enabled, cx)
+                        })))
+                        .child(caption(if enabled {
+                            "已开启。关闭后保留本机和云端的轮盘。"
+                        } else {
+                            "轮盘保存在本机。请在需要的设备上分别开启。"
+                        })),
+                )
+                .child(caption("同步轮盘名称、应用进程名、布局、槽位标签与支持的动作。场景、程序、脚本和呼出绑定留在本机。"))
+            })
             .when_some(state.review.as_ref(), |el, review| {
                 el.child(caption(format!(
                     "本机与云端有 {} 处冲突。请选择冲突项采用哪一端的值。",
-                    review.conflicts.len(),
+                    review.count(),
                 )))
-                .children(review.details().map(caption))
+                .children(review.details().into_iter().map(caption))
                 .child(
                     div()
                         .flex()
@@ -775,6 +789,7 @@ mod tests {
                                 },
                                 enabled: true,
                                 gestures,
+                                wheels: !gestures,
                             });
                             assert!(v.render_account_sync(cx).is_some());
                         }

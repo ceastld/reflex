@@ -2,6 +2,8 @@ use super::*;
 use crate::{execution::CommandAction, settings::TriggerConfiguration};
 use omnitrigger_core::{Activation, Button, ExcludedApplications};
 
+mod wheels;
+
 struct DeviceRoot(tempfile::TempDir);
 
 impl Drop for DeviceRoot {
@@ -59,7 +61,7 @@ impl DeviceRoot {
         let raw = std::fs::read_to_string(journal_path(&config)).unwrap();
         assert!(!raw.contains(&pairing.token));
         assert_eq!(current(&config).unwrap(), Some(link.clone()));
-        set_collection(&config, &link, Collection::Basic, true).unwrap()
+        set_collection(&config, &link, SyncScope::Basic, true).unwrap()
     }
 }
 
@@ -187,8 +189,7 @@ fn two_local_profiles_sync_changes_conflicts_and_deletions() {
         panic!("应保留两端编辑");
     };
     assert!(matches!(
-        review.conflicts.as_slice(),
-        [Conflict::Trigger(_)]
+        &review, Review::Triggers(item) if matches!(item.conflicts.as_slice(), [Conflict::Trigger(_)])
     ));
     assert_eq!(second.read().bindings[0].message, "本机 B 的修改");
     let choice = Some((review, ConflictChoice::Remote));
@@ -252,7 +253,7 @@ fn gestures_opt_in_roundtrip_with_two_devices_and_web_edits() {
             .collect::<Vec<_>>()
     };
     let change = |d: &DeviceRoot, link: &Link, enabled| {
-        set_collection(&d.config(), link, Collection::Gestures, enabled).unwrap()
+        set_collection(&d.config(), link, SyncScope::Gestures, enabled).unwrap()
     };
     let gesture = |id, path: &[_], keys, name: &str| {
         let mut binding = settings::defaults().remove(0);
@@ -334,7 +335,7 @@ fn gestures_opt_in_roundtrip_with_two_devices_and_web_edits() {
     let SyncResult::Conflict(review) = sync(&b.config(), &second, None).result.unwrap() else {
         panic!("应提示手势删除冲突");
     };
-    assert_eq!(review.collection, Collection::Gestures);
+    assert!(matches!(&review, Review::Triggers(item) if item.collection == Collection::Gestures));
     assert_eq!(gestures(&b).len(), 4);
     assert!(matches!(
         sync(&b.config(), &second, Some((review, ConflictChoice::Remote)))

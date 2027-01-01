@@ -26,6 +26,32 @@ export function openLayout(file: DesktopFile, wheel?: number, app?: number, laye
   return initial;
 }
 
+// 仅使用桌面端返回的同步范围。按文件原始顺序关联，显示顺序和圈号不能充当索引。
+export function portableSlots(file: DesktopFile, flags: unknown): Map<DesktopSlot, boolean> | undefined {
+  if (flags === undefined) return;
+  const slots = file.wheels.flatMap(w => [w, ...(w.app_overrides ?? [])].flatMap(layout => layout.slots));
+  if (!Array.isArray(flags) || flags.length !== slots.length
+    || flags.some((value, i) => typeof value !== "boolean" || (value && slots[i].scene))) {
+    throw new Error("无法核对轮盘同步范围，请重新载入。");
+  }
+  return new Map(slots.map((slot, i) => [slot, flags[i]]));
+}
+
+export function reopenLayout(current: WheelEdit, file: DesktopFile): WheelEdit {
+  const id = current.file.wheels[current.wheel].id;
+  const index = file.wheels.findIndex(w => w.id === id);
+  if (index < 0) return openLayout(file);
+  const process = current.file.wheels[current.wheel].app_overrides?.[current.app]?.process;
+  const app = process
+    ? file.wheels[index].app_overrides?.findIndex(a => a.process.toLowerCase() === process.toLowerCase()) ?? -1 : -1;
+  const next = openLayout(file, index, app);
+  if (process && app < 0) return next;
+  if (current.layer && slotsOf(next).some(slot => slot.scene === current.layer)) next.layer = current.layer;
+  const ring = desktopRings(next)[current.selected.ring];
+  if (ring && current.selected.sector < ring.sectors) next.selected = current.selected;
+  return next;
+}
+
 export function slotsOf(state: WheelEdit) {
   const wheel = state.file.wheels[state.wheel];
   return state.app === -1 ? wheel.slots : wheel.app_overrides![state.app].slots;
