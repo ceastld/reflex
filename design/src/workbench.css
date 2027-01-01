@@ -156,7 +156,7 @@
 .column-divider::before {content:"";width:4px;height:30px;border-radius:3px;background:color-mix(in srgb,var(--minor) 28%,var(--paper))}
 .column-divider::after {content:"";height:100%;width:1px}
 .column-divider span {
-  display:none;white-space:nowrap;padding:4px 9px;border-radius:6px;top:calc(50% - 40px);
+  display:none;z-index:1;white-space:nowrap;padding:4px 9px;border-radius:6px;top:calc(50% - 40px);
   background:var(--ink);color:var(--paper);font-size:12px;font-variant-numeric:tabular-nums;
 }
 .column-divider:is(:hover,:focus-visible,.resizing)::before,
@@ -182,7 +182,7 @@
 }
 
 .studio .look-panel,.studio-dialog {background:var(--paper);color:var(--ink);box-shadow:0 18px 72px #18284e22,0 1px 6px #18284e10;border:1px solid var(--rule);border-radius:15px;padding:21px}
-.studio .look-panel {position:fixed;bottom:18px;left:14px;width:min(292px,calc(100vw - 24px));max-height:calc(100dvh - 36px);overflow:auto;z-index:7}
+.studio .look-panel {position:fixed;left:14px;max-height:calc(100dvh - 36px);z-index:7}
 .look-panel h3 {font-size:13px;margin:12px 0 9px;font-weight:500}
 .swatches {display:flex;justify-content:space-between}
 .swatches button {width:28px;height:28px;border-radius:50%;color:var(--ON_ACCENT)}
@@ -192,7 +192,7 @@
 .adjust output {font-size:12px;font-variant-numeric:tabular-nums;color:var(--minor)}
 .adjust input,.option input {cursor:pointer;margin:0}
 .studio .option {display:flex;align-items:center;gap:9px;font-size:13px;margin:17px 0}
-.look-panel .control {width:100%}
+.look-controls>.control {width:100%}
 .modal-backdrop {position:fixed;inset:0;z-index:10;display:grid;place-items:center;background:#19223852;padding:15px}
 .studio-dialog {width:min(410px,100%);max-height:90dvh;overflow:auto}
 .studio-dialog .row-title h2 {font-size:17px}
@@ -246,5 +246,5 @@
   .canvas-bottom {justify-content:center}
   .scene-button strong {max-width:37vw}
   .studio .studio-body {overflow:auto}
-  .studio .look-panel {left:auto;right:8px;bottom:8px;max-height:44vh}
+  .studio .look-panel {max-height:48vh}
 }

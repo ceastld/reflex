@@ -97,8 +97,38 @@ export const sliders = [
   ["density", "行间距", 80, 120, "%"],
 ] as const;
 
-export type Studio = { scenes: Scene[]; look: Look; current: string };
-export const starting: Studio = { scenes: initialScenes, look: defaults, current: "chrome" };
+export type SavedLook = { name: string; look: Look };
+export const maxLooks = 16;
+export function lookNameError(name: string, saved: SavedLook[]): string {
+  if (!name.trim() || name.trim().length > 24 || /[\p{Cc}\p{Cs}]/u.test(name)) {
+    return "名称需为 1 到 24 个字符，不能含控制字符。";
+  }
+  if (saved.some(item => item.name.toLowerCase() === name.trim().toLowerCase())) return "已有同名外观，请换个名称。";
+  return "";
+}
+
+function readLook(source: Partial<Look> = {}): Look {
+  const look = { ...defaults };
+  for (const [key, , min, max] of [...sliders, ...columns]) {
+    const v = source[key];
+    if (typeof v === "number" && Number.isInteger(v) && v >= min && v <= max) look[key] = v;
+  }
+  const accent = source.accent;
+  if (typeof accent === "number" && Number.isInteger(accent) && accents[accent]) look.accent = accent;
+  look.dark = source.dark === true;
+  look.labels = source.labels !== false;
+  return look;
+}
+
+export type Studio = { scenes: Scene[]; look: Look; looks: SavedLook[]; current: string };
+export const starting: Studio = { scenes: initialScenes, look: defaults, looks: [], current: "chrome" };
+// 外观操作共用同一个不可变场景数组。切换应用后撤销或重做外观，仍停在当前应用。
+// 在其他页打开调节面板时，避免继续撤销看不见的轮盘编辑。
+export function restoreStep(current: Studio, entry: Studio, editingWheel: boolean): Studio | null {
+  if (entry.scenes === current.scenes) return { ...entry, current: current.current };
+  return editingWheel ? entry : null;
+}
+
 export const storageKey = "reflex.workbench.v1";
 export const encode = (studio: Studio) => JSON.stringify({ format: "reflex.design/1", ...studio }, null, 2);
 export function decode(text: string): Studio {
@@ -126,15 +156,17 @@ export function decode(text: string): Studio {
     return { id: item.id, name: item.name.trim(), process: item.process, slots };
   });
   if (!ids.has("general") || !ids.has(raw.current)) throw new Error("找不到通用轮盘或当前轮盘。");
-  const look = { ...defaults };
-  for (const [key, , min, max] of [...sliders, ...columns]) {
-    const v = raw.look?.[key];
-    if (Number.isInteger(v) && v >= min && v <= max) look[key] = v;
+  const looks: SavedLook[] = [];
+  // 旧版方案没有预设。单项损坏不应导致浏览器丢弃整个轮盘。
+  if (Array.isArray(raw.looks)) {
+    for (const entry of raw.looks) {
+      if (typeof entry?.name !== "string" || lookNameError(entry.name, looks)
+        || !entry.look || typeof entry.look !== "object" || Array.isArray(entry.look)) continue;
+      looks.push({ name: entry.name.trim(), look: readLook(entry.look) });
+      if (looks.length === maxLooks) break;
+    }
   }
-  if (Number.isInteger(raw.look?.accent) && accents[raw.look.accent]) look.accent = raw.look.accent;
-  look.dark = raw.look?.dark === true;
-  look.labels = raw.look?.labels !== false;
-  return { scenes, current: raw.current, look };
+  return { scenes, current: raw.current, look: readLook(raw.look ?? {}), looks };
 }
 
 export const validProcess = (name: string) => name === name.trim() && name.length <= 126

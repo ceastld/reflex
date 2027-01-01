@@ -12,7 +12,7 @@ const server = await createServer({
   appType: "custom",
 });
 after(() => server.close());
-const { starting, defaults, encode, decode, readStudio, columnLayout, directions, directionAt, slot } =
+const { starting, defaults, encode, decode, readStudio, restoreStep, columnLayout, directions, directionAt, slot } =
   await server.ssrLoadModule("/src/wheelModel.ts");
 const { wheelDraft } = await server.ssrLoadModule("/src/wheelExport.ts");
 
@@ -40,13 +40,73 @@ test("保存后重载保留当前场景、空位、标签与外观，存储损�
   edited.scenes[2].slots[0] = slot("");
   edited.scenes[2].slots[5] = { id: "delete", label: "退一格" };
   Object.assign(edited.look, { dark: true, accent: 2, size: 120, labels: false, railWidth: 235, panelWidth: 376 });
+  edited.looks = [
+    { name: "紧凑", look: { ...defaults, size: 80, density: 85 } },
+    { name: "夜间", look: { ...defaults, dark: true, accent: 3, railWidth: 250, panelWidth: 340 } },
+  ];
   stored = encode(edited);
   assert.equal(JSON.parse(stored).format, "reflex.design/1");
-  assert.deepEqual(readStudio(), edited);
+  assert.deepEqual(JSON.parse(stored).looks, edited.looks);
+  const loaded = readStudio();
+  assert.deepEqual(loaded, edited);
+  assert.equal(wheelDraft(loaded.scenes), wheelDraft(edited.scenes));
   stored = "{";
   assert.deepEqual(readStudio(), starting);
   storage.getItem = () => { throw new Error("浏览器禁用本地保存"); };
   assert.deepEqual(readStudio(), starting);
+});
+
+test("切换应用后撤销与重做外观保留当前应用，其他页面不能回退轮盘编辑", () => {
+  const dark = { ...starting, look: { ...defaults, dark: true } };
+  const explorer = { ...dark, current: "explorer" };
+  for (const editingWheel of [true, false]) {
+    const previous = restoreStep(explorer, starting, editingWheel);
+    assert.deepEqual(previous, { ...starting, current: "explorer" });
+    assert.deepEqual(restoreStep(previous, dark, editingWheel), explorer);
+  }
+  const changed = structuredClone(explorer);
+  changed.scenes[2].slots[0] = slot("delete");
+  assert.equal(restoreStep(changed, explorer, false), null);
+  assert.equal(restoreStep(changed, explorer, true), explorer);
+});
+
+test("旧版方案未包含外观预设时保留当前场景与自定义外观", () => {
+  assert.deepEqual(starting.looks, []);
+  const expected = { ...starting, current: "explorer", look: { ...defaults, icon: 31 } };
+  const legacy = JSON.parse(encode(expected));
+  delete legacy.looks;
+  assert.deepEqual(decode(JSON.stringify(legacy)), expected);
+});
+
+test("逐项跳过无效预设，名称去除首尾空格并忽略大小写去重，外观仅保留合法字段", () => {
+  const studio = structuredClone(starting);
+  studio.current = "general";
+  studio.scenes[0].slots[3] = slot("save");
+  studio.look.size = 112;
+  const maxName = "🌙".repeat(12);
+  const looks = [
+    null, { look: {} }, { name: 123, look: {} }, { name: "  ", look: {} },
+    { name: maxName + "夜", look: {} }, { name: "夜\n间", look: {} },
+    { name: "Day" }, { name: "空值", look: null }, { name: "文本", look: "dark" },
+    { name: "  Day  ", look: { accent: 2, hub: 31, size: 121, dark: "true", unknown: true }, extra: 1 },
+    { name: "day", look: { dark: true } },
+    { name: maxName, look: { dark: true, railWidth: 181, panelWidth: 451, labels: false } },
+  ];
+  const loaded = decode(JSON.stringify({ format: "reflex.design/1", ...studio, looks }));
+  assert.deepEqual(loaded, { ...studio, looks: [
+    { name: "Day", look: { ...defaults, accent: 2, hub: 31 } },
+    { name: maxName, look: { ...defaults, dark: true, railWidth: 181, labels: false } },
+  ] });
+  assert.equal(wheelDraft(loaded.scenes), wheelDraft(studio.scenes));
+});
+
+test("只计入有效且名称唯一的外观预设，按导入顺序保留前 16 套", () => {
+  const valid = Array.from({ length: 18 }, (_, i) => ({
+    name: "预设" + (i + 1), look: { ...defaults, size: 80 + i },
+  }));
+  const looks = [null, valid[0], { ...valid[0], look: {} }, ...valid.slice(1)];
+  const loaded = decode(JSON.stringify({ format: "reflex.design/1", ...starting, looks }));
+  assert.deepEqual(loaded.looks, valid.slice(0, 16));
 });
 
 test("界面方案保留左右栏自适应和自定义宽度，桌面轮盘草案不含栏宽", () => {

@@ -3,15 +3,17 @@ import { Glyph, type GlyphName } from "./Glyph";
 import { Icon, PreviewContext } from "./ui";
 import { WheelStudio, SceneIcon } from "./WheelStudio";
 import { useColumns, WidthField } from "./Columns";
+import { AppearancePanel } from "./AppearancePanel";
 import { GestureLab } from "./GestureLab";
 import { TriggerPage } from "./TriggerPage";
 import { ExcludedApplications } from "./ExcludedApplications";
-import { accents, defaults, decode, encode, readStudio, sliders, slot, storageKey, validProcess,
-  type Scene, type Studio } from "./wheelModel";
+import { accents, defaults, decode, encode, readStudio, restoreStep, sliders, slot, storageKey, validProcess,
+  type Scene, type Studio, type SavedLook } from "./wheelModel";
 import { wheelDraft } from "./wheelExport";
 import { readPreview } from "./readPreview";
 import type { Preview } from "./data";
 import "./workbench.css";
+import "./appearance.css";
 
 const nav = [
   ["wheel", "轮盘配置", "wheel"],
@@ -43,6 +45,7 @@ export function Workbench({ initial }: { initial: Preview }) {
   const [mobileNav, menu] = useState(false);
   const [status, message] = useState("");
   const [saved, setSaved] = useState(true);
+  const [comparing, compare] = useState<SavedLook | null>(null);
   const [past, setPast] = useState<Studio[]>([]);
   const [future, setFuture] = useState<Studio[]>([]);
   const timer = useRef(0);
@@ -50,19 +53,21 @@ export function Workbench({ initial }: { initial: Preview }) {
   const { scenes, look } = data;
   const scene = scenes.find(s => s.id === data.current)!;
   const wheel = page === "wheel";
-  const columns = useColumns(look, wheel && !trial && (!panel || panel === "look"),
+  // 对比只影响渲染，不进入当前方案、浏览器存储和撤销记录。
+  const display = comparing?.look ?? look;
+  const columns = useColumns(display, wheel && !trial && !comparing && (!panel || panel === "look"),
     (next, group) => update({...data, look:next}, group));
-  const palette = look.dark ? initial.tokens.dark : initial.tokens.light;
-  const accent = accents[look.accent][look.dark ? 2 : 1];
+  const palette = display.dark ? initial.tokens.dark : initial.tokens.light;
+  const accent = accents[display.accent][display.dark ? 2 : 1];
   const vars = Object.fromEntries(Object.entries(palette).map(([key, value]) => ["--" + key, value]));
   const style = {
     "--rail": wheel && columns.rail ? columns.rail.width + "px" : undefined,
     "--panel": wheel && columns.panel ? columns.panel.width + "px" : undefined,
-    ...vars, "--ACCENT": accent, "--density": look.density / 100,
+    ...vars, "--ACCENT": accent, "--density": display.density / 100,
     "--ACCENT_BG": "color-mix(in srgb, var(--ACCENT) 10%, var(--INSPECTOR))",
     "--SELECTED": "var(--ACCENT_BG)",
     "--mono-font": '"' + initial.tokens.mono_font + '", monospace',
-    colorScheme: look.dark ? "dark" : "light",
+    colorScheme: display.dark ? "dark" : "light",
   } as CSSProperties;
   const title = nav.find(([id]) => id === page)![1];
 
@@ -82,11 +87,15 @@ export function Workbench({ initial }: { initial: Preview }) {
   function travel(redo: boolean) {
     const stack = redo ? future : past;
     const item = stack.at(-1);
-    if (!item) return;
+    if (!item) return false;
+    const next = restoreStep(data, item, wheel && !trial);
+    if (!next) return false;
     (redo ? setFuture : setPast)(stack.slice(0, -1));
     (redo ? setPast : setFuture)(list => [...list, data]);
     coalesce.current.key = "";
-    test(false); setData(item);
+    message("");
+    setData(next);
+    return true;
   }
   function go(next: Page, app?: string) {
     if (app) setData(current => ({ ...current, current: app }));
@@ -114,13 +123,14 @@ export function Workbench({ initial }: { initial: Preview }) {
   }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (columns.dragging && (e.key === "Escape" || (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z")) {
-        e.preventDefault(); columns.cancel(); return;
+      const undo = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z";
+      if ((comparing || columns.dragging) && (e.key === "Escape" || undo)) {
+        e.preventDefault(); compare(null); columns.cancel(); return;
       }
       if (e.key === "Escape") { menu(false); open(null); }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && wheel && !trial && (!panel || panel === "look")
+      if (undo && (panel === "look" || (wheel && !trial && !panel))
         && !(e.target instanceof HTMLElement && e.target.matches("input,textarea,select,[contenteditable]"))) {
-        e.preventDefault(); travel(e.shiftKey);
+        if (travel(e.shiftKey)) e.preventDefault();
       }
     };
     window.addEventListener("keydown", key);
@@ -144,7 +154,7 @@ export function Workbench({ initial }: { initial: Preview }) {
     } catch (err) { notify(err instanceof Error ? err.message : "文件无效"); }
   }
   return <PreviewContext.Provider value={preview}>
-    <div className={"studio" + (look.dark ? " is-dark" : "") + (mobileNav ? " nav-open" : "")} style={style}>
+    <div className={"studio" + (display.dark ? " is-dark" : "") + (mobileNav ? " nav-open" : "")} style={style}>
       {mobileNav && <button className="nav-scrim" aria-label="收起导航" onClick={() => menu(false)}/>}
       <aside className="rail" id="scene-rail">
         <div className="brand"><span><Icon path="icons/logo.svg" size={23} color="#fff"/></span>Reflex<small>网页预览</small></div>
@@ -188,15 +198,18 @@ export function Workbench({ initial }: { initial: Preview }) {
           </div>
         </header>
         <div className="studio-body">
-          {wheel && <WheelStudio divider={columns.divider(columns.panel)} scene={scene} key={scene.id} look={look} edit={changeScene} trial={trial} onTrial={test}
+          {wheel && <WheelStudio divider={columns.divider(columns.panel)} scene={scene} key={scene.id} look={display} edit={changeScene} trial={trial} onTrial={test}
             notify={notify} openScene={() => open("edit")}/>}
           {page === "gesture" && <GestureLab/>}
           {page === "triggers" && <TriggerPage key={source} initialView="list"/>}
           {page === "blacklist" && <ExcludedApplications/>}
         </div>
       </main>
-      {panel === "look" && <aside className="look-panel">
-        <div className="row-title"><h2>界面调节</h2>{iconButton("x","关闭界面调节",() => open(null))}</div>
+      {panel === "look" && <AppearancePanel look={look} looks={data.looks} comparing={comparing} compare={compare}
+        close={() => open(null)} change={(next, looks, message) => {
+          update({...data, look: next, looks});
+          if (message) notify(message);
+        }}>
         <h3>强调色</h3>
         <div className="swatches">{accents.map((a,i) => <button key={a[0]} onClick={() => update({...data,look:{...look,accent:i}})}
           aria-pressed={look.accent === i} aria-label={a[0]} style={{background:a[look.dark ? 2 : 1]}}>{look.accent === i && <Glyph name="check" size={16}/>}</button>)}</div>
@@ -217,14 +230,14 @@ export function Workbench({ initial }: { initial: Preview }) {
         </label>)}
         <label className="option"><input type="checkbox" checked={look.labels} onChange={e => update({...data,look:{...look,labels:e.target.checked}})} />显示动作名称</label>
         <button className="outline control" onClick={() => update({...data,look:defaults})}><Glyph name="reset" size={16}/>还原界面默认值</button>
-      </aside>}
+      </AppearancePanel>}
       {panel && panel !== "look" && <div className="modal-backdrop" onMouseDown={e => {if(e.target===e.currentTarget) open(null);}}>
         <section role="dialog" aria-modal="true" aria-label={panel === "files" ? "导入与导出" : "应用场景"} className="studio-dialog">
           <div className="row-title"><h2>{panel === "files" ? "导入与导出" : panel === "new" ? "新建应用场景" : "编辑场景"}</h2>{iconButton("x", "关闭", () => open(null))}</div>
           {panel === "files" ? <div className="file-options">
             <button onClick={() => { download("reflex-design.json",encode(data)); open(null); }}>
-              <Glyph name="download" size={20}/><div><b>导出网页方案</b><small>包含所有场景、动作布局和外观，可重新导入。</small></div></button>
-            <label><Glyph name="upload" size={20}/><div><b>导入网页方案</b><small>替换浏览器中的方案，可撤销。</small></div>
+              <Glyph name="download" size={20}/><div><b>导出网页方案</b><small>包含所有场景、动作布局和已存外观，可重新导入。</small></div></button>
+            <label><Glyph name="upload" size={20}/><div><b>导入网页方案</b><small>替换浏览器中的场景及外观方案，可撤销。</small></div>
               <input type="file" hidden accept=".json" onChange={e => {void importFile(e.target.files?.[0]); e.target.value = "";}}/></label>
             <button onClick={() => {try { download("wheels.draft.json", wheelDraft(scenes)); open(null); }
               catch (err) {notify(err instanceof Error ? err.message : "导出失败");}}}>
@@ -235,7 +248,9 @@ export function Workbench({ initial }: { initial: Preview }) {
           }}/>}
         </section>
       </div>}
-      {status && <div className="toast" role="status">{status}</div>}
+      {(status || comparing) && <div className="toast" role="status">
+        {comparing ? "正在对比「" + comparing.name + "」，松开返回" : status}
+      </div>}
     </div>
   </PreviewContext.Provider>;
 }
