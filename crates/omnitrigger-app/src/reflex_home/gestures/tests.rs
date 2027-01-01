@@ -989,10 +989,30 @@ fn check_middle_strokes(v: &mut Workspace, paste: u64, cx: &mut Context<Workspac
     );
     check_round(v, paste, 1, 4);
     check_round_feedback(v, "收笔多了回钩");
+    let rounded = [
+        (0, 0),
+        (48, 52),
+        (54, 58),
+        (60, 60),
+        (66, 58),
+        (72, 50),
+        (80, 21),
+    ];
+    v.apply_middle_stroke(Instant::now(), trace(&rounded), false);
+    check_round(v, paste, 2, 5);
+    assert_eq!(v.practice_matches(), [(paste, GESTURE_ACCEPT)]);
+    check_round_feedback(v, "两边不等长的尖角");
+    v.apply_middle_stroke(
+        Instant::now(),
+        trace(&[(0, 0), (55, 60), (70, 58), (80, 21)]),
+        false,
+    );
+    check_round(v, paste, 2, 6);
+    assert!(v.practice_matches().is_empty());
     let previous = Instant::now();
     draw_review_stroke(v, &[[0, 0], [10, 20], [20, 0]], cx);
     v.apply_middle_stroke(previous, good(), true);
-    check_round(v, paste, 2, 5);
+    check_round(v, paste, 3, 7);
     check_round_feedback(v, "命中");
     v.set_practice_target(None, cx);
     v.apply_middle_stroke(Instant::now(), good(), true);

@@ -721,7 +721,11 @@ impl<'a> Bend<'a> {
         if span < 9 * rest || 3 * drift > back || !(350..=590).contains(&self.area.abs()) {
             return None;
         }
-        self.tip_position(axis)
+        let profile = self.chord_profile()?;
+        if profile.ratio < 900 {
+            return None;
+        }
+        self.tip_position(axis, &profile)
     }
 
     // 一边较短的 V。两端相差超过高度的四分之一，短边仍须跨过一半以上。
@@ -735,7 +739,11 @@ impl<'a> Bend<'a> {
         {
             return None;
         }
-        let tip = self.tip_position(axis)?;
+        let profile = self.chord_profile()?;
+        if profile.ratio < 850 {
+            return None;
+        }
+        let tip = self.tip_position(axis, &profile)?;
         // 两端各看三个采样间隔，要求沿主轴至少走过 3%，另一轴走过 5%。
         // 在原比例下排除近乎直立的笔画。观察过长会混入紧跟着的斜段。
         const WINDOW: usize = 3;
@@ -753,15 +761,35 @@ impl<'a> Bend<'a> {
             }
             across.signum()
         };
-        ((120..=880).contains(&tip.abs()) && edge(0) * edge(GESTURE_SHAPE_POINTS - 1 - WINDOW) < 0)
-            .then_some(tip)
+        let direction = edge(0);
+        if !(120..=880).contains(&tip.abs())
+            || direction * edge(GESTURE_SHAPE_POINTS - 1 - WINDOW) >= 0
+        {
+            return None;
+        }
+        // 仅复核不等长的圆角。沿轨迹从最深点往两侧各退两个采样间隔，
+        // 两侧都须抬升至少全高的 1/31，排除平底和略倾斜的平底。
+        if profile.ratio < 900 {
+            let depth = |i: usize| {
+                let (x, y) = self.original.points[i];
+                i32::from([x, y][1 - axis]) * direction
+            };
+            let deepest = (0..GESTURE_SHAPE_POINTS).max_by_key(|&i| depth(i))?;
+            if deepest < 2 || deepest + 2 >= GESTURE_SHAPE_POINTS {
+                return None;
+            }
+            let rise = depth(deepest) - depth(deepest - 2).max(depth(deepest + 2));
+            if (GESTURE_SHAPE_POINTS as i32 - 1) * rise < drift + back {
+                return None;
+            }
+        }
+        Some(tip)
     }
 
-    fn tip_position(&self, axis: usize) -> Option<i32> {
+    fn tip_position(&self, axis: usize, profile: &ChordProfile) -> Option<i32> {
         let (span, _) = self.travel[axis];
         let (drift, back) = self.travel[1 - axis];
-        let profile = self.chord_profile()?;
-        if !(900..=1100).contains(&profile.ratio) {
+        if profile.ratio > 1100 {
             return None;
         }
         let heights = &profile.heights;
