@@ -27,6 +27,7 @@ pub enum Error {
     Invalid,
     TooLarge,
     Unauthorized,
+    NotLinked,
     WrongPin,
     Expired,
     Busy,
@@ -53,6 +54,23 @@ pub struct Store {
 pub enum AlinkoProof<'a> {
     LegacyPin(&'a str),
     DeviceHash(&'a str),
+}
+
+// 设备只能凭会话访问。主站请求验签并登记一次性请求编号后才产生关联账号。
+enum Owner<'a> {
+    Device(&'a str),
+    Website(&'a WebAccount),
+}
+
+pub(super) struct WebAccount(Uuid);
+
+impl Owner<'_> {
+    fn id(self, connection: &Connection) -> Result<Uuid, Error> {
+        match self {
+            Self::Device(hash) => Ok(account(connection, hash, now()?)?.id),
+            Self::Website(user) => Ok(user.0),
+        }
+    }
 }
 
 impl Store {
@@ -333,6 +351,52 @@ impl Store {
         account(&connection, hash, now()?)
     }
 
+    pub(super) fn init_website(&self) -> Result<(), Error> {
+        self.connection()?.execute_batch(
+            "CREATE TABLE IF NOT EXISTS web_nonces (
+                nonce TEXT PRIMARY KEY NOT NULL,
+                expires INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS web_expiry ON web_nonces(expires);",
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn website_account(
+        &self,
+        subject: &str,
+        nonce: &str,
+        issued: u64,
+    ) -> Result<WebAccount, Error> {
+        // 只记录随机数和过期时间，服务重启也不能重用仍有效的签名。
+        const WINDOW: u64 = 30;
+        let mut connection = self.connection()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let time = now()?;
+        if issued.abs_diff(time) > WINDOW {
+            return Err(Error::Unauthorized);
+        }
+        tx.execute("DELETE FROM web_nonces WHERE expires < ?1", [time])?;
+        if tx.execute(
+            "INSERT INTO web_nonces VALUES (?1, ?2) ON CONFLICT(nonce) DO NOTHING",
+            params![nonce, issued + WINDOW],
+        )? == 0
+        {
+            return Err(Error::Unauthorized);
+        }
+        let account_id: Option<String> = tx
+            .query_row(
+                "SELECT account_id FROM alinko_identities WHERE subject = ?1",
+                [subject],
+                |row| row.get(0),
+            )
+            .optional()?;
+        tx.commit()?;
+        let id = Uuid::parse_str(&account_id.ok_or(Error::NotLinked)?)
+            .map_err(|_| Error::Unavailable)?;
+        Ok(WebAccount(id))
+    }
+
     pub fn revoke(&self, hash: &str) -> Result<(), Error> {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -343,10 +407,8 @@ impl Store {
     }
 
     pub fn workspace(&self, hash: &str, collection: Collection) -> Result<Snapshot, Error> {
-        let connection = self.connection()?;
-        let account = account(&connection, hash, now()?)?;
-        let (revision, data) = trigger_table(collection).read(&connection, account.id)?;
-        Ok(Snapshot { revision, data })
+        self.triggers(Owner::Device(hash), collection, None)
+            .map(|(_, snapshot)| snapshot)
     }
 
     pub fn commit(
@@ -355,16 +417,12 @@ impl Store {
         collection: Collection,
         pending: Commit,
     ) -> Result<(bool, Snapshot), Error> {
-        let (applied, revision, data) =
-            trigger_table(collection).commit(self, hash, pending.base_revision, pending.data)?;
-        Ok((applied, Snapshot { revision, data }))
+        self.triggers(Owner::Device(hash), collection, Some(pending))
     }
 
     pub fn wheels(&self, hash: &str) -> Result<wheels::Snapshot, Error> {
-        let connection = self.connection()?;
-        let account = account(&connection, hash, now()?)?;
-        let (revision, data) = WHEELS.read(&connection, account.id)?;
-        Ok(wheels::Snapshot { revision, data })
+        self.layouts(Owner::Device(hash), None)
+            .map(|(_, snapshot)| snapshot)
     }
 
     pub fn commit_wheels(
@@ -372,9 +430,53 @@ impl Store {
         hash: &str,
         pending: wheels::Commit,
     ) -> Result<(bool, wheels::Snapshot), Error> {
-        let (applied, revision, data) =
-            WHEELS.commit(self, hash, pending.base_revision, pending.data)?;
+        self.layouts(Owner::Device(hash), Some(pending))
+    }
+
+    fn triggers(
+        &self,
+        owner: Owner<'_>,
+        collection: Collection,
+        pending: Option<Commit>,
+    ) -> Result<(bool, Snapshot), Error> {
+        let (applied, revision, data) = trigger_table(collection).access(
+            self,
+            owner,
+            pending.map(|input| (input.base_revision, input.data)),
+        )?;
+        Ok((applied, Snapshot { revision, data }))
+    }
+
+    fn layouts(
+        &self,
+        owner: Owner<'_>,
+        pending: Option<wheels::Commit>,
+    ) -> Result<(bool, wheels::Snapshot), Error> {
+        let (applied, revision, data) = WHEELS.access(
+            self,
+            owner,
+            pending.map(|input| (input.base_revision, input.data)),
+        )?;
         Ok((applied, wheels::Snapshot { revision, data }))
+    }
+}
+
+impl WebAccount {
+    pub(super) fn triggers(
+        self,
+        store: &Store,
+        collection: Collection,
+        pending: Option<Commit>,
+    ) -> Result<(bool, Snapshot), Error> {
+        store.triggers(Owner::Website(&self), collection, pending)
+    }
+
+    pub(super) fn layouts(
+        self,
+        store: &Store,
+        pending: Option<wheels::Commit>,
+    ) -> Result<(bool, wheels::Snapshot), Error> {
+        store.layouts(Owner::Website(&self), pending)
     }
 }
 
@@ -432,18 +534,22 @@ impl<T: Default + DeserializeOwned + Serialize + Eq> WorkspaceTable<T> {
         Ok((revision, data))
     }
 
-    fn commit(
+    fn access(
         &self,
         store: &Store,
-        hash: &str,
-        base_revision: u64,
-        data: T,
+        owner: Owner<'_>,
+        pending: Option<(u64, T)>,
     ) -> Result<(bool, u64, T), Error> {
+        let Some((base_revision, data)) = pending else {
+            let connection = store.connection()?;
+            let (revision, current) = self.read(&connection, owner.id(&connection)?)?;
+            return Ok((true, revision, current));
+        };
         (self.validate)(&data).map_err(|_| Error::Invalid)?;
         let mut connection = store.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let account = account(&tx, hash, now()?)?;
-        let (revision, current) = self.read(&tx, account.id)?;
+        let id = owner.id(&tx)?;
+        let (revision, current) = self.read(&tx, id)?;
         if current == data {
             // 客户端未收到前一次应答时，可以提交相同内容取得当前修订。
             return Ok((true, revision, current));
@@ -458,10 +564,7 @@ impl<T: Default + DeserializeOwned + Serialize + Eq> WorkspaceTable<T> {
         if envelope.len() + payload.len() > MAX_BODY_BYTES {
             return Err(Error::TooLarge);
         }
-        tx.execute(
-            self.write,
-            params![revision, payload, account.id.to_string()],
-        )?;
+        tx.execute(self.write, params![revision, payload, id.to_string()])?;
         tx.commit()?;
         Ok((true, revision, data))
     }

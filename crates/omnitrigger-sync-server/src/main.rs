@@ -2,6 +2,7 @@ mod alinko;
 #[cfg(test)]
 mod gesture_tests;
 mod store;
+mod web;
 #[cfg(test)]
 mod wheel_tests;
 
@@ -33,6 +34,7 @@ impl IntoResponse for Error {
             Self::Invalid => (StatusCode::BAD_REQUEST, "请求内容无效。"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "同步内容超出大小限制。"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "登录信息无效或会话已到期。"),
+            Self::NotLinked => (StatusCode::NOT_FOUND, "请先在桌面版登录同一账号。"),
             Self::WrongPin => (StatusCode::BAD_REQUEST, "配对码不正确。"),
             Self::Expired => (StatusCode::GONE, "配对请求已到期或已使用。"),
             Self::Busy => (StatusCode::TOO_MANY_REQUESTS, "请求过多，请稍后重新连接。"),
@@ -316,7 +318,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_some_and(|value| value == "1"),
     };
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
+    let website = web::configured(&service).await?;
     println!("Reflex 同步服务正在监听 {}", listener.local_addr()?);
-    axum::serve(listener, router(service)).await?;
+    let desktop = axum::serve(listener, router(service));
+    if let Some((internal, app)) = website {
+        println!("Reflex 主站内部接口正在监听 {}", internal.local_addr()?);
+        tokio::select! {
+            status = desktop => status?,
+            status = axum::serve(internal, app) => status?,
+        }
+    } else {
+        desktop.await?;
+    }
     Ok(())
 }

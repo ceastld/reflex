@@ -7,7 +7,7 @@ use omnitrigger_sync::{
 use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
 
-fn sample() -> Value {
+pub(super) fn sample() -> Value {
     json!({
         "base_revision": 0, "data": {"wheels": {"orbit": {
             "name": "常用", "accent": "mint",

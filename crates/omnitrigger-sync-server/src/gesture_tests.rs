@@ -9,7 +9,7 @@ use std::path::Path;
 
 const ID: &str = "00000000-0000-0000-0000-000000000001";
 
-fn change() -> Value {
+pub(super) fn change() -> Value {
     let shape: Vec<_> = (0..32).map(|i| [-1000 + 2000 * i / 31, 0]).collect();
     json!({
         "base_revision": 0, "data": { "triggers": { (ID): {
@@ -19,7 +19,7 @@ fn change() -> Value {
     })
 }
 
-fn connect(store: &Store, subject: &str, number: u8) -> String {
+pub(super) fn connect(store: &Store, subject: &str, number: u8) -> String {
     let hash = store::token_hash(&URL_SAFE_NO_PAD.encode([number; 32])).unwrap();
     let code = store.create_pair(&hash).unwrap().code;
     store
